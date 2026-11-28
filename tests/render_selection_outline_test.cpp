@@ -436,10 +436,10 @@ TEST_CASE("render selection outline: the tap clamp names the LAST DRAWN TEXEL, n
     #include <aero/platform/platform.hpp>
     #include <aero/rhi/rhi.hpp>
 
-    // PRIVATE to engine/render (src/, never installed), reached by a relative include exactly as
-    // selection_outline_pack.hpp is above and as render_material_test.cpp reaches this same header.
-    // It is what lets OG6 FOLD the catalog's box out of the geometry instead of restating 0.5.
-    #include "../engine/render/src/primitives.hpp"
+    // The public primitive generator (task F.1.1): what lets OG6 FOLD the catalog's box out of the
+    // geometry instead of restating 0.5.
+    #include <aero/render/primitive_geometry.hpp>
+
     #include "rhi_test_support.hpp"
 
     #include <memory>
@@ -936,7 +936,7 @@ TEST_CASE("render selection outline: a SPHERE outlines its silhouette, not its b
     // copy of 0.5 anywhere to drift out of step with primitives.cpp's RADIUS. A literal here would
     // make this case probe the wrong pixels, and pass, the day that constant changed. The bit rule is
     // scene_bounds.hpp's -- bit 0 selects X, bit 1 Y, bit 2 Z, min when 0 and max when 1.
-    const engine::render::detail::PrimitiveGeometry sphereGeometry = engine::render::detail::makeSphere();
+    const engine::render::PrimitiveGeometry sphereGeometry = engine::render::makeSphere();
     REQUIRE(sphereGeometry.vertices.size() > 8U);  // anti-vacuity: the catalog really produced geometry
     Vec3 boxMin = sphereGeometry.vertices.front().position;
     Vec3 boxMax = boxMin;

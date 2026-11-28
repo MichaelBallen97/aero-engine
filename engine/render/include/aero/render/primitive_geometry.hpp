@@ -1,7 +1,8 @@
 #pragma once
-// Aero Engine — procedural built-in primitive geometry (task 1.4.1). PRIVATE to engine/render — not
-// installed, not part of the public surface. ForwardRenderer::create() calls these once per primitive
-// to build its GPU catalog. Uint16 indices throughout (every primitive's vertex count fits
+// Aero Engine — procedural built-in primitive geometry (task 1.4.1), public since task F.1.1: the
+// editor's pick tests the triangles the renderer draws, so ForwardRenderer::create() (which calls
+// these once per primitive to build its GPU catalog) and the pick both read one generator. Uint16
+// indices throughout (every primitive's vertex count fits
 // comfortably). Task 3.4.1 grew every vertex to the full 48-byte MeshVertex — position, normal,
 // tangent (w = glTF handedness, always +1 here) and uv, all ANALYTIC; the three parameterizations
 // are written out in primitives.cpp's header comment, and their invariants (|T . N| ~ 0, |T| ~ 1,
@@ -13,7 +14,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace engine::render::detail {
+namespace engine::render {
 
 struct PrimitiveGeometry {
     std::vector<MeshVertex> vertices;
@@ -34,4 +35,9 @@ struct PrimitiveGeometry {
 // +X; u x v == +Y still holds.
 [[nodiscard]] PrimitiveGeometry makePlane();
 
-}  // namespace engine::render::detail
+// The one dispatch from a catalog id to its generator; a `switch` with no `default:`, so a new id is a
+// compile warning here. PrimitiveId::Count answers an EMPTY geometry; the renderer's catalog loop
+// never asks for it.
+[[nodiscard]] PrimitiveGeometry makePrimitiveGeometry(PrimitiveId id);
+
+}  // namespace engine::render

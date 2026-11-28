@@ -8,13 +8,13 @@
 #include <aero/core/profiler.hpp>
 #include <aero/core/vfs.hpp>
 #include <aero/render/forward_renderer.hpp>
+#include <aero/render/primitive_geometry.hpp>
 #include <aero/render/shadow.hpp>
 #include <aero/rhi/device.hpp>
 #include <aero/rhi/shader_loader.hpp>
 
 #include "material_pack.hpp"
 #include "mesh_pack.hpp"
-#include "primitives.hpp"
 #include "skinning_pack.hpp"
 
 #include <algorithm>
@@ -609,20 +609,7 @@ std::optional<ForwardRenderer> ForwardRenderer::create(rhi::Device& device, cons
     ForwardRenderer renderer{&device, pipeline, pipelineCullNone, pipelineSkinned, pipelineSkinnedCullNone};
 
     for (std::size_t i = 0; i < renderer.primitives.size(); ++i) {
-        detail::PrimitiveGeometry geometry;
-        switch (static_cast<PrimitiveId>(i)) {
-            case PrimitiveId::Cube:
-                geometry = detail::makeCube();
-                break;
-            case PrimitiveId::Sphere:
-                geometry = detail::makeSphere();
-                break;
-            case PrimitiveId::Plane:
-                geometry = detail::makePlane();
-                break;
-            case PrimitiveId::Count:
-                break;  // unreachable — i < primitives.size() == Count
-        }
+        const PrimitiveGeometry geometry = makePrimitiveGeometry(static_cast<PrimitiveId>(i));
 
         const auto vbytes = static_cast<std::uint32_t>(geometry.vertices.size() * sizeof(MeshVertex));
         const auto ibytes = static_cast<std::uint32_t>(geometry.indices.size() * sizeof(std::uint16_t));
