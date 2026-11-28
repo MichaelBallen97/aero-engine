@@ -538,10 +538,12 @@ find_package(Threads REQUIRED)
 # --list-test-cases, which must show DR1, PL1, IA1, MF1 and LG1 in all three. asset_drag_test.cpp's DR17/DR18 source-text pins read AERO_EDITOR_SRC_DIR and
 # instantiate_plan_test.cpp's PL12 reads the three Structure-depth fixtures through
 # AERO_ASSET_FIXTURES_DIR -- both ALREADY defined on this target, neither redefined.
+# task F.1.1 -- editor/pick_geometry_test.cpp, the pick-geometry pair (TR), joins this target: tier-0, ungated.
 add_executable(aero_editor_shell_test editor/shell_test.cpp editor/hierarchy_test.cpp
                editor/project_files_test.cpp editor/console_model_test.cpp
                editor/editor_camera_test.cpp editor/scene_bounds_test.cpp
-               editor/picking_test.cpp editor/selection_overlay_test.cpp
+               editor/picking_test.cpp editor/pick_geometry_test.cpp
+               editor/selection_overlay_test.cpp
                editor/gizmo_test.cpp editor/transform_ops_test.cpp
                editor/command_stack_test.cpp editor/transform_command_test.cpp
                editor/scene_snapshot_test.cpp editor/structural_commands_test.cpp

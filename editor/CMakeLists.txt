@@ -97,6 +97,7 @@ add_library(aero_editor_core STATIC
     src/editor_camera.cpp       # task 2.3.1 -- the pure gesture + orbit/pan/dolly/fly model (ImGui-free)
     src/scene_bounds.cpp        # task 2.3.1 -- Aabb + the world-bounds walk (ImGui-free; 2.3.2 reuses)
     src/picking.cpp             # task 2.3.2 -- screen ray + ray-vs-box + the world pick (ImGui-free)
+    src/pick_geometry.cpp       # task F.1.1 -- triangles, the triangle test, the copy (pure)
     src/selection_overlay.cpp   # task 2.3.2 -- selection -> screen-space segments (ImGui-free)
     src/gizmo.cpp                # task 2.3.3 -- the pure gizmo model (ImGui-free AND ImGuizmo-free)
     src/gizmo_style.cpp         # task E.1.5 -- the pure ImGuizmo style + screen-size model (ImGuizmo-free)
