@@ -35275,3 +35275,46 @@ TEST_CASE(
     std::error_code ec;
     std::filesystem::remove_all(std::filesystem::path{std::u8string(root.begin(), root.end())}, ec);
 }
+
+// ---- task F.1.1 (I436): every viewport pick reads pickAt's one request -------------------------------------------
+TEST_CASE("editor: every viewport pick, the click included, reads pickAt's one request (I436)") {
+    // A SOURCE-TEXT PIN, AND IT SAYS SO RATHER THAN IMPLYING BEHAVIOURAL COVERAGE. Nothing in tests/ can synthesise
+    // a mouse click (I118's reason (2)), so updatePick's FIRE tail is reachable from no tier here. The BEHAVIOURAL
+    // cover is I435 for the request's content (on a GPU lane built with shader tools and a scene reader) and
+    // validation rows 1-3 for the click itself. What this pins is the wiring: the panel builds ONE PickRequest, in
+    // pickAt, naming both lookups; the click asks pickAt before it applies the answer; and the image size pickAt
+    // reads was latched earlier in the same onDraw that calls updatePick. It reads no GPU, no scene and no #if, so
+    // it holds in every configuration, including the two where I435 takes its unavailable arm.
+    const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    REQUIRE_FALSE(code.empty());
+
+    // Rows 1 and 2: one pick call and one request, so no second site can forget a field.
+    const std::size_t pickLine = soleLineContaining(code, "pickEntity(");
+    const std::size_t requestLine = soleLineContaining(code, "PickRequest");
+
+    // Row 3: the one request is pickAt's, names both lookups in declaration order, and is what the one call reads.
+    const std::size_t pickAtLine = soleLineContaining(code, "Entity ViewportPanel::pickAt(");
+    const std::size_t boundsLine = soleLineContaining(code, ".meshBounds = meshBounds");
+    const std::size_t geometryLine = soleLineContaining(code, ".meshGeometry = meshGeometry");
+    CHECK(pickAtLine < requestLine);
+    CHECK(requestLine < boundsLine);
+    CHECK(boundsLine < geometryLine);
+    CHECK(geometryLine < pickLine);
+
+    // Row 4: the click asks pickAt, exactly once, before it applies the answer.
+    const std::size_t clickLine = soleLineContaining(code, "void ViewportPanel::updatePick(");
+    const std::size_t applyLine = soleLineContaining(code, "applyPickAction(");
+    REQUIRE(clickLine < applyLine);
+    std::size_t clickPicks = 0;
+    for (std::size_t i = clickLine + 1U; i < applyLine; ++i) {
+        if (code[i].find("pickAt(") != std::string::npos) {
+            ++clickPicks;
+        }
+    }
+    CHECK(clickPicks == 1U);
+
+    // Row 5: the size the click's pick reads is this frame's -- the latch precedes the click in onDraw.
+    const std::size_t latchLine = soleLineContaining(code, "lastImageSizePoints = ");
+    const std::size_t callLine = soleLineContaining(code, "updatePick(context,");
+    CHECK(latchLine < callLine);
+}
