@@ -219,6 +219,25 @@ TEST_CASE("pick_geometry: the barycentric epsilon closes a shared edge without f
     }
 }
 
+TEST_CASE("pick_geometry: the epsilon also closes the third edge, u + v == 1, and no further (TR16)") {
+    // TR4 probes the u == 0 and v == 0 edges, where the third edge's test is not the one deciding. Here the ray
+    // runs straight down onto the hypotenuse (x + y == 1) of the axis-aligned triangle, in exact arithmetic: u is
+    // the origin's x and v its y.
+    const Vec3 down{0.0F, 0.0F, -1.0F};
+    float t = SENTINEL;
+    CHECK(hit({0.5F, 0.5F, 1.0F}, down, TRI_A, TRI_B, TRI_C, PickSides::Front, t));  // exactly on the edge
+    CHECK(t == 1.0F);
+    t = SENTINEL;
+    CHECK(hit({0.5F, 0.5F + 5.0e-7F, 1.0F}, down, TRI_A, TRI_B, TRI_C, PickSides::Front, t));  // just outside
+    CHECK(t == 1.0F);
+    t = SENTINEL;
+    CHECK(hit({0.5F + 5.0e-7F, 0.5F, 1.0F}, down, TRI_A, TRI_B, TRI_C, PickSides::Front, t));
+    t = SENTINEL;
+    CHECK_FALSE(hit({0.5F, 0.5F + 2.0e-5F, 1.0F}, down, TRI_A, TRI_B, TRI_C, PickSides::Front, t));  // too far
+    CHECK_FALSE(hit({0.5F + 2.0e-5F, 0.5F, 1.0F}, down, TRI_A, TRI_B, TRI_C, PickSides::Front, t));
+    CHECK(t == SENTINEL);
+}
+
 TEST_CASE("pick_geometry: doubling the direction halves t exactly (TR5)") {
     float t1 = SENTINEL;
     float t2 = SENTINEL;
