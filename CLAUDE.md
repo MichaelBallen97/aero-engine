@@ -10,30 +10,22 @@ Two platform matrices, never to be conflated: the **editor** runs on macOS/Windo
 
 ## Current state — read this first
 
-**Phase 4 (Scripting) is COMPLETE — gate met 2026-11-15 on macOS** (`samples/phase-4-scripting/VALIDATION.md`: Story
-3's demo 5 / 5, Story 4's two waiting lines 2 / 2 and the gate scenario 3 / 3 on a build of `main`, none NOT EXECUTABLE;
-Windows and Linux pending). What it delivered, each task's history in `docs/10`: a quickjs-ng VM with ES modules read
-through the VFS; the frozen `engine` namespace and `aero-engine.d.ts`, checked by a pinned TypeScript 5.9.3; each
-changed `.ts` bundled by a pinned esbuild 0.28.2 to `Library/Scripts/<guid>.js` + `.js.map`; `.aeroscript` bytecode
-cooked by `aero_cooker script` (`docs/09` §16); all-or-nothing hot reload and source-mapped stacks (4.1–4.3).
-`engine::ScriptComponent`, the eleventh built-in, with `ScriptSystem`'s per-entity lifecycle (R37); the entity/world API
-with a deferred `engine.destroy`; `engine.input` over a borrowed `platform::InputState`, gamepads opt-in per Context
-(R38); `.aeroprefab` prefab-lite spawn (`docs/09` §17; R39) (4.4.1–4.4.4). A C++ game builds against an installed
-engine alone through the `<os>-sdk` presets' prefix (`find_package(AeroEngine)`, `aero_add_game`; `docs/04`, "The C++
-SDK") and registers its own components with `World::registerComponent<T>` (R40) (4.5). New Project fixes the language
-once and writes the C++ template for `"cpp"` (4.6.1). Play-in-editor: `PlaySession` owns Edit/Playing/Paused, Play,
-Pause, Step and Stop with their chords, a game clock, the game's own input and a scene lock (4.7.1); the game runs on
-an identity-exact `World::clone` and every Stop moves the original back with its undo history (4.7.2); a dirty scene is
-copied to `Library/play-recovery.scene.json` before Play and offered back after a crash (4.7.3); each Play makes one VM
-and `ScriptSystem` over the project root at `res://` and reloads each script the transpiler publishes (4.7.4). 4.4.5
-(#140), new work after the numbered tasks, is the small TypeScript game in `samples/phase-4-scripting/ts/`: the C++
-mini-game's rules as one script whose `SCRIPTED` mode replays the C++ run to the same summary line. No quickjs-ng patch
-shipped (R21, R23, R24, R25, R31 stay open decisions in `docs/08-risks.md` and `docs/future-roadmap.md`). **Next:
-Phase F (Editor Workflow), planned 2026-11-16 and not started — four epics, fifteen tasks and a four-story map in
-`docs/tasks/phase-F.md`; Story 1's tasks come first, in the order F.1.1, F.1.3, F.2.1, F.3.1. Phase G (3D Physics),
-planned the same day, follows it — five epics, seventeen tasks and a four-story map in `docs/tasks/phase-G.md`, Story
-1's tasks in the order G.1.1, G.2.1, G.2.2, G.4.1. Phase 5 (Export & Ship a Game) follows Phase G, starting with its
-own Step 0a — a `## Stories` section in `docs/tasks/phase-5.md`, gate first.**
+**Phase F (Editor Workflow) is IN PROGRESS — one task of fifteen merged.** F.1.1, per-triangle picking (#142,
+`4be43b1`, 2026-11-29, macOS 8 / 8): a click selects the surface under the cursor. A box broadphase is followed by each
+box's triangles, copied from the cooked mesh at load and kept in the scene-asset ledger; the nearest hit wins, with
+sides that follow the renderer's material resolution and cull. Primitives go through the now-public
+`aero/render/primitive_geometry.hpp`, and every viewport pick through `pickAt` (I436). F.1.1 also committed the gate
+project, `samples/phase-F-workflow/`. Since #141 (`56b4f75`), vcpkg builds kubazip from an overlay port,
+`cmake/vcpkg-ports/kubazip/`, because upstream rewrote its history and moved its tags (R41). The overlay goes only with
+a baseline bump to vcpkg `504152f3f` or later. **Phase 4 (Scripting) is COMPLETE**, gate met 2026-11-15 on macOS
+(`samples/phase-4-scripting/VALIDATION.md`; Windows and Linux pending): the quickjs-ng VM, the `engine` namespace and
+its `.d.ts`, esbuild bundling, bytecode, hot reload, `ScriptComponent`, the entity, input and prefab APIs, the C++ SDK,
+and play-in-editor with an exact restore. Each task's history is in `docs/10`; R21, R23, R24, R25 and R31 stay open in
+`docs/08`. **Next: F.1.3 (Delete from the viewport and the Edit menu), then F.2.1 and F.3.1, Story 1's remaining tasks
+in its order (`docs/tasks/phase-F.md`). Phase G (3D Physics) follows Phase F — five epics, seventeen tasks and a
+four-story map in `docs/tasks/phase-G.md`, Story 1's tasks in the order G.1.1, G.2.1, G.2.2, G.4.1. Phase 5 (Export &
+Ship a Game) follows Phase G, starting with its own Step 0a — a `## Stories` section in `docs/tasks/phase-5.md`, gate
+first.**
 
 **Three phase gates are still open**, each owing its deliverable rather than code:
 - **Phase 0**: macOS-PASS, held open for the Windows/Linux 60 fps sign-off (`samples/phase-0-cube/VALIDATION.md`).
@@ -88,8 +80,8 @@ and Phase 5, and its Notion `Phase #` is `4.75`.
 | **Phase E gate** | Open a project and land in the scene you were last editing, on a lit grid floor under a sky; create a Cube from the menu, drop a material on it and see it shade; aim a spot light with a visible gizmo; rename, move and delete assets without leaving the editor. Gate artifact: `samples/phase-E-editor/`. |
 | **Phase 4** — Scripting | **COMPLETE, gate met 2026-11-15.** All seven epics closed and every task merged and macOS-validated: Epic 4.1 — 4.1.1 (#123) and 4.1.2 (#124); Epic 4.2 — 4.2.1 (#125) and 4.2.2 (#126); Epic 4.3 — 4.3.1 (#127), 4.3.2 (#129), 4.3.3 (#130) and 4.3.4 (#131); Epic 4.4 — 4.4.1 (#132), 4.4.2 (#133), 4.4.3 (#134), 4.4.4 (#135) and 4.4.5, the small TypeScript game (#140); Epic 4.5 — 4.5.1 and 4.5.2 together (#136); Epic 4.6 — 4.6.1 with 4.7.1 (#137); Epic 4.7 — 4.7.1 (#137), 4.7.2 (#138), and 4.7.3 and 4.7.4 together (#139). Every story's demo passed on a build of `main`. Windows/Linux rows pending for every task (`docs/08`'s validation debt). |
 | **Phase 4 gate** | Press Play in the editor: hot-reloaded TS or native C++ drives entities; press Stop: the scene restores exactly. **Met 2026-11-15** on macOS, 3 / 3 gate lines, none NOT EXECUTABLE (`samples/phase-4-scripting/VALIDATION.md`). Gate artifact: `samples/phase-4-scripting/` (the two-language demo). |
-| **Phase F** — Editor Workflow | **NEXT, planned 2026-11-16, not started.** Epics F.1 (viewport selection & orientation), F.2 (window, menus & panels), F.3 (assets & scenes), F.4 (iteration speed) — 15 tasks, cut into four stories in `docs/tasks/phase-F.md`. |
-| **Phase F gate** | Open the editor and it fills the screen; drag a model in from the file manager and it imports; click the object under the cursor, even one behind another object's bounding box, and delete it with the Delete key; select a camera and see what it sees; create a script and a second scene from the browser and switch scenes from the breadcrumb; save a script while the game plays and see the change at once. Gate artifact: `samples/phase-F-workflow/`. |
+| **Phase F** — Editor Workflow | **IN PROGRESS.** F.1.1 merged 2026-11-29 (#142, `4be43b1`), macOS 8 / 8; it committed the gate project. Story 1 continues with F.1.3, F.2.1, F.3.1. Epics F.1 (viewport selection & orientation), F.2 (window, menus & panels), F.3 (assets & scenes), F.4 (iteration speed) — 15 tasks, cut into four stories in `docs/tasks/phase-F.md`. |
+| **Phase F gate** | Open the editor and it fills the screen; drag a model in from the file manager and it imports; click the object under the cursor, even one behind another object's bounding box, and delete it with the Delete key; select a camera and see what it sees; create a script and a second scene from the browser and switch scenes from the breadcrumb; save a script while the game plays and see the change at once. Gate artifact: `samples/phase-F-workflow/` (its project committed by F.1.1). |
 | **Phase G** — 3D Physics | **After Phase F, planned 2026-11-16, not started.** Epics G.1 (physics core: Jolt behind `engine/physics`), G.2 (bodies & colliders in the scene), G.3 (physics for gameplay), G.4 (physics in the editor), G.5 (sample & SDK) — 17 tasks, cut into four stories in `docs/tasks/phase-G.md`. No physics code exists yet: `engine/physics/` holds a `.gitkeep` and Jolt is not in `vcpkg.json`. |
 | **Phase G gate** | In the editor, give a cube a Rigid Body and a collider and see the collider drawn around it; press Play and it falls, lands on the floor and comes to rest; a ball pushed by a script knocks over a stack of crates; a character walks up a ramp and stops at a wall; a door swings on its hinge when the character pushes it; a script hears a trigger volume and finds a crate with a raycast; press Stop and the scene restores exactly; and the same scene runs as a native C++ game. Gate artifact: `samples/phase-G-physics/`. |
 | **Phase 5** — Export & Ship a Game | **After Phase G, not started.** Step 0a first: its story map (`docs/tasks/phase-5.md` has no `## Stories` section yet). Gate: a downloadable, playable 3D game made entirely in Aero Engine (desktop); artifact `samples/phase-5-game/`. |
@@ -103,15 +95,16 @@ and Phase 5, and its Notion `Phase #` is `4.75`.
 
 ### Test inventory — measured, never remembered
 
-**After 4.4.5 (#140)**, measured on both presets and on fresh build directories at `431c911` (the merge's second
-parent; `main` had not moved, so the merge tree is the same).
+**After F.1.1 (#142)**, measured on both presets and on fresh build directories at `1f3390a` (the merge's second
+parent). The merge also carries #141's overlay, which moves only the audio and probes figures, measured on `main` at
+`4be43b1`.
 
 | Measurement | Value |
 |---|---|
 | `ctest -N` | **234** in both presets; **221** shader-tools-OFF (exactly the 13 `shaderc.*` removed), **107** reflect-tools-OFF (120 `reflect-gen.*`, four doctest binaries and `typescript.clean` / `typescript.broken` / `typescript.sample` removed), nothing added in either; `cooker.*` **81 / 81 / 81**; an `AERO_SDK` tree is 234 + 6 (`sdk.*`), and `ctest --preset macos-sdk` selects those six |
-| doctest, seven binaries | **2054 / 2651 / 440 / 52 / 77 / 14 / 28** (shell +7: SX12–SX18; the other six unchanged, no component); reflect-tools-OFF `aero_tests` **2022**, shader-tools-OFF **1914** |
-| guards | math **684**, platform **99**, rhi **200**, scene **99**, golden-rule **202**, project-no-delete **A=10 B=119** (2 permitted), audio **11-3-75**, probes **7-77**, script **182-99-20** |
-| `git ls-files` | `editor/src/*.cpp` **119**, `editor/include/aero/editor/*.hpp` **88** |
+| doctest, seven binaries | **2055 / 2691 / 443 / 52 / 77 / 14 / 28** (`aero_tests` +1: PB16; shell +40: TR1–TR16, LG27–LG31, PK24–PK37, FW1–FW6, TR15 skipped by default; ImGui +3: I435–I437; no component); reflect-tools-OFF `aero_tests` **2023**, shader-tools-OFF **1915** |
+| guards | math **688**, platform **100**, rhi **200**, scene **100**, golden-rule **202**, project-no-delete **A=10 B=120** (2 permitted), audio **11-3-77**, probes **7-79**, script **182-100-20** |
+| `git ls-files` | `editor/src/*.cpp` **120**, `editor/include/aero/editor/*.hpp` **89** |
 
 The seven doctest binaries, in order: `aero_tests`, `aero_editor_shell_test`, `aero_editor_imgui_test`,
 `aero_scene_serialize_test`, `aero_editor_inspector_test`, `aero_reflect_meta_test`, `aero_reflect_json_test`.
@@ -130,7 +123,10 @@ Epic 4.5's four new targets, none an engine library, moved no engine guard: seve
 A's ninth entry its A, and thirteen CMake files audio's and probes' last figures. 4.7.3 + 4.7.4's six new C-family files
 (`play_recovery.hpp`, `play_recovery.cpp`, `play_scripts.hpp`, `play_scripts.cpp` and their two tests) moved math, the
 two in `editor/src` B, and `play_recovery.cpp`'s entry in Check A its A. 4.4.5 added no C-family file and no target, and
-no guard moved; `typescript.sample` moved `ctest -N` alone.
+no guard moved; `typescript.sample` moved `ctest -N` alone. F.1.1 made the private `src/primitives.hpp` the public
+`primitive_geometry.hpp`, which moved platform, scene and script's public-header figure (not rhi or golden-rule),
+and its four new C-family files moved math and, with `pick_geometry.cpp`, B. #141's two `.cmake` files moved audio's
+and probes' last figures.
 
 How to measure and compare these figures: `.claude/rules/tests.md`.
 

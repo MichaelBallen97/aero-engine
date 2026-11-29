@@ -124,6 +124,15 @@ is not gated, since `aero_script` exists in every configuration (the reflect too
 and no boundary probe links `aero::editor_core`. quickjs-ng was always a runtime dependency, so the editor linking it
 moves no editor-only dependency.
 
+**THE KUBAZIP OVERLAY GOES ONLY WITH A BASELINE BUMP TO VCPKG `504152f3f` (2026-11-21) OR LATER (#141).**
+`cmake/vcpkg-ports/kubazip/` exists because upstream rewrote `kuba--/zip`'s history and moved both `v0.3.14` and
+`v0.3.15`, so every vcpkg commit before `504152f3f` names a stale kubazip hash, and dropping the overlay at one of them
+fails every cold configure at kubazip, where assimp depends on it. Such a bump moves kubazip to 0.3.15, a different
+source. The overlay pins `9aa49a35` by commit id (the tree `104cbe5f`, the one `0230fd90` held). A portfile edit
+changes kubazip's ABI hash, so kubazip and assimp rebuild; CI's vcpkg cache key hashes `vcpkg.json` alone, so an
+overlay edit that leaves `vcpkg.json` alone pays that rebuild on every run until the key changes, never a wrong
+binary (R41).
+
 ## The C++ SDK (4.5.1)
 
 - **An imported target is directory-scoped.** At root scope `if(TARGET EnTT::EnTT)` is FALSE, so a `TARGET` test passes

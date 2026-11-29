@@ -80,6 +80,7 @@ validation pass exists for any task in any phase.** N-E = not executable, N-R = 
 | 4.7.3 Autosave-before-play | #139 | `abc38e5` | **17 / 17** executable rows with 4.7.4, one page for both, none NOT EXECUTABLE (macOS, Release, a signed throwaway `.app` on the built-in 2× panel: a `kill -9` mid-play and the recovery modal naming `main.scene.json` or `Untitled`, Recover, Discard, Return, keypad Enter and Escape; a clean scene's crash offering nothing; the modal's frame against New Project's and a 92-character name elided; a read-only `Library/`; on 10 000 entities a dirty Play's tick of 105.2 ms, 95.6 ms of it the autosave, and a 6 258 212-byte copy). Row 12 failed at `8f121c3` (a saved `speed` field never reached the running cubes) and passed after `bfee75b` made the speed module code; row 15's zero-height half is unreachable; row 7 ran at UI scale 1 on a 2× panel, its 1× capture owed. Sabotage: 99 rows, 94 RED, 1 COMPILE-RED and 4 witnessed by the page, 0 HOLE after the first run's eight closed. Story 1's demo 6 / 6 and Story 2's 5 / 5 executable rows PASS on 2026-11-14 on a build of `main` |
 | 4.7.4 Script lifecycle in play mode | #139 | `abc38e5` | **17 / 17**: the same page, PR and merge as 4.7.3 (rows 1–8, 16 and 17 are 4.7.3's, rows 9–15 this task's: the sample's cubes swinging, Pause and three Steps, Stop's 0 px restore, three saves of `SPEED` reaching the running cubes 2.5–2.7 s after each with no jump, a throw's Console row naming `mover.ts:20:19`, a held Space, a hidden Viewport reading no pointer) |
 | 4.4.5 Small TypeScript game | #140 | `655f014` | **10 / 10**, nothing failed, none NOT EXECUTABLE (the editor GUI driven on macOS, Release, a signed throwaway `.app` on the built-in Retina panel: every movement key and both clamps, a tap and a held Space, three hits, Stop's 0 px restore, a saved `BULLET_SPEED` reaching the running game in about 3.1 s with the score carried on, the scripted run's name equal to the C++ game's `--scripted` line, the prefab's drop, VS Code's completion and diagnostics, the cooker's bytecode); one event in row 2 not reproduced (`docs/08`). Two code-review rounds (round 1: two should-fix, the scripted run's integers blind to a broken hit test, expiry or cooldown, and no Z movement pinned, plus two minor; round 2: one comment-only minor; all closed); a 70-row sabotage matrix whose eight holes, all predicted, closed with SX15–SX18 and re-ran red, and whose type-only seed is red through the new `typescript.sample`; CI green on the first push (`43687898349`, 6 / 6) and on `main`'s push run (`43694530594`, 6 / 6) |
+| F.1.1 Per-triangle picking | #142 (after #141, the kubazip overlay) | `4be43b1` (#141: `56b4f75`) | **8 / 8** executable rows, none NOT EXECUTABLE (macOS, Release at `1f3390a` on two 1× displays: the cube behind the oars' box, the hull and the oar, empty air inside the boxes, a single-sided Plane from both sides, Double sided applied both ways, a material drop on the cube, a skinned figure, twenty clicks on `Boat.fbx`; row 1 witnesses sabotage seed S66) |
 
 **E.3.2 landed before E.3.1** — legal, disjointly id-reserved; the reservation is discharged and the
 numbering is contiguous.
@@ -22846,3 +22847,169 @@ None NOT EXECUTABLE; no line needed ears.
 **Carried forward.** No Windows or Linux pass exists for the gate or for any Phase 4 task (`docs/08`'s validation
 debt); Phase 0's Windows/Linux sign-off and the gates of Phase 3 and Phase E stay open. Next: Phase 5 (Export & Ship a
 Game), starting with its story map.
+
+## Phase F — Editor Workflow
+
+### #141 — the kubazip overlay port — upstream rewrote kuba--/zip's history and moved its `v0.3.14` tag, so a cold vcpkg configure failed on every lane; kubazip now builds from commit `9aa49a35`, the same tree
+
+**What broke.** Found during F.1.1's Build (2026-11-29), when a reconfigure in a fresh worktree failed at kubazip, an
+assimp dependency. Upstream had rewritten `kuba--/zip`'s history after this repository's vcpkg baseline (`f87344cac0`,
+2026-07-11) was pinned, and re-pointed `v0.3.14` from commit `0230fd90` to the rewritten `9aa49a35`. GitHub's tag
+archive kept its size (512,816 B) but its SHA512 became `626d1dbc…`, not the `e35df05d…` the baseline's port names.
+Local builds survived only on the cached download (`vcpkg/downloads/kuba---zip-v0.3.14.tar.gz`, 2026-08-11) and the
+binary cache. GitHub held no Actions cache for the repository (`main` last ran on 2026-11-17, and an unused cache is
+removed after seven days), so the next CI run anywhere would have rebuilt vcpkg cold and failed every lane at
+configure. A kubazip-only manifest installed with `--binarysource=clear` and an empty downloads root reproduced it:
+`download from https://github.com/kuba--/zip/archive/v0.3.14.tar.gz had an unexpected hash`.
+
+**What shipped** (PR #141, merge `56b4f75`, three commits `47e6fcb`, `99f99eb`, `e54f61b`).
+- `cmake/vcpkg-ports/kubazip/`: the baseline's port with `REF 9aa49a3504cc2600a4bf4a7de1acd67dac819792` and that commit
+  archive's SHA512 (`c4625b77…`, 513,012 B); the other five files are the baseline's, byte for byte.
+- `vcpkg-configuration.json`: `"overlay-ports": [ "cmake/vcpkg-ports" ]`, no `default-registry`, so `builtin-baseline`
+  still governs every version and the pin invariant and its CI job are untouched.
+- `docs/04`'s Dependencies line names the overlay and when it can go.
+
+**Measured.** The trees of `0230fd90` and `9aa49a35` are byte-identical (44 files; GitHub's API gives both the git
+tree `104cbe5f`). GitHub's compare API reports no common ancestor between `0230fd90` and `master`, and `9aa49a35` is
+an ancestor of `master` (28 commits behind it). With the port's two patches applied by `git apply`, as vcpkg applies
+them, the overlay's build source is byte-identical to the patched tested tree. The kubazip-only cold install builds
+with the overlay ("installing overlay port from here"). The final gate on fresh build directories at `e54f61b` was
+green (ctest 234 / 234 both presets, SDK 6 / 6, both reduced configurations, lint 0), and PR #141's run `46240835505`
+built vcpkg cold and passed on all three lanes.
+
+**Code-review rounds.** Round 1 (`686d5c6..47e6fcb`): one should-fix. The texts said to delete the overlay "with the
+next baseline bump", but upstream moved `v0.3.15` too: vcpkg's port took 0.3.15 at `abb6dda5cc` (2026-08-30) with
+SHA512 `817da7dd…`, GitHub's `v0.3.15` archive now hashes `f445120d…`, and vcpkg's `504152f3f` (2026-11-21,
+microsoft/vcpkg#55202) corrected it. Fixed in `99f99eb`. Round 2 (`47e6fcb..99f99eb`): approved, and its note that
+`0230fd90` is reachable from no upstream branch led to `e54f61b`, which pins `9aa49a35` instead (the first commit
+pinned `0230fd90`). Round 3 (`99f99eb..e54f61b`): approved, no finding.
+
+**The sentences that govern new work** (in `.claude/rules/build-and-guards.md` too).
+- Delete the overlay only when the baseline moves to vcpkg `504152f3f` (2026-11-21) or later: every earlier vcpkg
+  commit names a stale kubazip hash. Such a bump moves kubazip to 0.3.15, a different source.
+- CI's vcpkg cache key hashes `vcpkg.json` alone. An overlay edit that leaves `vcpkg.json` alone costs a kubazip and
+  assimp rebuild on every run until the key changes, never a wrong binary: vcpkg's ABI hash covers the portfile.
+- Upstream has re-pointed two tags, and GitHub does not promise byte-stable commit archives; R41 records the risk.
+
+**Build & dependency impact:** no target, no C-family file. The two new `.cmake` files (`portfile.cmake`,
+`kubazipConfig.cmake`) move the audio guard's last figure 75 → 77 and the boundary-probes guard's 77 → 79. Not a task:
+no validation page; the cold CI run is the proof.
+
+### F.1.1 — Per-triangle picking — a click selects the surface under the cursor, not the first box the ray enters, with sides that match the picture; the Phase F gate project committed; Story 1's first task
+
+**What shipped** (PR #142, merge `4be43b1`, sixteen commits `686d5c6..1f3390a`; its CI ran on `main` with #141).
+- **The narrow phase** (`editor/include/aero/editor/pick_geometry.hpp`, `editor/src/pick_geometry.cpp`):
+  Möller–Trumbore with a barycentric epsilon of 1e-5 on all three edges; `pickGeometryFromCookedMesh` copies a cooked
+  mesh's positions and 32-bit indices while it loads; the built-in primitives' triangle sets; a sorted lookup.
+- **The ledger** keeps each loaded model's triangles beside its per-source-mesh boxes, published, retired and cleared
+  with them, and counts their bytes: 12 per vertex plus 4 per index (`PickMeshGeometry::retainedBytes()`).
+  `PickRequest::meshGeometry` carries the lookup; the loader hands the pick each source material's drawn sidedness.
+- **The pick** (`picking.cpp`): `rayLocalBoxOverlap`, a broadphase that shares `rayLocalBoxHit`'s slab ladder and also
+  admits a ray that starts inside the box, then the triangle test; the nearest triangle wins. A single-sided material
+  picks front faces only and a double-sided one both, resolved as the forward pass resolves it (the override
+  material, else the submesh's own, else the default) and read from the ledger; facing is judged as the rasterizer
+  judges it, so a negative-determinant entity follows its picture. `rayLocalBoxHit` keeps its entry-only contract.
+- **The click** goes through `ViewportPanel::pickAt`, the panel's one `PickRequest`, which both drop paths read.
+- **`engine/render`**: the primitive generator becomes public, `aero/render/primitive_geometry.hpp`
+  (`makePrimitiveGeometry`, moved from `src/primitives.hpp`), and the forward renderer's catalog calls it.
+- **The gate project** `samples/phase-F-workflow/`: `project/` (TypeScript) holds Kenney's Watercraft Kit 2.1 rowboat,
+  `boat-row-large.glb` (CC0; the hull node, 118 triangles, and its child `paddles`, 56, whose box spans the oars at
+  x ±1.374 against the hull's ±0.714), its `colormap.png`, a red cube behind the stern where the oars' box covers it,
+  `materials/cube.aeromat`, `scripts/bobber.ts`, the scenes `main` and `scripted`, fixed GUIDs, and a `.gitignore`
+  for `/Library/`. `drag-in/` holds `boat-sail-a.glb` (386 triangles), its texture and Kenney's `License.txt`, kept
+  CRLF by `.gitattributes` (`-text`, the Plex precedent). `typescript.sample` type-checks the project's script too.
+
+**Click cost (TR15, `macos-release` at `e64d661`, Apple M1 Pro, macOS 26.7.3).** A 33 × 33 NDC grid through
+`pickEntity`, 15 repeats, every material double-sided (no triangle refused by its side); per click is the median of
+the repeats' means, slowest the single slowest click.
+
+| Model | Vertices | Triangles | Retained bytes | Per click | Slowest |
+|---|---|---|---|---|---|
+| the gate model, `boat-row-large.glb` | 258 | 174 | 5,184 | 0.77 µs | 18.8 µs |
+| `Boat.fbx` (a local test project) | 7,226 | 7,616 | 178,104 | 3.15 µs | 76.1 µs |
+| `black_leather_chair.gltf` (local) | 26,730 | 43,392 | 841,464 | 58.8 µs | 515.6 µs |
+| `passive_marker_man.fbx` (local, skinned, bind pose) | 11,875 | 17,916 | 357,492 | 16.9 µs | 135.9 µs |
+
+The gate model in `macos-debug` (ASan/UBSan), for reference only: 43.5 µs per click, 377.5 µs slowest.
+
+**Code-review rounds.** Round 1 (`686d5c6..f1ce305`): four gaps, none blocking, every acceptance criterion met.
+Should-fix: TR8's wrap arm (`indexCount` 6 over 3 indices) could not tell a 32-bit addition wrap from the right check,
+since `rangeFits` refused on the count alone, and it gained a count-3 wrap arm (`dd9afa2`); the real click's request
+was untested, since I435 drove `pickAt` only, so addendum H routed the click through `pickAt` (`525ac28`) and I436
+pins every viewport pick's request by source text (`2be0075`). Minor: `rayLocalBoxHit`'s stale comment (`283e0bc`)
+and the three pack headers still citing `primitives.hpp` (`b264cd7`). Round 2 (`f1ce305..2be0075`): one stale comment
+in `viewport_icons.hpp`, fixed (`192e837`); the loop ended.
+
+**The sabotage matrix.** 73 seeds at `192e837` (61 on the shell binary, 7 on the ImGui GPU tier, 3 on `aero_tests`,
+one witness, and S73 added later), plus 2 ctest seeds. The first run: 67 RED, 4 HOLE, 1 VALIDATION. S6 (the third
+edge's epsilon dropped) was closed by TR16 (`2279cf7`) and S60 (the loader's per-material double-sided flags dropped)
+by I437 (`98f407e`, a two-material glTF through `SceneAssetLoader`); both re-ran RED. S65 (the gate scene's cube moved
+back 1 m) is no test gap, since the moved cube still stands behind the paddles' box and I435 stays green by design;
+it was re-pointed under the same id to FW4, RED. S54 (`clear()` deleted from the ledger's `resetForProjectSwap`) is an
+equivalent mutant: the reset retires every entry and each retire removes its guid; S73 (both removals deleted) is RED
+on LG29. S66 (the click's `viewportNdc` arguments swapped) is caught by no case, and validation row 1 witnesses it. The
+"maybe green" S47 and S51 came back RED. Final: RED 71, HOLE 1 (S54, a non-finding), VALIDATION 1; ctest RED 2, both
+through `typescript.sample`. S60 re-ran RED at `1f3390a` after I437's format fix.
+
+**Traps found, each measured.**
+- A fresh worktree has no `tests/typescript/node_modules`, so the four `typescript.*` cases skip and ctest still
+  reads 100% (the baseline at `686d5c6`). `npm ci` there and `AERO_REQUIRE_TSC=1` turn a missing compiler into a
+  failure.
+- The default Directional Light's icon stood over the hull at its origin, so a click on the hull's middle selected
+  the light (A8). The gate scene's light stands at (−3.5, 2.5, 1.0).
+- The gate project dirtied the tree on its first open: nothing ignored `Library/` (A6), hence `project/.gitignore`.
+- Each step's gate ran `lint.sh --no-tidy`, so twelve clang-tidy findings over steps 2–6 surfaced only at step 6
+  (`f1ce305`, no behaviour change).
+- The kubazip tag move above, and `/tmp/aerof11tmp` wiped by macOS's `/tmp` cleaner between sessions.
+
+**Where the implementation departed from the plan.** Step 6 landed in two commits (`e64d661`, `f1ce305`). Step 3
+already carried `PickRequest::meshGeometry` and the viewport's call sites, so step 4 left `viewport_panel.cpp` alone,
+and `viewport_panel.hpp` also includes `pick_geometry.hpp`. `main.scene.json` orders its entities camera, light, cube,
+environment, then the boat's nodes (FW4 finds them by name). FW2 also asserts that each record resolves. I435 also
+takes its no-renderer arm when no scene reader is available (reflect-tools-OFF). The plan's "six" vendored files are
+five. The sabotage pass added TR16 and I437, which the plan's case list does not hold.
+
+**The plan's corrections to the spec (A1–A10).** A Material panel toggle reaches the picture, and so the pick, only
+when it is applied (A1). The pick reads the ledger, which cannot disagree with the binding table when a click runs
+(A2). Positions are per section, and a section is shared across meshes (A3). The broadphase shares the one slab
+ladder (A4). `typescript.sample` had to widen to type-check a second sample (A5). The gate project needed a
+`.gitignore` (A6) and a committed `.meta` for every file under `assets/` (A7), and its light had to move (A8).
+`localBoundsFor`'s `nullopt` is no longer the whole of "unresolved" (A9). Case counts were re-measured (A10).
+
+**What was deliberately left out, and which task holds each.**
+- Whole-model selection, a click on a part selecting the model's root: F.1.2. I435's hull and paddles arms state this
+  task's rule, and F.1.2's plan updates them (G10). Delete from the viewport: F.1.3.
+- Skinned meshes are picked in the bind pose, which is what the viewport draws: an unowned handoff in `docs/08` (G6).
+- No acceleration structure: the trigger is in `docs/08` (G7).
+- Sharing the triangle source with physics: G.2.3 decides. The zero-viewport handoff (4.4.4) stays open, since I378's
+  premise needs that hit in shader-tools-OFF.
+- A model's triangles exist twice for the length of one `reportLoaded` (the chair: about 0.84 MB, briefly twice):
+  accepted, since taking `LedgerHandles` by value would change every `reportLoaded` call and every LG case (G8).
+- Behaviour changes, recorded rather than filed (G9): a single-sided Plane is not clickable from below; a closed
+  single-sided model is not clickable from inside; a material dropped on a model's empty box air does not land on it;
+  a disc in a box's air in front of the surface now wins (PK33).
+- This closes 3.1.5's handoff ("per-triangle picking is still unowned"), whose box pass is now the broadphase.
+
+**The sentences that govern new work** (in `.claude/rules/editor.md`'s "Viewport picking" section).
+- Every viewport pick, the click and both drop paths, reads `pickAt`'s one `PickRequest`, and I436 pins it. A change
+  that needs a second pick site updates I436 in the same commit, with its reason. F.1.2's root promotion runs on the
+  returned `Entity`, after the pick (G14).
+- `lastImageSizePoints` is latched before `updatePick` runs, so a click reads this frame's image size; I436's row 5
+  pins the order (G15).
+- A reference resolves for the pick only when its box and its triangles are both published in the ledger.
+- The pick's sides follow the renderer's material resolution and cull; a change to either changes the pick with it.
+- `aero_editor_shell_test` reports exactly one skipped case, TR15, on every lane (G11).
+
+**Validation and sabotage status.** macOS **8 / 8** executable rows (2026-11-29, Release at `1f3390a`, two 1× external
+displays), none NOT EXECUTABLE; Windows and Linux unrun. Row 8: no frame over 19.3 ms within 10 frames of a selection
+(Tracy). Seen beside the rows, not failures: the first click after the window activated selected nothing (macOS's
+activation click); the local `Boat.fbx` draws black, since its textures are embedded in the FBX (the importer warns);
+the skinned figure logs one renderer warning about vertex data it drops. Sabotage: as above.
+
+**Case ids claimed:** TR1–TR16 (TR15 skipped by default), LG27–LG31, PK24–PK37 (PK8, PK9 and PK22 edited), FW1–FW6,
+I435–I437, PB16: 45 new doctest cases. Next free: TR17, FW7, PK38, LG32, PB17, I438.
+
+**Build & dependency impact:** no new target or dependency; `ctest -N` unchanged at 234. One new public engine header
+(`primitive_geometry.hpp`, renamed from `src/primitives.hpp`) moves platform 99 → 100, scene 99 → 100 and script's
+public-header figure 99 → 100. The new C-family files move math 684 → 688 and project-no-delete's Check B 119 → 120.
+doctest 2055 / 2691 / 443 / 52 / 77 / 14 / 28 (`aero_tests` +1, shell +40 plus the skipped TR15, ImGui +3).

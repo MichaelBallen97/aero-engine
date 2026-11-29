@@ -10,11 +10,12 @@ Each rule here was earned by a defect, a green-and-wrong test or a measurement t
 ## Case ids
 
 **Next free ids, measured by a whole-`tests/` token sweep at `bfee75b` (4.7.3 + 4.7.4's head), with `SX` moved by
-4.4.5 (`655f014`, which adds SX12–SX18 and no other id): `I435` at the ImGui
-tier**, `AA68`, `AD77`, `AH21`, `AM29`, `AV78`, `BD8`, `BR31`, `BV10`, `CC15`, `CD15`, `CR13`, `CS17`, `DD31`, `DG26`,
-`DR30`, `EB31`, `EC5`, `EK12`, `EP19`, `FT17`, `G29`, `GI14`, `GL8`, `GR34`, `HK7`, `HY9`, `IO24`, `IR27`, `IX19`,
-`MB27`, `ML80`, `MP21`, `NP16`, `P101`, `PC15`, `PX6`, `PY11`, `RF8`, `RS10`, `RT31`, `RV23`, `SQ15`, `SS64`, `ST49`,
-`SX19`, `TB16`, `TH20`, `TS11`, `US13`, `VM89`, `VN5`, `VO15`, `WC10`, `WL7`, `X32`.
+4.4.5 (`655f014`, which adds SX12–SX18 and no other id) and `TR`, `FW`, `PK`, `LG`, `PB` and `I` by F.1.1 (`4be43b1`,
+swept at `1f3390a`): `I438` at the ImGui tier**, `AA68`, `AD77`, `AH21`, `AM29`, `AV78`, `BD8`, `BR31`, `BV10`,
+`CC15`, `CD15`, `CR13`, `CS17`, `DD31`, `DG26`, `DR30`, `EB31`, `EC5`, `EK12`, `EP19`, `FT17`, `FW7`, `G29`, `GI14`,
+`GL8`, `GR34`, `HK7`, `HY9`, `IO24`, `IR27`, `IX19`, `LG32`, `MB27`, `ML80`, `MP21`, `NP16`, `P101`, `PB17`, `PC15`,
+`PK38`, `PX6`, `PY11`, `RF8`, `RS10`, `RT31`, `RV23`, `SQ15`, `SS64`, `ST49`, `SX19`, `TB16`, `TH20`, `TR17`, `TS11`,
+`US13`, `VM89`, `VN5`, `VO15`, `WC10`, `WL7`, `X32`.
 The list does not name every taken prefix: `MR` (E.3.4), `PJ`
 (E.4.1), `CN` (E.4.2) and `MC` (mesh cook, which is why the card cache took `CC`) are taken too, so a NEW prefix is
 checked against a fresh sweep, never against this list. Which ids each task took is recorded in its `docs/10` entry.
@@ -187,6 +188,10 @@ run on a tree where the seed was still live. **Read doctest's own `test cases:` 
 binary and still exits 0 — so select an existing `(ID, …)` case with `?` (`*(AM7?*`) and end every new case
 name with its id and `)` (E.4.4). **A run whose summary "skips" most of its cases may be a crashed binary**:
 `S1b` printed `1913 skipped` after a SIGABRT — read the log for `CRASHED`.
+
+**`aero_editor_shell_test` skips exactly one case, TR15**, the click-cost bench (`doctest::skip()`; `--no-skip` and
+`AERO_PICK_BENCH_MODEL` run it), in every lane and configuration, so its summary reads `1 skipped`. Any other
+skipped count there is a stop-and-find-out (F.1.1).
 
 **`static_assert(!requires(T v) { v.member; })` ON A NON-DEPENDENT TYPE IS A HARD COMPILE ERROR**, not
 `false` — a requires-expression only substitutes when the type is dependent. Route such a check through a

@@ -126,6 +126,15 @@ Subtasks:
 - Non-mesh entities and the light/camera icons keep their screen-space discs; the rule ordering a disc against a triangle hit is restated
 - The opening case pinned as a test: a cube behind a wide, mostly empty box is selected by a ray through the cube; the click's time on the largest sample model recorded
 - The gate project, committed as a TypeScript project under `samples/phase-F-workflow/`: the case this phase was opened on — an imported model, one the repository may carry, with a cube standing behind its bounding box — plus a camera, a second scene holding a scripted cube and its material, and a model file kept outside the project to drag in; every story demo starts from it
+**Outcome:** a click selects the surface under the cursor. Every box the ray enters (`rayLocalBoxOverlap`, which also
+admits a ray that starts inside it) is tested against its mesh's triangles, copied from the cooked mesh while it loads
+and kept in the scene-asset ledger beside the boxes, and the nearest triangle hit wins. Sides resolve as the forward
+pass resolves the material, and facing as the rasterizer judges it. Primitives use the renderer's own generator, now
+public as `aero/render/primitive_geometry.hpp`. Skinned meshes are picked in the bind pose, as they are drawn. The
+light and camera icons keep their screen-space discs, now ordered against the triangle hit (PK33). A Release click
+costs 3.15 µs on `Boat.fbx` (7,616 triangles) and 58.8 µs on a 43,392-triangle model (TR15), and the ledger keeps
+178,104 bytes for `Boat.fbx`. The gate project `samples/phase-F-workflow/` holds a TypeScript project with a CC0
+rowboat whose oars' box covers a cube behind it, two scenes, a script, and a second model for the drag-in.
 
 ### F.1.2 Whole-model selection, with a second click for the part · P0 · M · depends: F.1.1, 3.1.5, E.1.4
 _(Measured: every entity is its own pick candidate and nothing promotes a hit to an ancestor. An instantiated model's

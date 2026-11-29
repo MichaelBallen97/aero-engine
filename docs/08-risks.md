@@ -48,6 +48,7 @@
 | **R38** | **Windows' DirectInput driver can stall a real-driver gamepad start-up for up to a minute** (raised by task 4.4.3's spike, 2026-11-03) — SDL's own comment (`joystick/windows/SDL_dinputjoystick.c:407-411`) warns that DirectInput's initialisation can take a minute with no controller attached. A Context with `GamepadDrivers::System` starts that driver; `VirtualOnly` sets `SDL_HINT_JOYSTICK_DIRECTINPUT` to `0` and skips it, and no CI lane runs `System` on Windows (GP22 runs it on macOS only). Not measured: no Windows host has run it, and since 4.7.1 the editor's own Context starts `System` on every OS (`main.cpp`) | Med | Med | Time `System`'s Context construction on the Windows validation pass, with and without a pad. If it stalls, the editor (4.7.1) and the runtime (Phase 5) can turn DirectInput off through the hint, at the cost of the pads only DirectInput reads |
 | **R39** | **BS8 can go red on Windows on a branch that touches nothing near it** (raised by task 4.4.4's CI, 2026-11-05) — BS8 (`blender_service_test.cpp:635`) reopens a child's log for a truncating write right after `ToolProcess`'s destructor. The destructor force-kills and destroys with no wait (`tool_process.cpp:78-80`), which on Windows is `TerminateProcess` (`SDL_windowsprocess.c:561`), and the child holds the log through the handle it inherited from `SDL_IOFromFile`, opened by `CreateFileW` with share mode 0 (`SDL_iostream.c:126-128`). A reopen while that handle lives fails, and `writeBytes`'s REQUIRE reads false (`:118`). Seen once: PR #135's run `42014951944`, attempt 1, Windows Release, one case of 2540; Debug passed in the same job, attempt 2 passed with no change, and none of the six earlier failed runs checked names BS8. The cause is read from the source, not reproduced: no Windows host is at hand | Low | Low | A red on this case alone, on a first attempt, is this race: rerun the failed job once, and treat a second red as a defect. The fix is its own small change (an unowned handoff below): wait for the child after the kill in `reset`, or give BS8's reopen a bounded retry |
 | **R40** | **A game component's storage leans on two private EnTT virtuals** (raised by Epic 4.5, 2026-11-08) — `World::registerComponent<T>` gives a game's own type a `RuntimeStorage` (`world.cpp`), a storage sized at run time that overrides two of EnTT's private virtuals so it can live in the registry beside the typed pools. A version `static_assert` fences the pinned EnTT 3.16, so a bump fails to compile rather than misbehaving. A run-time pool id can also collide with a later typed pool, at about 2^-32 per pair. That is reachable only through a typed registration made after the World is built, which only tests do. MSVC and GCC first compiled and ran it on PR #136's CI, green | Low | Med | An EnTT bump re-reads the two virtuals, re-runs RG1–RG18 and re-measures the pool-id walk before the `static_assert` moves. Never widen the fence to a version range |
+| **R41** | **kubazip's upstream can move under the pin again** (raised by #141, 2026-11-29) — upstream rewrote `kuba--/zip`'s history and re-pointed both `v0.3.14` and `v0.3.15`, so the baseline's port named a hash GitHub no longer serves and every cold configure failed at kubazip, an assimp dependency. `cmake/vcpkg-ports/kubazip/` pins `9aa49a35` by commit id, a commit `master` reaches today, whose tree (`104cbe5f`) is the one `0230fd90` held. A second rewrite, or a commit archive whose bytes change (GitHub does not promise them stable), fails every lane the same way, and GitHub removes an Actions cache unused for seven days, so a quiet week makes the next run cold | Low | High | **Mitigated by the overlay; nothing watches upstream.** A configure that fails on kubazip's hash is this risk: re-hash the archive, compare its tree with `104cbe5f`, and re-pin. The overlay goes only with a baseline bump to vcpkg `504152f3f` (2026-11-21) or later, which moves kubazip to 0.3.15, a different source (`.claude/rules/build-and-guards.md`) |
 
 ---
 
@@ -74,7 +75,7 @@ Decisions deliberately deferred until there is data or the relevant phase arrive
 Work a task found, measured or declined that no task in `docs/tasks/` owns yet. The list moved here from
 `CLAUDE.md`'s state block on 2026-10-26, where a pointer to this section remains.
 
-**NINETY-SEVEN UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
+**NINETY-NINE UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
 "NINE" over a list that already held thirteen, because two "smaller" items, the exposure clause and
 `FillMode::Line` were never counted. Handoffs recorded in their own paragraphs in `CLAUDE.md`'s state block (fact
 4's four permitted cases, the inspector-row gap, the closed `File` section, E.1.1's fired thick-line handoff) are
@@ -320,6 +321,14 @@ not repeated here.
   SX15 holds equal to `main.cpp`'s (the ground about (30, 40, 44) against (112, 129, 139) in the captures): the two
   renderers' lighting setups differ, not the scene. For Phase 5's runtime, whose exported game should look as it does in
   Play. No task owns it.
+- **The pick in a skinned mesh's posed vertices** (F.1.1, its plan's G6) — skinned meshes are picked in the bind pose,
+  which is what the viewport draws today (`scene_renderer.hpp:129-133` fills no joint palette). The day a joint palette
+  reaches `scene_render`'s bridge, the pick must test the posed vertices, or a click on a posed figure misses where it
+  is drawn. No task owns it.
+- **A pick acceleration structure, and the trigger for it** (F.1.1, its plan's G7) — the pick tests every triangle of
+  every box the ray enters; the largest local model measured, 43,392 triangles, costs 58.8 µs per click and 515.6 µs
+  at worst in Release (TR15). The trigger is a recorded Release click over one 60 Hz frame (16.7 ms) on a model the
+  editor must handle; TR15, run with `--no-skip` and `AERO_PICK_BENCH_MODEL`, is the instrument. No task owns it.
 
 ---
 
@@ -507,6 +516,12 @@ hits, Stop's restore, a saved constant reaching the running game, the scripted r
 `--scripted` line, the prefab's drop, VS Code's completion and diagnostics, and the cooker's bytecode. PR #140's CI run
 (`43687898349`, 6 / 6 green on its first attempt) is SX12–SX18's and `typescript.sample`'s first run on MSVC,
 libstdc++, D3D12 and Vulkan, the scripted run's frame-by-frame destroy sequence among them.
+
+**F.1.1 OWES A WINDOWS PAGE AND A LINUX PAGE.** No manual pass has run off macOS, and all eight of the page's rows are
+owed by hand on both: the cube behind the oars' box, the hull and the oar, empty air inside the boxes, a single-sided
+Plane from below and above, Double sided applied both ways, a material drop on the cube, a skinned figure (a local
+asset), and clicks across a large local model. PR #142's CI run (`46252741415`, 6 / 6 green on its first attempt) is
+TR1–TR16's, LG27–LG31's, PK24–PK37's, FW1–FW6's and I435–I437's first run on MSVC, libstdc++, D3D12 and Vulkan.
 
 **METHOD TRAPS FOR DRIVING THE EDITOR, ALL MEASURED.** A pending TCC prompt stalls the editor to ~0.2% CPU
 with a window that **NEVER RENDERS** (a black capture); the prompts **CASCADE**, one per bundle identity, and

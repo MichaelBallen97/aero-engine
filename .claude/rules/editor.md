@@ -442,6 +442,25 @@ a **human mouse/keyboard pass** recorded per OS in `editor/VALIDATION.md`.
   `viewport_panel.cpp` names anything but `target->colorTexture()`, because the defect it prevents is
   invisible to every pass this project can run locally.
 
+## Viewport picking (task F.1.1)
+
+- **Every viewport pick reads `ViewportPanel::pickAt`'s one `PickRequest`**, the click and both drop paths alike, and
+  I436 pins it by source text. A change that needs a second pick site updates I436 in the same commit, with its
+  reason. Whole-model selection (F.1.2) promotes the returned `Entity` after the pick; it does not ask the pick a
+  second question.
+- **`lastImageSizePoints` is latched before `updatePick` runs in `onDraw`**, so a click converts the cursor with this
+  frame's image size. Written after it, a resize frame's click would read the previous frame's size, and only the
+  disc radius (screen space) would notice. I436's row 5 pins the order.
+- **A reference resolves for the pick only when its box and its triangles are both published.** The
+  `SceneAssetLedger` publishes, retires and clears them together, keyed by the entry.
+- **The pick's sides follow the renderer.** The material resolves as the forward pass resolves it (the override
+  material, else the submesh's own, else the default); a single-sided material picks front faces only and a
+  double-sided one both; facing is judged as the rasterizer judges it, so a negative-determinant entity follows its
+  picture. A change to the renderer's cull or material resolution changes the pick in the same commit, or a click
+  selects what is not drawn.
+- **Skinned meshes are picked in the bind pose**, which is what the viewport draws today; the posed pick is an
+  unowned handoff in `docs/08`.
+
 ## The asset-reference field (task E.3.3)
 
 **A FIELD HAS EXACTLY ONE ASSIGNMENT SURFACE AND IT IS `drawAssetReferenceField`'s.** A panel that wants
