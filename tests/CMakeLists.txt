@@ -609,7 +609,9 @@ add_executable(aero_editor_shell_test editor/shell_test.cpp editor/hierarchy_tes
                # task 4.7.3 — the play record and its rules (RV)
                editor/play_recovery_test.cpp
                # task 4.7.4 — PlayScripts over a project root (SX)
-               editor/play_scripts_test.cpp)
+               editor/play_scripts_test.cpp
+               # task F.1.1 -- the Phase F gate project (FW)
+               editor/workflow_sample_test.cpp)
 # task 4.3.1: aero::script joins so that script_transpiler_test.cpp's ST20-ST22 evaluate the editor's own transpiled
 # output in the engine's VM. Tests sit outside the boundary rule (the aero_tests precedent); aero_editor_core links
 # aero::script PRIVATE since 4.7.4, and the shell test names it too because its cases call the VM directly.
@@ -664,7 +666,11 @@ target_compile_definitions(aero_editor_shell_test PRIVATE
     AERO_CPP_PROJECT_TEMPLATE_DIR="${CMAKE_SOURCE_DIR}/editor/templates/cpp-project"
     # task 4.7.4: SX9 and SX10 read and run the committed TypeScript demo project. A path, not a flag: a missing
     # directory is a REQUIRE failure, never a silent skip.
-    AERO_PHASE4_TS_SAMPLE_DIR="${CMAKE_SOURCE_DIR}/samples/phase-4-scripting/ts")
+    AERO_PHASE4_TS_SAMPLE_DIR="${CMAKE_SOURCE_DIR}/samples/phase-4-scripting/ts"
+    # task F.1.1: FW1-FW6 read the committed Phase F gate project (the project, and the sample around it with its
+    # drag-in folder). Paths, not flags: a missing directory is a REQUIRE failure, never a silent skip.
+    AERO_PHASEF_PROJECT_DIR="${CMAKE_SOURCE_DIR}/samples/phase-F-workflow/project"
+    AERO_PHASEF_SAMPLE_DIR="${CMAKE_SOURCE_DIR}/samples/phase-F-workflow")
 
 # task 3.2.4 (F13): a real subprocess the process layer can spawn on every CI lane, with NO Blender
 # installed. `cmake -E true|false|sleep|echo|cat|touch|copy_directory` covers start, non-blocking poll,
@@ -1428,7 +1434,8 @@ endfunction()
 aero_add_typescript_case(prelude_only)
 aero_add_typescript_case(driver_e2e)
 # These three name built-in components, which the tools-OFF artifact does not declare. `sample` type-checks the committed
-# TypeScript demo's scripts, which name Transform, ScriptComponent and the like.
+# TypeScript samples' scripts (the Phase 4 demo's two and, since F.1.1, the Phase F gate project's one), which name
+# Transform, ScriptComponent and the like.
 if(AERO_REFLECT_TOOLS)
     aero_add_typescript_case(clean)
     aero_add_typescript_case(broken)

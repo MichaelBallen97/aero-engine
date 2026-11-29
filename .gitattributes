@@ -67,6 +67,10 @@ tests/fixtures/scripts/bytecode/*.js text eol=lf
 # Verify with `git check-attr text eol -- editor/third_party/fonts/ibm-plex/OFL.txt` (text: unset).
 editor/third_party/fonts/ibm-plex/** -text
 editor/third_party/fonts/lucide/** -text
+# task F.1.1: the Phase F gate project's vendored Kenney licence ships CRLF and is stored byte-for-byte, because the
+# sample's README pins its SHA-256 against upstream; normalising it would commit a file that is not Kenney's.
+# Verify with `git check-attr text eol -- samples/phase-F-workflow/drag-in/License.txt` (text: unset).
+samples/phase-F-workflow/drag-in/License.txt -text
 # A TrueType font is binary. The blanket rule already sniffs one as binary by its NUL bytes; this line makes it
 # explicit, so a narrowing of that rule cannot silently EOL-convert a font.
 *.ttf binary

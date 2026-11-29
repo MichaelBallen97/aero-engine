@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "entities": [
+    {
+      "id": 1,
+      "name": "Main Camera",
+      "components": {
+        "engine::Transform": {
+          "position": {
+            "x": 0,
+            "y": 1,
+            "z": 5
+          },
+          "rotation": {
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "w": 1
+          },
+          "scale": {
+            "x": 1,
+            "y": 1,
+            "z": 1
+          }
+        },
+        "engine::Camera": {
+          "fovYRadians": 1.0471976,
+          "nearPlane": 0.1,
+          "farPlane": 100
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Directional Light",
+      "components": {
+        "engine::Transform": {
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "rotation": {
+            "x": -0.42261827,
+            "y": -0,
+            "z": -0,
+            "w": 0.90630776
+          },
+          "scale": {
+            "x": 1,
+            "y": 1,
+            "z": 1
+          }
+        },
+        "engine::DirectionalLight": {
+          "color": {
+            "x": 1,
+            "y": 1,
+            "z": 1
+          },
+          "intensity": 1,
+          "castsShadows": true,
+          "shadowBias": 0.0015,
+          "shadowNormalBias": 0.02,
+          "shadowDistance": 50
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Cube",
+      "components": {
+        "engine::Transform": {
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "rotation": {
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "w": 1
+          },
+          "scale": {
+            "x": 1,
+            "y": 1,
+            "z": 1
+          }
+        },
+        "engine::MeshRenderer": {
+          "primitive": 0,
+          "color": {
+            "x": 1,
+            "y": 1,
+            "z": 1
+          },
+          "mesh": "00000000000000000000000000000000",
+          "meshIndex": 0,
+          "material": "f1100000000000000000000000000004"
+        },
+        "engine::ScriptComponent": {
+          "script": "f1100000000000000000000000000003"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Environment",
+      "components": {
+        "engine::Environment": {
+          "backgroundMode": 0,
+          "skyColor": {
+            "x": 0.16,
+            "y": 0.26,
+            "z": 0.48
+          },
+          "horizonColor": {
+            "x": 0.52,
+            "y": 0.58,
+            "z": 0.68
+          },
+          "groundColor": {
+            "x": 0.1,
+            "y": 0.09,
+            "z": 0.085
+          },
+          "solidColor": {
+            "x": 0.06,
+            "y": 0.06,
+            "z": 0.07
+          },
+          "ambientMode": 0,
+          "ambientColor": {
+            "x": 0.03,
+            "y": 0.03,
+            "z": 0.03
+          },
+          "ambientIntensity": 0.5
+        }
+      }
+    }
+  ]
+}
