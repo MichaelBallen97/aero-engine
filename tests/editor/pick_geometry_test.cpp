@@ -306,8 +306,15 @@ TEST_CASE("pick_geometry: hostile geometry is a miss and never a read (TR8)") {
     CHECK(hostile(withBad({.sourceMeshIndex = 1, .section = 0, .firstIndex = 3, .indexCount = 3}, {0, 1, 7}, {})));
     // A section that does not exist.
     CHECK(hostile(withBad({.sourceMeshIndex = 1, .section = 5, .firstIndex = 0, .indexCount = 3}, {}, {})));
-    // firstIndex + indexCount wraps a 32-bit add.
+    // The two index-range arms below compute against the base's three indices.
+    REQUIRE(base.indices.size() == 3U);
+    // A count longer than the whole index array: `count <= size` refuses it, and a subtraction-only check would
+    // underflow `size - count` and accept it.
     CHECK(hostile(withBad({.sourceMeshIndex = 1, .section = 0, .firstIndex = 0xFFFFFFFEU, .indexCount = 6}, {}, {})));
+    // firstIndex + indexCount wraps a 32-bit add to 1, which fits the 3-index array, so only
+    // `first <= size - count` refuses it; an addition-form check done in 32 bits accepts it and reads
+    // indices[0xFFFFFFFE].
+    CHECK(hostile(withBad({.sourceMeshIndex = 1, .section = 0, .firstIndex = 0xFFFFFFFEU, .indexCount = 3}, {}, {})));
     // A range past the end of the index array without wrapping.
     CHECK(hostile(withBad({.sourceMeshIndex = 1, .section = 0, .firstIndex = 1, .indexCount = 30}, {}, {})));
     // A section whose range does not fit positions: too long, and wrapping.
