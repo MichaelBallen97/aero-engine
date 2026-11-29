@@ -124,9 +124,9 @@ inline constexpr float CLIP_Z_EPSILON = 1.0e-6F;
 // because it already takes the whole camera -- so a PARALLEL arm is the ortho answer, with the ORIGIN
 // varying across the image plane and the DIRECTION constant:
 //     origin = position() + right()*(ndc.x*halfW) + up()*(ndc.y*halfH)   dir = forward()
-// The origin therefore sits on the eye PLANE rather than at the eye POINT, which is exactly why
-// rayLocalBoxHit's entry-hits-only rule (tMin > 0) makes ortho picking correct with no change: a box
-// behind that plane yields t < 0 and is correctly missed -- and so does the triangle test's `t > 0`.
+// The origin therefore sits on the eye PLANE rather than at the eye POINT. That is why the pick needs no
+// ortho special case: rayLocalBoxOverlap refuses a box wholly behind that plane (no t > 0 lies in it), and
+// the triangle test's `t > 0` refuses every triangle behind it (PK32).
 [[nodiscard]] Ray viewportRay(const EditorCamera& camera, Vec2 ndc, float aspect) noexcept;
 
 // Where a dropped asset lands, given the drop ray (task 3.1.5). A TOTAL function: every input yields a
@@ -146,13 +146,16 @@ inline constexpr float DROP_PLANE_EPSILON = 1.0e-6F;   // |dir.y| below this is 
 [[nodiscard]] bool rayLocalBoxHit(Vec3 origin, Vec3 direction, float halfExtent, float& outT) noexcept;
 
 // Ray vs the axis-aligned box `box`, IN THE SPACE OF THE ARGUMENTS -- the min/max generalisation of the
-// half-extent overload above, and the one every real mesh uses. A ZERO-THICKNESS axis is LEGAL and is
-// the flat Plane primitive's own shape: the precondition is min <= max on all three axes, never
-// min < max -- i.e. exactly Aabb::valid(), which already exists and already means this. Entry hits only
-// (tMin > 0), outT untouched on a miss -- both semantics identical to the overload above.
+// half-extent overload above. A ZERO-THICKNESS axis is LEGAL and is the flat Plane primitive's own shape:
+// the precondition is min <= max on all three axes, never min < max -- i.e. exactly Aabb::valid(), which
+// already exists and already means this. Entry hits only (tMin > 0), outT untouched on a miss -- both
+// semantics identical to the overload above.
 //
-// This one is the PRIMARY: the half-extent overload delegates to it, so there is ONE slab ladder in the
-// tree rather than two that can drift apart.
+// Since task F.1.1 the pick does not call this overload: pickEntity's broadphase is rayLocalBoxOverlap below,
+// and the triangles decide. It stays for its entry-only contract, which the tier-0 cases pin, and the
+// anti-vacuity arms of PK24, PK25 and I435 read it to show that the box rule alone would answer differently.
+// The half-extent overload delegates to it, and it and rayLocalBoxOverlap both read the one file-local slab
+// interval in picking.cpp, so there is still one slab ladder in the tree.
 [[nodiscard]] bool rayLocalBoxHit(Vec3 origin, Vec3 direction, const Aabb& box, float& outT) noexcept;
 
 // The broadphase of the per-triangle pick (task F.1.1): true iff some point of the ray at t > 0 lies in `box`,
