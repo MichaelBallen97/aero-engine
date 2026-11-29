@@ -271,7 +271,8 @@ public:
     // The entity under an NDC point, through THIS panel's camera, aspect, last image size and published
     // mesh bounds. Public so the DRAIN asks the identical question the accept-time peek asked -- which
     // is what makes the seam below and a real drop indistinguishable downstream, and is why no picked
-    // entity is carried across frames in a member.
+    // entity is carried across frames in a member. Since task F.1.1 the click asks it too, so every pick
+    // the panel makes reads one PickRequest.
     [[nodiscard]] Entity pickAt(const World& world, Vec2 ndc) const;
 
     // The drop one-shot, drained by tick(). The panel RECORDS and never acts: nothing here mutates the

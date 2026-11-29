@@ -162,8 +162,8 @@ inline constexpr float DROP_PLANE_EPSILON = 1.0e-6F;   // |dir.y| below this is 
 // so there is still one slab ladder in the tree.
 [[nodiscard]] bool rayLocalBoxOverlap(Vec3 origin, Vec3 direction, const Aabb& box) noexcept;
 
-// One click, in the units the pure functions want. Built by ViewportPanel::updatePick from ImGui
-// values; built by hand in a tier-0 test.
+// One click, in the units the pure functions want. Built by ViewportPanel::pickAt, the viewport's one pick,
+// which the click and both drop paths call; built by hand in a tier-0 test.
 struct PickRequest {
     Vec2 ndc{};                 // the click, NDC, y UP
     float aspect = 1.0F;        // width/height, derived from drawExtent in PIXELS -- UNITLESS (D18)
