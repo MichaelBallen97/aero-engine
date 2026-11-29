@@ -6,19 +6,34 @@
 #include <aero/assets/mesh_cook.hpp>
 #include <aero/core/guid.hpp>
 #include <aero/core/math.hpp>
+#include <aero/editor/editor_camera.hpp>
+#include <aero/editor/mesh_cook_source.hpp>
+#include <aero/editor/model_import.hpp>
 #include <aero/editor/pick_geometry.hpp>
+#include <aero/editor/picking.hpp>
+#include <aero/editor/scene_bounds.hpp>
+#include <aero/editor/text_file.hpp>
 #include <aero/render/primitive_geometry.hpp>
+#include <aero/scene/mesh_renderer.hpp>
+#include <aero/scene/transform.hpp>
+#include <aero/scene/world.hpp>
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <ostream>
 #include <span>
+#include <string>
+#include <utility>
 #include <vector>
 
 using engine::Guid;
@@ -545,4 +560,141 @@ TEST_CASE("pick_geometry: hasMesh answers by source mesh value and an empty set 
     CHECK_FALSE(g.hasMesh(3));
     CHECK_FALSE(PickMeshGeometry{}.hasMesh(0));
     CHECK(PickMeshGeometry{}.retainedBytes() == 0);
+}
+
+// ---- the click-cost bench (TR15) ----------------------------------------------------------------------------------
+// SKIPPED BY DEFAULT (doctest's own decorator, run only under --no-skip): it measures, it asserts no time, and it
+// reads two environment variables, which no case CI runs may do. AERO_PICK_BENCH_MODEL is an absolute model path;
+// AERO_PICK_BENCH_REPEATS is how many times the 33 x 33 click grid is run (default 15).
+namespace {
+
+[[nodiscard]] bool benchImportSucceeded(engine::editor::ImportStatus status) noexcept {
+    return status == engine::editor::ImportStatus::Ok || status == engine::editor::ImportStatus::Truncated;
+}
+
+constexpr int BENCH_GRID = 33;
+constexpr float BENCH_NDC_EXTENT = 0.9F;
+constexpr float BENCH_ASPECT = 16.0F / 9.0F;
+constexpr engine::Vec2 BENCH_VIEWPORT_POINTS{1280.0F, 720.0F};
+
+[[nodiscard]] long benchRepeats() {
+    const char* const text = std::getenv("AERO_PICK_BENCH_REPEATS");
+    if (text == nullptr) {
+        return 15;
+    }
+    const long value = std::strtol(text, nullptr, 10);
+    return value > 0 ? value : 15;
+}
+
+}  // namespace
+
+TEST_CASE("pick_geometry: the click-cost bench over the model AERO_PICK_BENCH_MODEL names (TR15)" * doctest::skip()) {
+    const char* const modelEnv = std::getenv("AERO_PICK_BENCH_MODEL");
+    REQUIRE(modelEnv != nullptr);
+    const std::filesystem::path modelPath{modelEnv};
+    const std::string leaf = modelPath.filename().string();
+    const std::filesystem::path folder = modelPath.parent_path();
+
+    // The import the way SceneAssetLoader::loadModel does it: Structure, the external buffers, then Full.
+    const engine::editor::FileBytesResult modelBytes =
+        engine::editor::readFileBytes(modelPath.string(), engine::editor::MAX_MODEL_FILE_BYTES);
+    REQUIRE(modelBytes.bytes.has_value());
+    const std::span<const std::byte> bytes =
+        std::as_bytes(std::span<const char>{modelBytes.bytes->data(), modelBytes.bytes->size()});
+    std::vector<engine::editor::ExternalBuffer> externals;
+    if (engine::editor::modelImporterNeedsExternalBuffers(leaf)) {
+        const engine::editor::ImportResult structure = engine::editor::importModel(
+            leaf, "", bytes, engine::editor::ImportSettings{}, engine::editor::ImportDepth::Structure, {});
+        REQUIRE(benchImportSucceeded(structure.status));
+        for (const std::string& uri : structure.externalUris) {
+            engine::editor::FileBytesResult buffer =
+                engine::editor::readFileBytes((folder / uri).string(), engine::editor::MAX_EXTERNAL_BYTES_PER_MODEL);
+            REQUIRE(buffer.bytes.has_value());
+            externals.push_back(engine::editor::ExternalBuffer{uri, std::move(*buffer.bytes)});
+        }
+    }
+    const engine::editor::ImportResult imported = engine::editor::importModel(
+        leaf, "", bytes, engine::editor::ImportSettings{}, engine::editor::ImportDepth::Full, externals);
+    REQUIRE(benchImportSucceeded(imported.status));
+
+    const Guid modelGuid{7001, 7001};
+    const MeshCookResult cooked = engine::editor::cookImportedModel(imported.model, modelGuid);
+    REQUIRE_FALSE(cooked.bytes.empty());
+    const CookedMeshParseResult parsed = parseCookedMesh(cooked.bytes);
+    REQUIRE(parsed.status == CookedMeshStatus::Ok);
+    PickMeshGeometry geometry = pickGeometryFromCookedMesh(parsed.mesh);
+    // The worst case: every material double-sided, so no triangle is refused by its side.
+    geometry.materialDoubleSided.assign(std::max<std::size_t>(imported.model.materials.size(), 1U), 1);
+    MESSAGE("model " << leaf << ": " << geometry.positions.size() << " vertices, " << geometry.indices.size() / 3U
+                     << " triangles, " << geometry.retainedBytes() << " retained bytes, " << geometry.submeshes.size()
+                     << " submeshes");
+
+    // One entity per source mesh at the origin, its box folded the way the loader folds it.
+    engine::editor::MeshBoundsLookup bounds;
+    std::vector<std::pair<std::uint32_t, engine::editor::Aabb>> boxes;
+    for (const engine::assets::CookedSubmesh& submesh : parsed.mesh.submeshes) {
+        auto it = std::find_if(boxes.begin(), boxes.end(),
+                               [&](const std::pair<std::uint32_t, engine::editor::Aabb>& box) noexcept {
+                                   return box.first == submesh.sourceMeshIndex;
+                               });
+        if (it == boxes.end()) {
+            boxes.emplace_back(submesh.sourceMeshIndex, engine::editor::Aabb::empty());
+            it = boxes.end() - 1;
+        }
+        it->second.expand(submesh.bounds.min);
+        it->second.expand(submesh.bounds.max);
+    }
+    engine::World world;
+    engine::editor::Aabb whole = engine::editor::Aabb::empty();
+    for (const std::pair<std::uint32_t, engine::editor::Aabb>& box : boxes) {
+        bounds.set(engine::editor::MeshBoundsKey{.mesh = modelGuid, .meshIndex = box.first}, box.second);
+        whole.expand(box.second.min);
+        whole.expand(box.second.max);
+        const engine::Entity entity = world.create();
+        world.add<engine::Transform>(entity, engine::Transform{});
+        engine::MeshRenderer renderer;
+        renderer.mesh = modelGuid;
+        renderer.meshIndex = box.first;
+        world.add<engine::MeshRenderer>(entity, renderer);
+    }
+    PickGeometryLookup lookup;
+    lookup.setMesh(modelGuid, std::move(geometry));
+    REQUIRE(whole.valid());
+
+    engine::editor::EditorCamera camera;
+    camera.focusOn(whole, BENCH_ASPECT);
+
+    const long repeats = benchRepeats();
+    std::vector<double> perClickMicros;  // each repeat's mean over the grid
+    double slowestMicros = 0.0;
+    int hits = 0;
+    for (long repeat = 0; repeat < repeats; ++repeat) {
+        double total = 0.0;
+        for (int row = 0; row < BENCH_GRID; ++row) {
+            for (int column = 0; column < BENCH_GRID; ++column) {
+                const engine::Vec2 ndc{-BENCH_NDC_EXTENT + (2.0F * BENCH_NDC_EXTENT * static_cast<float>(column) /
+                                                            static_cast<float>(BENCH_GRID - 1)),
+                                       -BENCH_NDC_EXTENT + (2.0F * BENCH_NDC_EXTENT * static_cast<float>(row) /
+                                                            static_cast<float>(BENCH_GRID - 1))};
+                const engine::editor::PickRequest request{.ndc = ndc,
+                                                          .aspect = BENCH_ASPECT,
+                                                          .viewportSizePoints = BENCH_VIEWPORT_POINTS,
+                                                          .meshBounds = &bounds,
+                                                          .meshGeometry = &lookup};
+                const auto start = std::chrono::steady_clock::now();
+                const engine::editor::PickResult result = engine::editor::pickEntity(world, camera, request);
+                const auto stop = std::chrono::steady_clock::now();
+                const double micros = std::chrono::duration<double, std::micro>(stop - start).count();
+                total += micros;
+                slowestMicros = std::max(slowestMicros, micros);
+                hits += result.hit() ? 1 : 0;
+            }
+        }
+        perClickMicros.push_back(total / static_cast<double>(BENCH_GRID * BENCH_GRID));
+    }
+    std::sort(perClickMicros.begin(), perClickMicros.end());
+    const double median = perClickMicros[perClickMicros.size() / 2U];
+    MESSAGE("clicks: " << BENCH_GRID * BENCH_GRID << " x " << repeats << ", hits " << hits << ", median per click "
+                       << median << " us, slowest click " << slowestMicros << " us");
+    CHECK(hits > 0);
 }

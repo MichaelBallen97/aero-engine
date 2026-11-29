@@ -68,7 +68,9 @@
 #include <aero/render/mesh.hpp>              // task E.5.2 (I248, I249): PrimitiveId
 #include <aero/render/render_target.hpp>     // task E.4.5: the thumbnail target's extents (I237/I238)
 #include <aero/rhi/device.hpp>
+#include <aero/scene/mesh_renderer.hpp>  // task F.1.1 (I435)
 #include <aero/scene/scene.hpp>
+#include <aero/scene/transform.hpp>  // task F.1.1 (I435): worldMatrix
 #include <aero/scene/world.hpp>
 // task 3.1.5 (SL1-SL10): the scene-asset loader is SRC-PRIVATE, so it is reached the way
 // blender_service_test.cpp reaches tool_process.hpp -- by relative path into editor/src. It names
@@ -35117,4 +35119,161 @@ TEST_CASE("editor: a script saved in Edit reaches no reload, and the next Play r
     app.requestQuit();
     CHECK(app.tick() == false);
     setup.app.reset();
+}
+
+// ---- task F.1.1 (I435): the opening case on the Phase F gate project ------------------------------------------
+namespace {
+
+// The three world points of the plan's C9, computed from the committed glb's own triangles: the Cube's +x face centre,
+// a hull triangle, the right oar's blade. Each is chosen away from the origin, where the boat root's and the
+// Environment's discs sit.
+constexpr engine::Vec3 F11_CUBE_TARGET{0.95F, 0.25F, -1.7F};
+constexpr engine::Vec3 F11_HULL_TARGET{0.65F, 0.45F, -1.1F};
+constexpr engine::Vec3 F11_PADDLES_TARGET{1.25F, 0.25F, -0.415F};
+
+// The cooked boxes of the gate model's two meshes (workflow_sample_test.cpp's FW6 pins the same literals).
+const engine::editor::Aabb F11_PADDLES_BOX{
+    engine::Vec3{-1.3742690086364746F, 0.0F, -0.15119999647140503F},
+    engine::Vec3{1.3742690086364746F, 0.7919595837593079F, 0.15119999647140503F}};
+const engine::editor::Aabb F11_HULL_BOX{
+    engine::Vec3{-0.7139999866485596F, -6.767919641759458e-17F, -1.4260733127593994F},
+    engine::Vec3{0.7139999866485596F, 0.6399999856948853F, 1.4260733127593994F}};
+
+constexpr std::size_t F11_PICK_BYTES = 5184U;
+constexpr int F11_MAX_TICKS = 600;
+
+// The project's own bytes in a fresh directory: opening a project writes Library/, which a checkout must not gain.
+[[nodiscard]] std::string copyPhaseFProject() {
+    const std::string root = uniqueProjectLocation();
+    const std::filesystem::path source{AERO_PHASEF_PROJECT_DIR};
+    const std::filesystem::path target{std::u8string(root.begin(), root.end())};
+    std::error_code ec;
+    for (const char* const leaf : {"project.json", "tsconfig.json"}) {
+        std::filesystem::copy_file(source / leaf, target / leaf, std::filesystem::copy_options::overwrite_existing, ec);
+        REQUIRE_FALSE(ec);
+    }
+    for (const char* const leaf : {"assets", "scenes"}) {
+        std::filesystem::copy(source / leaf, target / leaf, std::filesystem::copy_options::recursive, ec);
+        REQUIRE_FALSE(ec);
+    }
+    return root;
+}
+
+// NDC (y up) of `point` through `camera` at `aspect`.
+[[nodiscard]] engine::Vec2 f11Ndc(const engine::editor::EditorCamera& camera, float aspect, engine::Vec3 point) {
+    const engine::Vec4 clip = camera.projectionMatrix(aspect) * camera.viewMatrix() * engine::toVec4(point, 1.0F);
+    return engine::Vec2{clip.x / clip.w, clip.y / clip.w};
+}
+
+// The first world t at which the ray enters `box` through `entity`'s own matrix, or a negative number.
+[[nodiscard]] float f11BoxEntry(const engine::World& world, engine::Entity entity, const engine::editor::Aabb& box,
+                                const engine::editor::Ray& ray) {
+    const engine::Mat4 inverseModel = engine::inverse(engine::worldMatrix(world, entity));
+    float t = 0.0F;
+    if (!engine::editor::rayLocalBoxHit(engine::transformPoint(inverseModel, ray.origin),
+                                        engine::transformDirection(inverseModel, ray.direction), box, t)) {
+        return -1.0F;
+    }
+    return t;
+}
+
+}  // namespace
+
+TEST_CASE(
+    "editor: the gate project's opening click picks the cube behind the oars' box, the hull and the oars (I435)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "phase f opening i435", .width = 1280, .height = 720});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = copyPhaseFProject();
+    std::optional<engine::editor::EditorApp> app = openPrefabDropApp(ctx, *window, *device, root);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    REQUIRE(app->viewportCamera() != nullptr);
+
+    if (viewport->sceneForwardRenderer() == nullptr || !engine::editor::sceneIoAvailable()) {
+        // Shader-tools-OFF has no renderer and reflect-tools-OFF has no scene reader: nothing loads, nothing is kept.
+        MESSAGE("the opening click needs a renderer and a scene reader; neither is available in this build");
+        CHECK(app->sceneAssetPickGeometryBytes() == 0U);
+    } else {
+        app->requestOpenScene(root + "/scenes/main.scene.json");
+        REQUIRE(app->tick());
+        int ticks = 0;
+        while (ticks < F11_MAX_TICKS &&
+               !(app->sceneAssetReadyCount() == 1U && app->sceneAssetMeshBindingCount() == 1U)) {
+            REQUIRE(app->tick());
+            ++ticks;
+        }
+        REQUIRE(app->sceneAssetReadyCount() == 1U);
+        REQUIRE(app->sceneAssetMeshBindingCount() == 1U);
+        REQUIRE(app->sceneAssetPickGeometryBytes() == F11_PICK_BYTES);
+
+        engine::editor::EditorCamera& camera = *app->viewportCamera();
+        camera.setProjectionMode(engine::editor::ProjectionMode::Perspective);
+        camera.setPivot(engine::editor::DEFAULT_PIVOT);
+        camera.setYaw(engine::editor::DEFAULT_YAW_RADIANS);
+        camera.setPitch(engine::editor::DEFAULT_PITCH_RADIANS);
+        camera.setDistance(engine::editor::DEFAULT_DISTANCE);
+        REQUIRE(app->tick());  // the frame that latches the image rect and the aspect the pick will read
+        const engine::editor::GameImageRect rect = viewport->gameImageRect();
+        REQUIRE(rect.valid);
+        const float aspect = viewport->aspect();
+        const engine::Vec2 sizePoints{rect.max.x - rect.min.x, rect.max.y - rect.min.y};
+
+        const engine::World& world = app->world();
+        const engine::Entity cube = entityNamed(world, "Cube");
+        const engine::Entity paddles = entityNamed(world, "paddles");
+        engine::Entity hull{};
+        world.eachEntity([&](engine::Entity entity) {
+            if (!hull.valid() && world.name(entity) == "boat-row-large" && world.parent(entity).valid()) {
+                hull = entity;
+            }
+        });
+        REQUIRE(cube.valid());
+        REQUIRE(paddles.valid());
+        REQUIRE(hull.valid());
+
+        // Each click target lies clear of the origin's discs (the boat root's and the Environment's), measured from
+        // the image the viewport actually drew.
+        const engine::Vec2 origin = f11Ndc(camera, aspect, engine::Vec3::zero());
+        const engine::Vec3 targets[] = {F11_CUBE_TARGET, F11_HULL_TARGET, F11_PADDLES_TARGET};
+        for (const engine::Vec3 target : targets) {
+            const engine::Vec2 ndc = f11Ndc(camera, aspect, target);
+            const float dx = (ndc.x - origin.x) * sizePoints.x * 0.5F;
+            const float dy = (ndc.y - origin.y) * sizePoints.y * 0.5F;
+            const float separation = std::sqrt((dx * dx) + (dy * dy));
+            INFO("separation in points: " << separation);
+            REQUIRE(separation > 2.0F * engine::editor::VIEWPORT_ICON_HALF_POINTS);
+        }
+
+        // The anti-vacuity arm: the box rule would pick "paddles" for the cube's click.
+        const engine::Vec2 cubeNdc = f11Ndc(camera, aspect, F11_CUBE_TARGET);
+        const engine::editor::Ray cubeRay = engine::editor::viewportRay(camera, cubeNdc, aspect);
+        const float paddlesEntry = f11BoxEntry(world, paddles, F11_PADDLES_BOX, cubeRay);
+        const float cubeEntry = f11BoxEntry(world, cube, engine::editor::primitiveLocalBounds(0), cubeRay);
+        const float hullEntry = f11BoxEntry(world, hull, F11_HULL_BOX, cubeRay);
+        INFO("paddles box entry " << paddlesEntry << ", cube box entry " << cubeEntry);
+        CHECK(paddlesEntry > 0.0F);
+        CHECK(cubeEntry > 0.0F);
+        CHECK(paddlesEntry < cubeEntry);
+        CHECK(hullEntry < 0.0F);
+
+        CHECK(viewport->pickAt(world, cubeNdc) == cube);
+        CHECK(viewport->pickAt(world, f11Ndc(camera, aspect, F11_HULL_TARGET)) == hull);
+        CHECK(viewport->pickAt(world, f11Ndc(camera, aspect, F11_PADDLES_TARGET)) == paddles);
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path{std::u8string(root.begin(), root.end())}, ec);
 }

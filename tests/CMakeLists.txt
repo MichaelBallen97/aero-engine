@@ -301,7 +301,10 @@ target_compile_definitions(aero_editor_imgui_test PRIVATE
     AERO_EDITOR_SRC_DIR="${CMAKE_SOURCE_DIR}/editor/src"
     AERO_EDITOR_INCLUDE_DIR="${CMAKE_SOURCE_DIR}/editor/include"
     AERO_TEST_CMAKE_COMMAND="${AERO_IMGUI_TEST_CMAKE_COMMAND_VALUE}"
-    AERO_TEST_ESBUILD="${AERO_TEST_ESBUILD_VALUE}")
+    AERO_TEST_ESBUILD="${AERO_TEST_ESBUILD_VALUE}"
+    # task F.1.1 (I435): the Phase F gate project, a PATH like the two above -- a missing directory is a REQUIRE
+    # failure on the copy, never a silent skip.
+    AERO_PHASEF_PROJECT_DIR="${CMAKE_SOURCE_DIR}/samples/phase-F-workflow/project")
 
 # task 3.4.2 (AC-32): the five preview cases (I88-I92) must assert a DIFFERENT contract in a build with
 # no cooked shaders. MaterialPreview latches Unavailable in its CONSTRUCTOR there, so the preview is
