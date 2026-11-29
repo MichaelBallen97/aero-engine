@@ -6,7 +6,9 @@
 # binary of this port fails here. This builds 0230fd90, the commit the tag named when the baseline was pinned: its
 # archive extracts to the same 44 files as the tag archive the baseline's SHA512 describes, the source every earlier
 # configure built.
-# Delete this overlay with the next vcpkg baseline bump.
+# Delete this overlay only when the baseline moves to vcpkg 504152f3f (2026-11-21) or later. The v0.3.15 tag moved
+# too, so every earlier vcpkg commit names a stale hash for kubazip: 0.3.14's, then from abb6dda5cc (2026-08-30)
+# 0.3.15's, until 504152f3f corrected it.
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO kuba--/zip
