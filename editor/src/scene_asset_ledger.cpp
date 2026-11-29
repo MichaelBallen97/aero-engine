@@ -79,6 +79,7 @@ void SceneAssetLedger::retireEntryHandles(Entry& entry) {
     entry.handles = LedgerHandles{};
     entry.pendingTextures.clear();
     bounds.removeMesh(entry.guid);
+    pickGeometryValue.remove(entry.guid);  // task F.1.1: triangles and sidedness leave with the box
 }
 
 LedgerServiceOutput SceneAssetLedger::service(const LedgerServiceInput& input) {
@@ -278,6 +279,18 @@ void SceneAssetLedger::reportLoaded(Guid guid, ContentHash hash, const LedgerHan
     for (const std::pair<std::uint32_t, Aabb>& box : entry->handles.bounds) {
         bounds.set(MeshBoundsKey{.mesh = guid, .meshIndex = box.first}, box.second);
     }
+    // task F.1.1: the triangles (a model) or the drawn sidedness (a material) are published in the same call as
+    // the boxes. `entry->assetClass`, never the parameter: the parameter is read only when this report inserts
+    // the entry, and an existing entry's class came from the facts. A material publishes iff its handle is
+    // valid, which is exactly when the binding table resolves it and `resolveMaterial` takes the override.
+    if (entry->assetClass == LedgerAssetClass::Model) {
+        pickGeometryValue.setMesh(guid, std::move(entry->handles.pickGeometry));
+    } else if (entry->assetClass == LedgerAssetClass::Material && !entry->handles.materials.empty() &&
+               entry->handles.materials.front().valid()) {
+        pickGeometryValue.setMaterialSides(guid, entry->handles.materialStates.front().params.doubleSided);
+    }
+    // The lookup is the ONE holder; a moved-from vector's state is unspecified, so reset it outright.
+    entry->handles.pickGeometry = PickMeshGeometry{};
 }
 
 void SceneAssetLedger::reportFailed(Guid guid, std::string message) {
@@ -322,6 +335,7 @@ std::vector<LedgerDestroy> SceneAssetLedger::resetForProjectSwap() {
     }
     entries.clear();
     bounds.clear();
+    pickGeometryValue.clear();  // task F.1.1
     lastGeneration = 0;
     // The RETURNED list carries anything already deferred from the previous pass as well, which is what
     // makes "nothing is returned twice" true: the member is left empty, so the next service() returns
@@ -366,6 +380,10 @@ std::size_t SceneAssetLedger::failedCount() const noexcept {
 std::size_t SceneAssetLedger::loadAttempts() const noexcept { return attemptTotal; }
 
 const MeshBoundsLookup& SceneAssetLedger::boundsLookup() const noexcept { return bounds; }
+
+const PickGeometryLookup& SceneAssetLedger::pickGeometry() const noexcept { return pickGeometryValue; }
+
+std::size_t SceneAssetLedger::pickGeometryBytes() const noexcept { return pickGeometryValue.retainedBytes(); }
 
 const LedgerHandles* SceneAssetLedger::handlesOf(Guid guid) const noexcept {
     const Entry* entry = findEntry(guid);

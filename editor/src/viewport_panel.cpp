@@ -469,7 +469,8 @@ Entity ViewportPanel::pickAt(const World& world, Vec2 ndc) const {
                               .viewportSizePoints = lastImageSizePoints,
                               .pointRadiusPoints = POINT_PICK_RADIUS_POINTS * lastUiScale,
                               .iconRadiusPoints = iconRadius,
-                              .meshBounds = meshBounds};
+                              .meshBounds = meshBounds,
+                              .meshGeometry = meshGeometry};
     return pickEntity(world, editorCamera, request).entity;
 }
 
@@ -1025,7 +1026,8 @@ void ViewportPanel::updatePick(PanelContext& context, Vec2 imageOrigin, Vec2 ava
                               // panel's only expression of "the picture and the pick agree about
                               // what is visible".
                               .iconRadiusPoints = iconRadius,
-                              .meshBounds = meshBounds};  // task 3.1.5 -- one of INV-D6's three
+                              .meshBounds = meshBounds,       // task 3.1.5 -- one of INV-D6's three
+                              .meshGeometry = meshGeometry};  // task F.1.1
     const PickResult result = pickEntity(context.world, editorCamera, request);
     // F30: io.KeyCtrl ALONE is ALREADY "Ctrl on Windows/Linux, Cmd on macOS". Writing
     // `io.KeyCtrl || io.KeySuper` would ALSO fire on physical Ctrl on macOS -- identical to :171.

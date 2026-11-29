@@ -21,10 +21,11 @@
 // R9, measured in CI as C2607).
 #include <aero/core/content_hash.hpp>
 #include <aero/core/guid.hpp>
-#include <aero/editor/scene_bounds.hpp>  // Aabb, MeshBoundsKey, MeshBoundsLookup
-#include <aero/render/material.hpp>      // render::MaterialHandle, MaterialParams, MaterialTextureSlots
-#include <aero/render/mesh.hpp>          // render::MeshHandle
-#include <aero/rhi/handles.hpp>          // rhi::TextureHandle
+#include <aero/editor/pick_geometry.hpp>  // PickMeshGeometry, PickGeometryLookup (task F.1.1)
+#include <aero/editor/scene_bounds.hpp>   // Aabb, MeshBoundsKey, MeshBoundsLookup
+#include <aero/render/material.hpp>       // render::MaterialHandle, MaterialParams, MaterialTextureSlots
+#include <aero/render/mesh.hpp>           // render::MeshHandle
+#include <aero/rhi/handles.hpp>           // rhi::TextureHandle
 
 #include <cstddef>
 #include <cstdint>
@@ -124,6 +125,10 @@ struct LedgerHandles {
     // node-independent -- folded from `positions` alone -- which is exactly what an entity-local box
     // must be, and is why no node transform enters this computation.
     std::vector<std::pair<std::uint32_t, Aabb>> bounds;
+    // task F.1.1: model directives only -- the loader's copy of the mesh's triangles. APPENDED last, so every
+    // designated initializer that names the fields above keeps compiling. reportLoaded MOVES it into the
+    // ledger's PickGeometryLookup, so the copy an entry holds is always empty: the lookup is the one holder.
+    PickMeshGeometry pickGeometry;
 };
 
 // What reportSlotTexture hands back so the caller can finish the rebind. Both fields are engaged
@@ -184,6 +189,10 @@ public:
     // lifetime; resetForProjectSwap does NOT reset it, for the same reason the preview's does not.
     [[nodiscard]] std::size_t loadAttempts() const noexcept;
     [[nodiscard]] const MeshBoundsLookup& boundsLookup() const noexcept;
+    // task F.1.1: the triangles of every Ready model and the drawn sidedness of every Ready material, published
+    // and retired in the same calls as the boxes. BORROWED by the Viewport, as boundsLookup() is.
+    [[nodiscard]] const PickGeometryLookup& pickGeometry() const noexcept;
+    [[nodiscard]] std::size_t pickGeometryBytes() const noexcept;  // pickGeometry().retainedBytes()
     // The entry's own handles, for the caller that must install a binding or rebind a slot. nullptr for
     // an unknown guid. BORROWED, with messageOf()'s lifetime.
     [[nodiscard]] const LedgerHandles* handlesOf(Guid guid) const noexcept;
@@ -208,7 +217,7 @@ private:
     [[nodiscard]] Entry* findMutableEntry(Guid guid) noexcept;
     [[nodiscard]] const Entry* findEntry(Guid guid) const noexcept;
     // Moves every handle this entry owns onto `pendingDestroy`, drops its pending slots and removes its
-    // bounds. It NEVER destroys anything: that is the caller's job, one pass later.
+    // bounds, triangles and sidedness. It NEVER destroys anything: that is the caller's job, one pass later.
     void retireEntryHandles(Entry& entry);
 
     std::vector<Entry> entries;                 // SORTED by guid
@@ -216,6 +225,7 @@ private:
     std::uint64_t lastGeneration = 0;
     std::size_t attemptTotal = 0;
     MeshBoundsLookup bounds;
+    PickGeometryLookup pickGeometryValue;  // task F.1.1, beside `bounds`
 };
 
 }  // namespace engine::editor

@@ -20,6 +20,7 @@
 
 #include <aero/core/math.hpp>
 #include <aero/editor/editor_camera.hpp>
+#include <aero/editor/pick_geometry.hpp>  // task F.1.1: PickGeometryLookup
 #include <aero/editor/scene_bounds.hpp>
 #include <aero/editor/selection.hpp>
 #include <aero/editor/viewport_icons.hpp>  // task E.2.3: viewportIconFor + VIEWPORT_ICON_HALF_POINTS
@@ -179,6 +180,10 @@ struct PickRequest {
     // every existing PickRequest{...} designated initializer still compiles. Null means "primitives
     // only", which is exactly what this walk saw before references existed.
     const MeshBoundsLookup* meshBounds = nullptr;
+    // task F.1.1: the triangles of referenced meshes and the sidedness of override materials, published by the
+    // ledger beside the boxes. APPENDED after `meshBounds`, so every site that names `.meshBounds` last still
+    // compiles. Null means "primitives only": a reference then resolves nowhere and is a disc.
+    const PickGeometryLookup* meshGeometry = nullptr;
 };
 
 struct PickResult {

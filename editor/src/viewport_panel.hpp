@@ -10,6 +10,7 @@
 #include <aero/editor/gizmo.hpp>        // task 2.3.3 / E.6.2: TransformToolState and the operation records
 #include <aero/editor/gizmo_style.hpp>  // task E.1.5: GizmoStyle, for the read-back seam
 #include <aero/editor/panel.hpp>
+#include <aero/editor/pick_geometry.hpp>      // task F.1.1: PickGeometryLookup, borrowed by the pick
 #include <aero/editor/play_session.hpp>       // task 4.7.1: GameImageRect
 #include <aero/editor/scene_bounds.hpp>       // task 3.1.5: MeshBoundsLookup, borrowed by the three consumers
 #include <aero/editor/selection_overlay.hpp>  // task 2.3.2: OverlaySegment, for the scratch member
@@ -259,6 +260,8 @@ public:
     // the next publish. Consumed by picking, by framing and by the highlight -- ALL THREE OR NONE
     // (INV-D6), which is why it is one member read by one accessor rather than three parameters.
     void setMeshBounds(const MeshBoundsLookup* lookup) noexcept { meshBounds = lookup; }
+    // task F.1.1: the ledger's triangles, published where the boxes are. BORROWED, never owned.
+    void setMeshGeometry(const PickGeometryLookup* lookup) noexcept { meshGeometry = lookup; }
 
     // The last scene pass's two unresolved counts, LATCHED inside SceneRenderer::render: buildRenderView
     // runs there and its RenderView does not outlive that call. Zero when no scene pass has run.
@@ -517,9 +520,10 @@ private:
     ViewAxisPick axisHover{};
 
     // Task 3.1.5.
-    const MeshBoundsLookup* meshBounds = nullptr;  // published by EditorApp, borrowed, never owned
-    GameImageRect gameImageRectValue{};            // task 4.7.1: written every onDraw, right after the Image
-    bool drewInPlayValue = false;                  // task 4.7.1: the last drawn onDraw frame was a play frame
+    const MeshBoundsLookup* meshBounds = nullptr;      // published by EditorApp, borrowed, never owned
+    const PickGeometryLookup* meshGeometry = nullptr;  // task F.1.1: published by EditorApp, borrowed, never owned
+    GameImageRect gameImageRectValue{};                // task 4.7.1: written every onDraw, right after the Image
+    bool drewInPlayValue = false;                      // task 4.7.1: the last drawn onDraw frame was a play frame
     ViewportRenderCamera lastRenderCameraValue = ViewportRenderCamera::Editor;  // task 4.7.1: renderScene's record
     Vec2 lastImageSizePoints{};                         // the last drawn image rect's size, POINTS -- what
                                                         // pickAt needs for the screen-space disc radius

@@ -16,6 +16,7 @@
 #include <aero/editor/material_session.hpp>  // MAX_MATERIAL_FILE_BYTES
 #include <aero/editor/mesh_cook_source.hpp>
 #include <aero/editor/model_import_session.hpp>  // assignImageGuids (promoted at this task)
+#include <aero/editor/pick_geometry.hpp>         // pickGeometryFromCookedMesh (task F.1.1)
 #include <aero/editor/project_files.hpp>         // leafOf, parentOf
 #include <aero/editor/text_file.hpp>
 #include <aero/reflect/material_format.hpp>
@@ -30,6 +31,7 @@
 #include <optional>
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace engine::editor {
 
@@ -233,6 +235,8 @@ SceneAssetLoader::ModelLoadResult SceneAssetLoader::loadFromImportedModel(const 
     // ---- 8. one MaterialHandle per ImportedMaterial, in SOURCE ORDER ------------------------------
     out.handles.materials.reserve(model.materials.size());
     out.handles.materialStates.reserve(model.materials.size());
+    std::vector<std::uint8_t> materialDoubleSided;
+    materialDoubleSided.reserve(model.materials.size());
     for (std::size_t i = 0; i < model.materials.size(); ++i) {
         MaterialFromImportResult document = materialDocumentFromImported(model.materials[i], model.images);
         for (std::string& warning : document.warnings) {
@@ -260,6 +264,9 @@ SceneAssetLoader::ModelLoadResult SceneAssetLoader::loadFromImportedModel(const 
         }
         out.handles.materials.push_back(renderer.createMaterial(params, slots));
         out.handles.materialStates.push_back(MaterialRuntimeState{.params = params, .slots = slots});
+        // task F.1.1: what the forward pass will cull with. A material the renderer refused is drawn with the
+        // default, which is single-sided, so the pick says the same.
+        materialDoubleSided.push_back(out.handles.materials.back().valid() && params.doubleSided ? 1U : 0U);
     }
 
     // ---- 9. the binding, in cooked submesh order --------------------------------------------------
@@ -290,6 +297,12 @@ SceneAssetLoader::ModelLoadResult SceneAssetLoader::loadFromImportedModel(const 
         box.expand(submesh.bounds.min);
         box.expand(submesh.bounds.max);
     }
+
+    // ---- 11. the triangles (task F.1.1) ------------------------------------------------------------
+    // Copied while `cooked.bytes` still lives: the parsed mesh only borrows it. The ledger moves this into its
+    // PickGeometryLookup, so nothing here outlives the report.
+    out.handles.pickGeometry = pickGeometryFromCookedMesh(parsed.mesh);
+    out.handles.pickGeometry.materialDoubleSided = std::move(materialDoubleSided);
 
     out.ok = true;
     return out;
