@@ -9,8 +9,8 @@
 // the cooked-texture bridge per block family, the committed golden uploaded verbatim, the two
 // D3-refusal goldens, and the registry's lifecycle / stale-handle / sampler-dedup behaviour.
 //
-// primitives.hpp and material_pack.hpp are PRIVATE to engine/render (src/, never installed), so they
-// are reached by a relative include — the tests/editor/blender_service_test.cpp precedent. The SYMBOLS
+// material_pack.hpp is PRIVATE to engine/render (src/, never installed), so it is reached by a
+// relative include — the tests/editor/blender_service_test.cpp precedent. The SYMBOLS
 // come from aero_render, which aero_tests already links; no link-line and no include-directory change.
 //
 // <ostream> is included preventively: MSVC alone needs the complete type to stringify a string_view
@@ -25,11 +25,11 @@
 #include <aero/assets/cooked_texture.hpp>
 #include <aero/assets/texture_cook.hpp>
 #include <aero/platform/platform.hpp>
+#include <aero/render/primitive_geometry.hpp>
 #include <aero/render/render.hpp>
 #include <aero/rhi/rhi.hpp>
 
 #include "../engine/render/src/material_pack.hpp"
-#include "../engine/render/src/primitives.hpp"
 #include "cooked_texture_golden.hpp"  // the frozen byte goldens, shared with the cooked-texture suite
 #include "rhi_test_support.hpp"
 
@@ -94,9 +94,9 @@ TEST_CASE("render material: the 48-byte vertex layout is what the pipeline descr
 }
 
 TEST_CASE("render material: cube/sphere/plane generate a legal tangent frame and bounded UVs (PB3)") {
-    const engine::render::detail::PrimitiveGeometry cube = engine::render::detail::makeCube();
-    const engine::render::detail::PrimitiveGeometry sphere = engine::render::detail::makeSphere();
-    const engine::render::detail::PrimitiveGeometry plane = engine::render::detail::makePlane();
+    const engine::render::PrimitiveGeometry cube = engine::render::makeCube();
+    const engine::render::PrimitiveGeometry sphere = engine::render::makeSphere();
+    const engine::render::PrimitiveGeometry plane = engine::render::makePlane();
 
     // Literal counts, never .size() against itself: an emptied generator must redden here.
     CHECK(cube.vertices.size() == 24);
@@ -115,7 +115,7 @@ TEST_CASE("render material: cube/sphere/plane generate a legal tangent frame and
 }
 
 TEST_CASE("render material: the cube's per-face UV corners follow the generator's own convention (PB3)") {
-    const engine::render::detail::PrimitiveGeometry cube = engine::render::detail::makeCube();
+    const engine::render::PrimitiveGeometry cube = engine::render::makeCube();
     REQUIRE(cube.vertices.size() == 24);
 
     // appendQuad emits (-u-v, +u-v, +u+v, -u+v) and assigns (0,1), (1,1), (1,0), (0,0): texture u runs
@@ -141,7 +141,7 @@ TEST_CASE("render material: the cube's per-face UV corners follow the generator'
 }
 
 TEST_CASE("render material: the plane's tangent is +X and its normal invariant survives the axis reorder (PB3)") {
-    const engine::render::detail::PrimitiveGeometry plane = engine::render::detail::makePlane();
+    const engine::render::PrimitiveGeometry plane = engine::render::makePlane();
     REQUIRE(plane.vertices.size() == 4);
     for (const MeshVertex& vertex : plane.vertices) {
         CHECK(vertex.normal == Vec3{0.0F, 1.0F, 0.0F});
@@ -154,7 +154,7 @@ TEST_CASE("render material: the plane's tangent is +X and its normal invariant s
 }
 
 TEST_CASE("render material: the sphere's UVs span the full [0,1] range in both axes (PB3)") {
-    const engine::render::detail::PrimitiveGeometry sphere = engine::render::detail::makeSphere();
+    const engine::render::PrimitiveGeometry sphere = engine::render::makeSphere();
     REQUIRE(sphere.vertices.size() == 289);
     // North pole row: v == 0 and u sweeps 0 -> 1 across the 17 columns (the last is the duplicated
     // seam). A generator that forgot the seam column, or one that indexed rings and sectors the wrong
@@ -163,6 +163,41 @@ TEST_CASE("render material: the sphere's UVs span the full [0,1] range in both a
     CHECK(sphere.vertices[16].uv == Vec2{1.0F, 0.0F});
     CHECK(sphere.vertices[288].uv == Vec2{1.0F, 1.0F});
     CHECK(sphere.vertices[272].uv == Vec2{0.0F, 1.0F});
+}
+
+TEST_CASE("render material: makePrimitiveGeometry dispatches each id to its own generator (PB16)") {
+    // Compared with == on every float, because the dispatch must return the generator's bytes
+    // untouched. The cube and the sphere share a box, so only a vertex-by-vertex comparison can see
+    // two arms swapped.
+    const auto expectSame = [](const engine::render::PrimitiveGeometry& got,
+                               const engine::render::PrimitiveGeometry& want, std::string_view name) {
+        INFO("primitive: ", name);
+        REQUIRE(got.vertices.size() == want.vertices.size());
+        REQUIRE(got.indices.size() == want.indices.size());
+        for (std::size_t i = 0; i < got.vertices.size(); ++i) {
+            CHECK(got.vertices[i].position == want.vertices[i].position);
+            CHECK(got.vertices[i].normal == want.vertices[i].normal);
+            CHECK(got.vertices[i].tangent == want.vertices[i].tangent);
+            CHECK(got.vertices[i].uv == want.vertices[i].uv);
+        }
+        for (std::size_t i = 0; i < got.indices.size(); ++i) {
+            CHECK(got.indices[i] == want.indices[i]);
+        }
+    };
+    const engine::render::PrimitiveGeometry cube =
+        engine::render::makePrimitiveGeometry(engine::render::PrimitiveId::Cube);
+    REQUIRE(cube.vertices.size() == 24);  // anti-vacuity: the dispatch really produced geometry
+    expectSame(cube, engine::render::makeCube(), "cube");
+    expectSame(engine::render::makePrimitiveGeometry(engine::render::PrimitiveId::Sphere), engine::render::makeSphere(),
+               "sphere");
+    expectSame(engine::render::makePrimitiveGeometry(engine::render::PrimitiveId::Plane), engine::render::makePlane(),
+               "plane");
+
+    // Count is not a primitive: an empty geometry, and the renderer's catalog loop never asks for it.
+    const engine::render::PrimitiveGeometry none =
+        engine::render::makePrimitiveGeometry(engine::render::PrimitiveId::Count);
+    CHECK(none.vertices.empty());
+    CHECK(none.indices.empty());
 }
 
 // ================================================================================================

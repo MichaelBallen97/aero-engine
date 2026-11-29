@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "scripted cube",
+  "baseColorFactor": [
+    0.2,
+    0.5,
+    1,
+    1
+  ],
+  "metallicFactor": 0,
+  "roughnessFactor": 0.6,
+  "emissiveFactor": [
+    0,
+    0,
+    0
+  ],
+  "normalScale": 1,
+  "occlusionStrength": 1,
+  "alphaMode": "opaque",
+  "alphaCutoff": 0.5,
+  "doubleSided": false
+}

@@ -68,7 +68,9 @@
 #include <aero/render/mesh.hpp>              // task E.5.2 (I248, I249): PrimitiveId
 #include <aero/render/render_target.hpp>     // task E.4.5: the thumbnail target's extents (I237/I238)
 #include <aero/rhi/device.hpp>
+#include <aero/scene/mesh_renderer.hpp>  // task F.1.1 (I435)
 #include <aero/scene/scene.hpp>
+#include <aero/scene/transform.hpp>  // task F.1.1 (I435): worldMatrix
 #include <aero/scene/world.hpp>
 // task 3.1.5 (SL1-SL10): the scene-asset loader is SRC-PRIVATE, so it is reached the way
 // blender_service_test.cpp reaches tool_process.hpp -- by relative path into editor/src. It names
@@ -9611,6 +9613,70 @@ TEST_CASE("editor: the loader takes a model from disk to a GPU mesh (task 3.1.5,
     CHECK(second.max.y == doctest::Approx(2.0F));
     CHECK(first.min.x == doctest::Approx(0.0F));
     CHECK(second.min.y == doctest::Approx(0.0F));
+
+    renderer->destroyMesh(loaded.handles.mesh);
+    for (const engine::render::MaterialHandle material : loaded.handles.materials) {
+        renderer->destroyMaterial(material);
+    }
+}
+
+TEST_CASE("editor: the loader hands the pick the drawn sidedness of each source material, in source order (I437)") {
+    // Task F.1.1. The same two-mesh buffer as SL_TWO_MESH_GLTF_TEXT with two materials: material 0 single-sided (the
+    // glTF default), material 1 doubleSided. The two differ, so a flag attached to the wrong material, or a vector
+    // left empty, or all ones, cannot equal {0, 1}. Nothing else reads what the loader attaches: the ledger copies
+    // the vector, and the pick reads it as given.
+    const std::string text = std::string{SL_TWO_MESH_GLTF_TEXT};
+    const std::string withMaterials = [&text] {
+        std::string out = text;
+        const auto replaceOnce = [&out](const std::string& from, const std::string& to) {
+            const std::size_t at = out.find(from);
+            REQUIRE(at != std::string::npos);
+            out.replace(at, from.size(), to);
+        };
+        // Mesh B's primitive names material 1; the one textured material becomes two plain ones.
+        replaceOnce(R"("attributes":{"POSITION":1},"indices":3,"mode":4})",
+                    R"("attributes":{"POSITION":1},"indices":3,"mode":4,"material":1})");
+        const std::size_t begin = out.find(R"("materials":[)");
+        const std::size_t end = out.find(R"("accessors")");
+        REQUIRE(begin != std::string::npos);
+        REQUIRE(end != std::string::npos);
+        out.replace(begin, end - begin, R"("materials":[{"name":"Single"},{"name":"Double","doubleSided":true}],)");
+        return out;
+    }();
+
+    const engine::platform::Context ctx{{.headless = false}};
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no real video driver available");
+    }
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::render::RenderTarget> target = engine::render::RenderTarget::create(*device, {64, 64});
+    REQUIRE(target.has_value());
+    engine::VirtualFileSystem vfs;
+    vfs.mount(std::make_unique<engine::DirectoryBackend>(AERO_SHADERS_DIR));
+    std::optional<engine::render::ForwardRenderer> renderer = engine::render::ForwardRenderer::create(
+        *device, vfs, {.colorFormat = target->colorFormat(), .depthFormat = target->depthFormat()});
+    REQUIRE(renderer.has_value());
+
+    const std::unique_ptr<LoaderProject> project = makeLoaderProject();
+    REQUIRE(engine::editor::writeTextFileAtomic(project->assetsRoot + "/sided.gltf", withMaterials).empty());
+    scanLoaderProject(*project);
+
+    engine::editor::SceneAssetLoader loader(*device);
+    const engine::editor::SceneAssetLoader::ModelLoadResult loaded = loader.loadModel(
+        project->record("sided.gltf"), project->assetsRoot, project->root, project->database, *renderer);
+    INFO("loader message: " << loaded.message);
+    REQUIRE(loaded.ok);
+    REQUIRE(loaded.handles.materials.size() == 2);
+    CHECK(loaded.handles.materials[0].valid());
+    CHECK(loaded.handles.materials[1].valid());
+    CHECK(loaded.handles.materialStates[0].params.doubleSided == false);
+    CHECK(loaded.handles.materialStates[1].params.doubleSided == true);
+
+    const std::vector<std::uint8_t> expected{0U, 1U};
+    CHECK(loaded.handles.pickGeometry.materialDoubleSided == expected);
 
     renderer->destroyMesh(loaded.handles.mesh);
     for (const engine::render::MaterialHandle material : loaded.handles.materials) {
@@ -35117,4 +35183,202 @@ TEST_CASE("editor: a script saved in Edit reaches no reload, and the next Play r
     app.requestQuit();
     CHECK(app.tick() == false);
     setup.app.reset();
+}
+
+// ---- task F.1.1 (I435): the opening case on the Phase F gate project ------------------------------------------
+namespace {
+
+// The three world points of the plan's C9, computed from the committed glb's own triangles: the Cube's +x face centre,
+// a hull triangle, the right oar's blade. Each is chosen away from the origin, where the boat root's and the
+// Environment's discs sit.
+constexpr engine::Vec3 F11_CUBE_TARGET{0.95F, 0.25F, -1.7F};
+constexpr engine::Vec3 F11_HULL_TARGET{0.65F, 0.45F, -1.1F};
+constexpr engine::Vec3 F11_PADDLES_TARGET{1.25F, 0.25F, -0.415F};
+
+// The cooked boxes of the gate model's two meshes (workflow_sample_test.cpp's FW6 pins the same literals).
+const engine::editor::Aabb f11PaddlesBox{engine::Vec3{-1.3742690086364746F, 0.0F, -0.15119999647140503F},
+                                         engine::Vec3{1.3742690086364746F, 0.7919595837593079F, 0.15119999647140503F}};
+const engine::editor::Aabb f11HullBox{engine::Vec3{-0.7139999866485596F, -6.767919641759458e-17F, -1.4260733127593994F},
+                                      engine::Vec3{0.7139999866485596F, 0.6399999856948853F, 1.4260733127593994F}};
+
+constexpr std::size_t F11_PICK_BYTES = 5184U;
+constexpr int F11_MAX_TICKS = 600;
+
+// The project's own bytes in a fresh directory: opening a project writes Library/, which a checkout must not gain.
+[[nodiscard]] std::string copyPhaseFProject() {
+    const std::string root = uniqueProjectLocation();
+    const std::filesystem::path source{AERO_PHASEF_PROJECT_DIR};
+    const std::filesystem::path target{std::u8string(root.begin(), root.end())};
+    std::error_code ec;
+    for (const char* const leaf : {"project.json", "tsconfig.json"}) {
+        std::filesystem::copy_file(source / leaf, target / leaf, std::filesystem::copy_options::overwrite_existing, ec);
+        REQUIRE_FALSE(ec);
+    }
+    for (const char* const leaf : {"assets", "scenes"}) {
+        std::filesystem::copy(source / leaf, target / leaf, std::filesystem::copy_options::recursive, ec);
+        REQUIRE_FALSE(ec);
+    }
+    return root;
+}
+
+// NDC (y up) of `point` through `camera` at `aspect`.
+[[nodiscard]] engine::Vec2 f11Ndc(const engine::editor::EditorCamera& camera, float aspect, engine::Vec3 point) {
+    const engine::Vec4 clip = camera.projectionMatrix(aspect) * camera.viewMatrix() * engine::toVec4(point, 1.0F);
+    return engine::Vec2{clip.x / clip.w, clip.y / clip.w};
+}
+
+// The first world t at which the ray enters `box` through `entity`'s own matrix, or a negative number.
+[[nodiscard]] float f11BoxEntry(const engine::World& world, engine::Entity entity, const engine::editor::Aabb& box,
+                                const engine::editor::Ray& ray) {
+    const engine::Mat4 inverseModel = engine::inverse(engine::worldMatrix(world, entity));
+    float t = 0.0F;
+    if (!engine::editor::rayLocalBoxHit(engine::transformPoint(inverseModel, ray.origin),
+                                        engine::transformDirection(inverseModel, ray.direction), box, t)) {
+        return -1.0F;
+    }
+    return t;
+}
+
+}  // namespace
+
+TEST_CASE(
+    "editor: the gate project's opening click picks the cube behind the oars' box, the hull and the oars (I435)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "phase f opening i435", .width = 1280, .height = 720});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = copyPhaseFProject();
+    std::optional<engine::editor::EditorApp> app = openPrefabDropApp(ctx, *window, *device, root);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    REQUIRE(app->viewportCamera() != nullptr);
+
+    if (viewport->sceneForwardRenderer() == nullptr || !engine::editor::sceneIoAvailable()) {
+        // Shader-tools-OFF has no renderer and reflect-tools-OFF has no scene reader: nothing loads, nothing is kept.
+        MESSAGE("the opening click needs a renderer and a scene reader; neither is available in this build");
+        CHECK(app->sceneAssetPickGeometryBytes() == 0U);
+    } else {
+        app->requestOpenScene(root + "/scenes/main.scene.json");
+        REQUIRE(app->tick());
+        int ticks = 0;
+        while (ticks < F11_MAX_TICKS &&
+               !(app->sceneAssetReadyCount() == 1U && app->sceneAssetMeshBindingCount() == 1U)) {
+            REQUIRE(app->tick());
+            ++ticks;
+        }
+        REQUIRE(app->sceneAssetReadyCount() == 1U);
+        REQUIRE(app->sceneAssetMeshBindingCount() == 1U);
+        REQUIRE(app->sceneAssetPickGeometryBytes() == F11_PICK_BYTES);
+
+        engine::editor::EditorCamera& camera = *app->viewportCamera();
+        camera.setProjectionMode(engine::editor::ProjectionMode::Perspective);
+        camera.setPivot(engine::editor::DEFAULT_PIVOT);
+        camera.setYaw(engine::editor::DEFAULT_YAW_RADIANS);
+        camera.setPitch(engine::editor::DEFAULT_PITCH_RADIANS);
+        camera.setDistance(engine::editor::DEFAULT_DISTANCE);
+        REQUIRE(app->tick());  // the frame that latches the image rect and the aspect the pick will read
+        const engine::editor::GameImageRect rect = viewport->gameImageRect();
+        REQUIRE(rect.valid);
+        const float aspect = viewport->aspect();
+        const engine::Vec2 sizePoints{rect.max.x - rect.min.x, rect.max.y - rect.min.y};
+
+        const engine::World& world = app->world();
+        const engine::Entity cube = entityNamed(world, "Cube");
+        const engine::Entity paddles = entityNamed(world, "paddles");
+        engine::Entity hull{};
+        world.eachEntity([&](engine::Entity entity) {
+            if (!hull.valid() && world.name(entity) == "boat-row-large" && world.parent(entity).valid()) {
+                hull = entity;
+            }
+        });
+        REQUIRE(cube.valid());
+        REQUIRE(paddles.valid());
+        REQUIRE(hull.valid());
+
+        // Each click target lies clear of the origin's discs (the boat root's and the Environment's), measured from
+        // the image the viewport actually drew.
+        const engine::Vec2 origin = f11Ndc(camera, aspect, engine::Vec3::zero());
+        const std::array<engine::Vec3, 3> targets = {F11_CUBE_TARGET, F11_HULL_TARGET, F11_PADDLES_TARGET};
+        for (const engine::Vec3 target : targets) {
+            const engine::Vec2 ndc = f11Ndc(camera, aspect, target);
+            const float dx = (ndc.x - origin.x) * sizePoints.x * 0.5F;
+            const float dy = (ndc.y - origin.y) * sizePoints.y * 0.5F;
+            const float separation = std::sqrt((dx * dx) + (dy * dy));
+            INFO("separation in points: " << separation);
+            REQUIRE(separation > 2.0F * engine::editor::VIEWPORT_ICON_HALF_POINTS);
+        }
+
+        // The anti-vacuity arm: the box rule would pick "paddles" for the cube's click.
+        const engine::Vec2 cubeNdc = f11Ndc(camera, aspect, F11_CUBE_TARGET);
+        const engine::editor::Ray cubeRay = engine::editor::viewportRay(camera, cubeNdc, aspect);
+        const float paddlesEntry = f11BoxEntry(world, paddles, f11PaddlesBox, cubeRay);
+        const float cubeEntry = f11BoxEntry(world, cube, engine::editor::primitiveLocalBounds(0), cubeRay);
+        const float hullEntry = f11BoxEntry(world, hull, f11HullBox, cubeRay);
+        INFO("paddles box entry " << paddlesEntry << ", cube box entry " << cubeEntry);
+        CHECK(paddlesEntry > 0.0F);
+        CHECK(cubeEntry > 0.0F);
+        CHECK(paddlesEntry < cubeEntry);
+        CHECK(hullEntry < 0.0F);
+
+        CHECK(viewport->pickAt(world, cubeNdc) == cube);
+        CHECK(viewport->pickAt(world, f11Ndc(camera, aspect, F11_HULL_TARGET)) == hull);
+        CHECK(viewport->pickAt(world, f11Ndc(camera, aspect, F11_PADDLES_TARGET)) == paddles);
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path{std::u8string(root.begin(), root.end())}, ec);
+}
+
+// ---- task F.1.1 (I436): every viewport pick reads pickAt's one request -------------------------------------------
+TEST_CASE("editor: every viewport pick, the click included, reads pickAt's one request (I436)") {
+    // A SOURCE-TEXT PIN, AND IT SAYS SO RATHER THAN IMPLYING BEHAVIOURAL COVERAGE. Nothing in tests/ can synthesise
+    // a mouse click (I118's reason (2)), so updatePick's FIRE tail is reachable from no tier here. The BEHAVIOURAL
+    // cover is I435 for the request's content (on a GPU lane built with shader tools and a scene reader) and
+    // validation rows 1-3 for the click itself. What this pins is the wiring: the panel builds ONE PickRequest, in
+    // pickAt, naming both lookups; the click asks pickAt before it applies the answer; and the image size pickAt
+    // reads was latched earlier in the same onDraw that calls updatePick. It reads no GPU, no scene and no #if, so
+    // it holds in every configuration, including the two where I435 takes its unavailable arm.
+    const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    REQUIRE_FALSE(code.empty());
+
+    // Rows 1 and 2: one pick call and one request, so no second site can forget a field.
+    const std::size_t pickLine = soleLineContaining(code, "pickEntity(");
+    const std::size_t requestLine = soleLineContaining(code, "PickRequest");
+
+    // Row 3: the one request is pickAt's, names both lookups in declaration order, and is what the one call reads.
+    const std::size_t pickAtLine = soleLineContaining(code, "Entity ViewportPanel::pickAt(");
+    const std::size_t boundsLine = soleLineContaining(code, ".meshBounds = meshBounds");
+    const std::size_t geometryLine = soleLineContaining(code, ".meshGeometry = meshGeometry");
+    CHECK(pickAtLine < requestLine);
+    CHECK(requestLine < boundsLine);
+    CHECK(boundsLine < geometryLine);
+    CHECK(geometryLine < pickLine);
+
+    // Row 4: the click asks pickAt, exactly once, before it applies the answer.
+    const std::size_t clickLine = soleLineContaining(code, "void ViewportPanel::updatePick(");
+    const std::size_t applyLine = soleLineContaining(code, "applyPickAction(");
+    REQUIRE(clickLine < applyLine);
+    std::size_t clickPicks = 0;
+    for (std::size_t i = clickLine + 1U; i < applyLine; ++i) {
+        if (code[i].find("pickAt(") != std::string::npos) {
+            ++clickPicks;
+        }
+    }
+    CHECK(clickPicks == 1U);
+
+    // Row 5: the size the click's pick reads is this frame's -- the latch precedes the click in onDraw.
+    const std::size_t latchLine = soleLineContaining(code, "lastImageSizePoints = ");
+    const std::size_t callLine = soleLineContaining(code, "updatePick(context,");
+    CHECK(latchLine < callLine);
 }

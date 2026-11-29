@@ -74,7 +74,7 @@ public:
     struct ModelLoadResult {
         bool ok = false;
         std::string message;                          // "" iff ok
-        LedgerHandles handles;                        // mesh, materials, materialStates, bounds
+        LedgerHandles handles;                        // mesh, materials, materialStates, bounds, pickGeometry
         scene_render::MeshBinding binding;            // ready to hand to AssetBindingTable::setMesh
         std::vector<TextureRequest> textureRequests;  // (materialIndex, slot, guid, srgb) per bound slot
         // RETURNED, never printed (§D-9 step 8): this TU does not log, so the material mapping's own

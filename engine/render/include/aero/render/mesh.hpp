@@ -2,7 +2,7 @@
 // Aero Engine — render mesh vocabulary (task 1.4.1): the vertex layout, primitive selector, and
 // per-instance draw data ForwardRenderer consumes. All engine/rhi/math types — zero scene types
 // (render stays scene-free, D2). PrimitiveId indexes the built-in procedural mesh catalog
-// (render::detail::make{Cube,Sphere,Plane}()) ForwardRenderer::create() builds once.
+// (render::make{Cube,Sphere,Plane}()) ForwardRenderer::create() builds once.
 
 #include <aero/core/handle.hpp>  // task 3.5.1 — MeshHandle
 #include <aero/core/math.hpp>

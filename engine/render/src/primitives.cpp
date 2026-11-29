@@ -16,13 +16,13 @@
 //     product cancels algebraically), including at the poles where the positions degenerate but
 //     theta does not.
 
-#include "primitives.hpp"
+#include <aero/render/primitive_geometry.hpp>
 
 #include <array>
 #include <cmath>
 #include <cstddef>
 
-namespace engine::render::detail {
+namespace engine::render {
 namespace {
 
 // Appends one quad (4 vertices, 2 CCW-from-outside triangles) spanned by `u`/`v` around `center`,
@@ -154,4 +154,18 @@ PrimitiveGeometry makeSphere() {
     return geometry;
 }
 
-}  // namespace engine::render::detail
+PrimitiveGeometry makePrimitiveGeometry(PrimitiveId id) {
+    switch (id) {
+        case PrimitiveId::Cube:
+            return makeCube();
+        case PrimitiveId::Sphere:
+            return makeSphere();
+        case PrimitiveId::Plane:
+            return makePlane();
+        case PrimitiveId::Count:
+            break;
+    }
+    return {};
+}
+
+}  // namespace engine::render

@@ -301,7 +301,10 @@ target_compile_definitions(aero_editor_imgui_test PRIVATE
     AERO_EDITOR_SRC_DIR="${CMAKE_SOURCE_DIR}/editor/src"
     AERO_EDITOR_INCLUDE_DIR="${CMAKE_SOURCE_DIR}/editor/include"
     AERO_TEST_CMAKE_COMMAND="${AERO_IMGUI_TEST_CMAKE_COMMAND_VALUE}"
-    AERO_TEST_ESBUILD="${AERO_TEST_ESBUILD_VALUE}")
+    AERO_TEST_ESBUILD="${AERO_TEST_ESBUILD_VALUE}"
+    # task F.1.1 (I435): the Phase F gate project, a PATH like the two above -- a missing directory is a REQUIRE
+    # failure on the copy, never a silent skip.
+    AERO_PHASEF_PROJECT_DIR="${CMAKE_SOURCE_DIR}/samples/phase-F-workflow/project")
 
 # task 3.4.2 (AC-32): the five preview cases (I88-I92) must assert a DIFFERENT contract in a build with
 # no cooked shaders. MaterialPreview latches Unavailable in its CONSTRUCTOR there, so the preview is
@@ -538,10 +541,12 @@ find_package(Threads REQUIRED)
 # --list-test-cases, which must show DR1, PL1, IA1, MF1 and LG1 in all three. asset_drag_test.cpp's DR17/DR18 source-text pins read AERO_EDITOR_SRC_DIR and
 # instantiate_plan_test.cpp's PL12 reads the three Structure-depth fixtures through
 # AERO_ASSET_FIXTURES_DIR -- both ALREADY defined on this target, neither redefined.
+# task F.1.1 -- editor/pick_geometry_test.cpp, the pick-geometry pair (TR), joins this target: tier-0, ungated.
 add_executable(aero_editor_shell_test editor/shell_test.cpp editor/hierarchy_test.cpp
                editor/project_files_test.cpp editor/console_model_test.cpp
                editor/editor_camera_test.cpp editor/scene_bounds_test.cpp
-               editor/picking_test.cpp editor/selection_overlay_test.cpp
+               editor/picking_test.cpp editor/pick_geometry_test.cpp
+               editor/selection_overlay_test.cpp
                editor/gizmo_test.cpp editor/transform_ops_test.cpp
                editor/command_stack_test.cpp editor/transform_command_test.cpp
                editor/scene_snapshot_test.cpp editor/structural_commands_test.cpp
@@ -607,7 +612,9 @@ add_executable(aero_editor_shell_test editor/shell_test.cpp editor/hierarchy_tes
                # task 4.7.3 — the play record and its rules (RV)
                editor/play_recovery_test.cpp
                # task 4.7.4 — PlayScripts over a project root (SX)
-               editor/play_scripts_test.cpp)
+               editor/play_scripts_test.cpp
+               # task F.1.1 -- the Phase F gate project (FW)
+               editor/workflow_sample_test.cpp)
 # task 4.3.1: aero::script joins so that script_transpiler_test.cpp's ST20-ST22 evaluate the editor's own transpiled
 # output in the engine's VM. Tests sit outside the boundary rule (the aero_tests precedent); aero_editor_core links
 # aero::script PRIVATE since 4.7.4, and the shell test names it too because its cases call the VM directly.
@@ -662,7 +669,11 @@ target_compile_definitions(aero_editor_shell_test PRIVATE
     AERO_CPP_PROJECT_TEMPLATE_DIR="${CMAKE_SOURCE_DIR}/editor/templates/cpp-project"
     # task 4.7.4: SX9 and SX10 read and run the committed TypeScript demo project. A path, not a flag: a missing
     # directory is a REQUIRE failure, never a silent skip.
-    AERO_PHASE4_TS_SAMPLE_DIR="${CMAKE_SOURCE_DIR}/samples/phase-4-scripting/ts")
+    AERO_PHASE4_TS_SAMPLE_DIR="${CMAKE_SOURCE_DIR}/samples/phase-4-scripting/ts"
+    # task F.1.1: FW1-FW6 read the committed Phase F gate project (the project, and the sample around it with its
+    # drag-in folder). Paths, not flags: a missing directory is a REQUIRE failure, never a silent skip.
+    AERO_PHASEF_PROJECT_DIR="${CMAKE_SOURCE_DIR}/samples/phase-F-workflow/project"
+    AERO_PHASEF_SAMPLE_DIR="${CMAKE_SOURCE_DIR}/samples/phase-F-workflow")
 
 # task 3.2.4 (F13): a real subprocess the process layer can spawn on every CI lane, with NO Blender
 # installed. `cmake -E true|false|sleep|echo|cat|touch|copy_directory` covers start, non-blocking poll,
@@ -1426,7 +1437,8 @@ endfunction()
 aero_add_typescript_case(prelude_only)
 aero_add_typescript_case(driver_e2e)
 # These three name built-in components, which the tools-OFF artifact does not declare. `sample` type-checks the committed
-# TypeScript demo's scripts, which name Transform, ScriptComponent and the like.
+# TypeScript samples' scripts (the Phase 4 demo's two and, since F.1.1, the Phase F gate project's one), which name
+# Transform, ScriptComponent and the like.
 if(AERO_REFLECT_TOOLS)
     aero_add_typescript_case(clean)
     aero_add_typescript_case(broken)

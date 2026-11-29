@@ -1,6 +1,7 @@
 // editor/src/picking.cpp — task 2.3.2: the screen mapping, the basis ray, the local-box slab test,
 // the world pick walk and the pure click decision. ImGui-free by construction -- nothing here names
 // an ImGui type.
+#include <aero/editor/pick_geometry.hpp>
 #include <aero/editor/picking.hpp>
 #include <aero/editor/scene_bounds.hpp>
 #include <aero/scene/mesh_renderer.hpp>
@@ -39,6 +40,51 @@ constexpr float DETERMINANT_EPSILON = 1.0e-20F;
 // Vec3 has NO operator[] and no component accessor -- verified, not assumed: vec3.hpp declares only
 // .x/.y/.z plus free functions. The slab loop below needs one.
 [[nodiscard]] float axisValue(Vec3 v, int axis) noexcept { return axis == 0 ? v.x : (axis == 1 ? v.y : v.z); }
+
+// The ONE slab ladder in the tree (task F.1.1). `rayLocalBoxHit` reads its entry (tMin > 0) and
+// `rayLocalBoxOverlap` its exit (tMax > 0), so the two can never drift apart. False means no interval at
+// all: a bad precondition, or the slabs do not overlap. True leaves [tMin, tMax], possibly infinite.
+[[nodiscard]] bool slabInterval(Vec3 origin, Vec3 direction, const Aabb& box, float& tMin, float& tMax) noexcept {
+    // Aabb::valid() IS the precondition, restated nowhere: every component finite and min <= max on all
+    // three axes. min == max on an axis is LEGAL and is the flat Plane primitive's own shape (task
+    // 3.1.5); a strict min < max here makes every plane in every scene unclickable.
+    if (!allFinite(origin) || !allFinite(direction) || !box.valid()) {
+        return false;
+    }
+    // The max/min ladder rather than early returns, so an infinite 1/d (a ray parallel to a slab)
+    // behaves correctly under IEEE -- and the explicit |d| < DIR_EPSILON branch, rather than relying
+    // on 1/0 == inf, is what keeps the 0 * inf -> NaN path from ever being entered when the origin
+    // sits exactly on a slab plane. That mattered for the fat Plane box (F19/D13) and matters MORE now
+    // that the plane's box really is zero-thickness: NO EPSILON is added anywhere, because the ladder
+    // already handles a zero-width slab -- a ray crossing it gets t1 == t2 and a ray inside it (o
+    // exactly on both planes at once) takes the parallel-and-inside branch.
+    tMin = -INF;
+    tMax = INF;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float o = axisValue(origin, axis);
+        const float d = axisValue(direction, axis);
+        const float lo = axisValue(box.min, axis);
+        const float hi = axisValue(box.max, axis);
+        if (std::abs(d) < DIR_EPSILON) {
+            if (o < lo || o > hi) {
+                return false;  // parallel to this slab and OUTSIDE it
+            }
+            continue;  // parallel and inside: this axis constrains nothing
+        }
+        const float inv = 1.0F / d;
+        float t1 = (lo - o) * inv;
+        float t2 = (hi - o) * inv;
+        if (t1 > t2) {
+            std::swap(t1, t2);
+        }
+        tMin = std::max(tMin, t1);
+        tMax = std::min(tMax, t2);
+        if (tMin > tMax) {
+            return false;
+        }
+    }
+    return true;
+}
 
 }  // namespace
 
@@ -204,43 +250,10 @@ bool rayLocalBoxHit(Vec3 origin, Vec3 direction, float halfExtent, float& outT) 
 }
 
 bool rayLocalBoxHit(Vec3 origin, Vec3 direction, const Aabb& box, float& outT) noexcept {
-    // Aabb::valid() IS the precondition, restated nowhere: every component finite and min <= max on all
-    // three axes. min == max on an axis is LEGAL and is the flat Plane primitive's own shape (task
-    // 3.1.5); a strict min < max here makes every plane in every scene unclickable.
-    if (!allFinite(origin) || !allFinite(direction) || !box.valid()) {
+    float tMin = 0.0F;
+    float tMax = 0.0F;
+    if (!slabInterval(origin, direction, box, tMin, tMax)) {
         return false;
-    }
-    // The max/min ladder rather than early returns, so an infinite 1/d (a ray parallel to a slab)
-    // behaves correctly under IEEE -- and the explicit |d| < DIR_EPSILON branch, rather than relying
-    // on 1/0 == inf, is what keeps the 0 * inf -> NaN path from ever being entered when the origin
-    // sits exactly on a slab plane. That mattered for the fat Plane box (F19/D13) and matters MORE now
-    // that the plane's box really is zero-thickness: NO EPSILON is added anywhere, because the ladder
-    // already handles a zero-width slab -- a ray crossing it gets t1 == t2 and a ray inside it (o
-    // exactly on both planes at once) takes the parallel-and-inside branch.
-    float tMin = -INF;
-    float tMax = INF;
-    for (int axis = 0; axis < 3; ++axis) {
-        const float o = axisValue(origin, axis);
-        const float d = axisValue(direction, axis);
-        const float lo = axisValue(box.min, axis);
-        const float hi = axisValue(box.max, axis);
-        if (std::abs(d) < DIR_EPSILON) {
-            if (o < lo || o > hi) {
-                return false;  // parallel to this slab and OUTSIDE it
-            }
-            continue;  // parallel and inside: this axis constrains nothing
-        }
-        const float inv = 1.0F / d;
-        float t1 = (lo - o) * inv;
-        float t2 = (hi - o) * inv;
-        if (t1 > t2) {
-            std::swap(t1, t2);
-        }
-        tMin = std::max(tMin, t1);
-        tMax = std::min(tMax, t2);
-        if (tMin > tMax) {
-            return false;
-        }
     }
     // D3: ENTRY hits only. tMin <= 0 < tMax means the origin is INSIDE the box -- counting that as a
     // hit at t = 0 would make a box you have flown into win EVERY click at distance zero, forever,
@@ -252,6 +265,13 @@ bool rayLocalBoxHit(Vec3 origin, Vec3 direction, const Aabb& box, float& outT) n
     }
     outT = tMin;
     return true;
+}
+
+bool rayLocalBoxOverlap(Vec3 origin, Vec3 direction, const Aabb& box) noexcept {
+    float tMin = 0.0F;
+    float tMax = 0.0F;
+    // tMax may be +inf for a ray inside a slab pair it runs parallel to, and inf > 0 is the right answer.
+    return slabInterval(origin, direction, box, tMin, tMax) && tMax > 0.0F;  // some t > 0 lies in the box
 }
 
 PickResult pickEntity(const World& world, const EditorCamera& camera, const PickRequest& request) {
@@ -322,19 +342,45 @@ PickResult pickEntity(const World& world, const EditorCamera& camera, const Pick
             // highlight (INV-D6). nullopt means the entity has a reference the editor cannot resolve
             // yet, and it FALLS THROUGH to the point/disc candidate below rather than returning --
             // otherwise an entity stays unclickable for the whole of its load, which is AC-34.
-            const std::optional<Aabb> local = localBoundsFor(*world.get<MeshRenderer>(e), request.meshBounds);
-            if (local.has_value()) {
+            const MeshRenderer& renderer = *world.get<MeshRenderer>(e);
+            const std::optional<Aabb> local = localBoundsFor(renderer, request.meshBounds);
+            // task F.1.1: a reference resolves for the pick iff its box AND its triangles are published (A9).
+            // A primitive's triangles are the renderer's own; a reference's come from the lookup, and a
+            // meshIndex no submesh carries is as unresolved as a missing guid.
+            const PickMeshGeometry* geometry = nullptr;
+            if (!renderer.mesh.valid()) {
+                geometry = &primitivePickGeometry(renderer.primitive);
+            } else if (request.meshGeometry != nullptr) {
+                const PickMeshGeometry* const found = request.meshGeometry->findMesh(renderer.mesh);
+                if (found != nullptr && found->hasMesh(renderer.meshIndex)) {
+                    geometry = found;
+                }
+            }
+            if (local.has_value() && geometry != nullptr) {
                 const float det = determinant(model);
                 if (!std::isfinite(det) || std::abs(det) < DETERMINANT_EPSILON) {
                     return;  // E5 zero scale / E4 poisoned Transform: not pickable
                 }
                 const Mat4 inverseModel = inverse(model);
-                float t = 0.0F;
                 // D2: the local direction is deliberately NOT normalised, so the t that comes back is
                 // in WORLD units and hits from entities with wildly different scales are comparable.
-                if (!rayLocalBoxHit(transformPoint(inverseModel, ray.origin),
-                                    transformDirection(inverseModel, ray.direction), *local, t)) {
+                const Vec3 localOrigin = transformPoint(inverseModel, ray.origin);
+                const Vec3 localDirection = transformDirection(inverseModel, ray.direction);
+                // The broadphase: the box only decides whether the triangles are worth testing, and the
+                // eye inside it is an overlap (the triangles then decide).
+                if (!rayLocalBoxOverlap(localOrigin, localDirection, *local)) {
                     return;
+                }
+                // The override is read by its RESOLUTION, never by the guid's presence: an unpublished
+                // guid falls back to the submesh's own material, as the renderer does (A1, A2).
+                std::optional<bool> overrideDoubleSided;
+                if (renderer.material.valid() && request.meshGeometry != nullptr) {
+                    overrideDoubleSided = request.meshGeometry->materialDoubleSided(renderer.material);
+                }
+                float t = 0.0F;
+                if (!rayMeshHit(localOrigin, localDirection, *geometry, renderer.mesh.valid() ? renderer.meshIndex : 0U,
+                                overrideDoubleSided, /*mirrored=*/det < 0.0F, t)) {
+                    return;  // a resolved entity whose triangles the ray misses is NOT a disc candidate
                 }
                 // D16's tie-break, spelled `!(t > best)` rather than `t == best`: equivalent for the
                 // finite values that reach here, and it keeps a float equality comparison out of the

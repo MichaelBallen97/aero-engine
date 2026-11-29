@@ -15,6 +15,7 @@
 // DOUBLE-PAREN posture -- CHECK((a == b)) -- and no toString overload is added anywhere.
 #include <aero/core/content_hash.hpp>
 #include <aero/core/guid.hpp>
+#include <aero/editor/pick_geometry.hpp>
 #include <aero/editor/scene_asset_ledger.hpp>
 #include <aero/editor/scene_bounds.hpp>
 #include <aero/render/material.hpp>
@@ -46,6 +47,8 @@ using engine::editor::LedgerSlotBinding;
 using engine::editor::LedgerState;
 using engine::editor::ledgerStateLabel;
 using engine::editor::MeshBoundsKey;
+using engine::editor::PickMeshGeometry;
+using engine::editor::PickSubmesh;
 using engine::editor::SceneAssetLedger;
 using engine::editor::TextureRequest;
 
@@ -111,6 +114,39 @@ LedgerServiceOutput issueAndLoad(SceneAssetLedger& ledger, std::span<const Ledge
         }
     }
     return hits;
+}
+
+// task F.1.1: a pick geometry of `vertices` positions, `indices` indices and one submesh per entry of
+// `meshIndices` (its sourceMeshIndex). Only the sizes and the submesh table matter to the ledger.
+[[nodiscard]] PickMeshGeometry geometryOf(std::size_t vertices, std::size_t indices,
+                                          const std::vector<std::uint32_t>& meshIndices) {
+    PickMeshGeometry geometry;
+    geometry.positions.assign(vertices, engine::Vec3{0.0F, 0.0F, 0.0F});
+    geometry.sections.push_back({.firstVertex = 0, .vertexCount = static_cast<std::uint32_t>(vertices)});
+    geometry.indices.assign(indices, 0U);
+    for (const std::uint32_t meshIndex : meshIndices) {
+        geometry.submeshes.push_back(PickSubmesh{.sourceMeshIndex = meshIndex,
+                                                 .section = 0,
+                                                 .firstIndex = 0,
+                                                 .indexCount = static_cast<std::uint32_t>(indices)});
+    }
+    return geometry;
+}
+
+[[nodiscard]] LedgerHandles modelHandles(std::uint32_t mesh, PickMeshGeometry geometry) {
+    LedgerHandles handles;
+    handles.mesh = meshHandle(mesh);
+    handles.bounds = {{0U, Aabb{.min = engine::Vec3{-1.0F, -1.0F, -1.0F}, .max = engine::Vec3{1.0F, 1.0F, 1.0F}}}};
+    handles.pickGeometry = std::move(geometry);
+    return handles;
+}
+
+[[nodiscard]] LedgerHandles materialHandles(std::uint32_t material, bool doubleSided) {
+    LedgerHandles handles;
+    handles.materials = {materialHandle(material)};
+    handles.materialStates.resize(1);
+    handles.materialStates.front().params.doubleSided = doubleSided;
+    return handles;
 }
 
 }  // namespace
@@ -611,4 +647,162 @@ TEST_CASE("LG26: an Absent entry whose record vanished never starves the one-per
     ledger.reportLoaded(guidOf(2), hashOf(1), LedgerHandles{.mesh = meshHandle(8)});
     const LedgerServiceOutput third = ledger.service(inputOf(referenced, 3));
     CHECK_FALSE(third.directive.has_value());
+}
+
+TEST_CASE("LG27: reportLoaded publishes a model's triangles beside its boxes and keeps no second copy (LG27)") {
+    SceneAssetLedger ledger;
+    const std::vector<LedgerAssetFacts> referenced{modelFacts(1)};
+    const PickMeshGeometry geometry = geometryOf(258, 522, {0U, 1U});
+    const std::size_t expected = geometry.retainedBytes();
+    REQUIRE(expected == 5184);
+    (void)issueAndLoad(ledger, referenced, 1, guidOf(1), modelHandles(7, geometry), hashOf(1));
+
+    const PickMeshGeometry* held = ledger.pickGeometry().findMesh(guidOf(1));
+    REQUIRE(held != nullptr);
+    CHECK(held->positions.size() == 258);
+    CHECK(held->indices.size() == 522);
+    CHECK(held->submeshes.size() == 2);
+    CHECK(held->hasMesh(0));
+    CHECK(held->hasMesh(1));
+    // The boxes arrived in the same call.
+    CHECK(ledger.boundsLookup().find(MeshBoundsKey{.mesh = guidOf(1), .meshIndex = 0}) != nullptr);
+    CHECK(ledger.pickGeometryBytes() == expected);
+    CHECK(ledger.pickGeometry().meshCount() == 1);
+    // The lookup is the ONE holder: the entry's own copy is empty.
+    REQUIRE(ledger.handlesOf(guidOf(1)) != nullptr);
+    const PickMeshGeometry& entryCopy = ledger.handlesOf(guidOf(1))->pickGeometry;
+    CHECK(entryCopy.positions.empty());
+    CHECK(entryCopy.indices.empty());
+    CHECK(entryCopy.submeshes.empty());
+    CHECK(entryCopy.retainedBytes() == 0);
+}
+
+TEST_CASE("LG28: every retire path drops the triangles in the pass it drops the box (LG28)") {
+    const std::uint64_t other = 2;
+    const auto loadBoth = [&](SceneAssetLedger& ledger, std::span<const LedgerAssetFacts> referenced) {
+        (void)issueAndLoad(ledger, referenced, 1, guidOf(1), modelHandles(7, geometryOf(8, 12, {0U})), hashOf(11));
+        (void)issueAndLoad(ledger, referenced, 1, guidOf(other), modelHandles(8, geometryOf(4, 6, {0U})), hashOf(11));
+        REQUIRE(ledger.pickGeometry().findMesh(guidOf(1)) != nullptr);
+        REQUIRE(ledger.pickGeometry().findMesh(guidOf(other)) != nullptr);
+    };
+    const auto checkOnlyOtherSurvives = [&](const SceneAssetLedger& ledger) {
+        CHECK(ledger.pickGeometry().findMesh(guidOf(1)) == nullptr);
+        CHECK(ledger.boundsLookup().find(MeshBoundsKey{.mesh = guidOf(1), .meshIndex = 0}) == nullptr);
+        const PickMeshGeometry* survivor = ledger.pickGeometry().findMesh(guidOf(other));
+        REQUIRE(survivor != nullptr);
+        CHECK(survivor->positions.size() == 4);
+        CHECK(ledger.boundsLookup().find(MeshBoundsKey{.mesh = guidOf(other), .meshIndex = 0}) != nullptr);
+        CHECK(ledger.pickGeometryBytes() == survivor->retainedBytes());
+    };
+    SUBCASE("a nudge") {
+        SceneAssetLedger ledger;
+        const std::vector<LedgerAssetFacts> referenced{modelFacts(1, 11), modelFacts(other, 11)};
+        loadBoth(ledger, referenced);
+        const std::vector<Guid> nudged{guidOf(1)};
+        (void)ledger.service(inputOf(referenced, 1, nudged));
+        checkOnlyOtherSurvives(ledger);
+    }
+    SUBCASE("a changed hash") {
+        SceneAssetLedger ledger;
+        std::vector<LedgerAssetFacts> referenced{modelFacts(1, 11), modelFacts(other, 11)};
+        loadBoth(ledger, referenced);
+        referenced[0].hash = hashOf(12);
+        (void)ledger.service(inputOf(referenced, 2));
+        checkOnlyOtherSurvives(ledger);
+    }
+    SUBCASE("a vanished record") {
+        SceneAssetLedger ledger;
+        std::vector<LedgerAssetFacts> referenced{modelFacts(1, 11), modelFacts(other, 11)};
+        loadBoth(ledger, referenced);
+        referenced[0].recordPresent = false;
+        (void)ledger.service(inputOf(referenced, 2));
+        checkOnlyOtherSurvives(ledger);
+    }
+    SUBCASE("an unreferenced guid") {
+        SceneAssetLedger ledger;
+        const std::vector<LedgerAssetFacts> referenced{modelFacts(1, 11), modelFacts(other, 11)};
+        loadBoth(ledger, referenced);
+        const std::vector<LedgerAssetFacts> onlyOther{modelFacts(other, 11)};
+        (void)ledger.service(inputOf(onlyOther, 1));
+        checkOnlyOtherSurvives(ledger);
+    }
+    SUBCASE("reportFailed over a Ready entry") {
+        SceneAssetLedger ledger;
+        const std::vector<LedgerAssetFacts> referenced{modelFacts(1, 11), modelFacts(other, 11)};
+        loadBoth(ledger, referenced);
+        ledger.reportFailed(guidOf(1), "re-import failed");
+        checkOnlyOtherSurvives(ledger);
+    }
+}
+
+TEST_CASE("LG29: resetForProjectSwap empties the lookup, meshes and sidedness both (LG29)") {
+    SceneAssetLedger ledger;
+    const std::vector<LedgerAssetFacts> referenced{modelFacts(1), materialFacts(2)};
+    (void)issueAndLoad(ledger, referenced, 1, guidOf(1), modelHandles(7, geometryOf(8, 12, {0U})), hashOf(1));
+    const LedgerServiceOutput materialIssue = ledger.service(inputOf(referenced, 1));
+    REQUIRE(materialIssue.directive.has_value());
+    ledger.reportLoaded(guidOf(2), hashOf(1), materialHandles(4, true), {}, LedgerAssetClass::Material);
+    REQUIRE(ledger.pickGeometryBytes() > 0);
+    REQUIRE(ledger.pickGeometry().materialDoubleSided(guidOf(2)).has_value());
+
+    (void)ledger.resetForProjectSwap();
+    CHECK(ledger.pickGeometryBytes() == 0);
+    CHECK(ledger.pickGeometry().meshCount() == 0);
+    CHECK(ledger.pickGeometry().findMesh(guidOf(1)) == nullptr);
+    CHECK_FALSE(ledger.pickGeometry().materialDoubleSided(guidOf(2)).has_value());
+    // The next pass over the same references publishes nothing: the swap left no triangle clickable.
+    const LedgerServiceOutput next = ledger.service(inputOf(referenced, 1));
+    REQUIRE(next.directive.has_value());
+    CHECK(ledger.pickGeometryBytes() == 0);
+    CHECK(ledger.pickGeometry().meshCount() == 0);
+}
+
+TEST_CASE("LG30: a Material entry publishes sidedness only for a valid handle, and no geometry (LG30)") {
+    SceneAssetLedger ledger;
+    const std::vector<LedgerAssetFacts> referenced{materialFacts(1), materialFacts(2), materialFacts(3), modelFacts(4)};
+    (void)issueAndLoad(ledger, referenced, 1, guidOf(1), materialHandles(3, true), hashOf(1));
+    (void)issueAndLoad(ledger, referenced, 1, guidOf(2), materialHandles(4, false), hashOf(1));
+    // An INVALID handle: the binding table would not resolve it, so the pick must not either.
+    LedgerHandles invalid = materialHandles(5, true);
+    invalid.materials.front() = engine::render::MaterialHandle{};
+    (void)issueAndLoad(ledger, referenced, 1, guidOf(3), invalid, hashOf(1));
+    (void)issueAndLoad(ledger, referenced, 1, guidOf(4), modelHandles(9, geometryOf(8, 12, {0U})), hashOf(1));
+
+    const std::optional<bool> first = ledger.pickGeometry().materialDoubleSided(guidOf(1));
+    const std::optional<bool> second = ledger.pickGeometry().materialDoubleSided(guidOf(2));
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    CHECK(*first);
+    CHECK_FALSE(*second);
+    CHECK_FALSE(ledger.pickGeometry().materialDoubleSided(guidOf(3)).has_value());
+    // A Model entry never publishes sidedness; a Material entry never geometry.
+    CHECK_FALSE(ledger.pickGeometry().materialDoubleSided(guidOf(4)).has_value());
+    CHECK(ledger.pickGeometry().findMesh(guidOf(1)) == nullptr);
+    CHECK(ledger.pickGeometry().findMesh(guidOf(4)) != nullptr);
+    CHECK(ledger.pickGeometry().meshCount() == 1);
+
+    // Retiring the material removes its sidedness, and the model's triangles are untouched.
+    const std::vector<LedgerAssetFacts> withoutFirst{materialFacts(2), materialFacts(3), modelFacts(4)};
+    (void)ledger.service(inputOf(withoutFirst, 1));
+    CHECK_FALSE(ledger.pickGeometry().materialDoubleSided(guidOf(1)).has_value());
+    CHECK(ledger.pickGeometry().materialDoubleSided(guidOf(2)).has_value());
+    CHECK(ledger.pickGeometry().findMesh(guidOf(4)) != nullptr);
+}
+
+TEST_CASE("LG31: a second report of one guid replaces the first load's triangles wholesale (LG31)") {
+    SceneAssetLedger ledger;
+    const std::vector<LedgerAssetFacts> referenced{modelFacts(1)};
+    (void)issueAndLoad(ledger, referenced, 1, guidOf(1), modelHandles(7, geometryOf(258, 522, {0U, 1U})), hashOf(1));
+    REQUIRE(ledger.pickGeometryBytes() == 5184);
+
+    const PickMeshGeometry second = geometryOf(8, 12, {3U});
+    ledger.reportLoaded(guidOf(1), hashOf(2), modelHandles(8, second));
+    const PickMeshGeometry* held = ledger.pickGeometry().findMesh(guidOf(1));
+    REQUIRE(held != nullptr);
+    CHECK(held->submeshes.size() == 1);
+    CHECK_FALSE(held->hasMesh(0));
+    CHECK(held->hasMesh(3));
+    CHECK(held->positions.size() == 8);
+    CHECK(ledger.pickGeometryBytes() == second.retainedBytes());
+    CHECK(ledger.pickGeometry().meshCount() == 1);
 }

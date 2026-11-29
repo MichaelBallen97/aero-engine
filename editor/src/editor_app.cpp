@@ -2182,6 +2182,7 @@ std::size_t EditorApp::sceneAssetMeshBindingCount() const noexcept {
         viewportPanel != nullptr ? viewportPanel->sceneAssetBindings() : nullptr;
     return table != nullptr ? table->meshCount() : 0;
 }
+std::size_t EditorApp::sceneAssetPickGeometryBytes() const noexcept { return sceneAssetLedger.pickGeometryBytes(); }
 std::size_t EditorApp::sceneAssetMaterialBindingCount() const noexcept {
     const scene_render::AssetBindingTable* const table =
         viewportPanel != nullptr ? viewportPanel->sceneAssetBindings() : nullptr;
@@ -2658,6 +2659,7 @@ void EditorApp::serviceSceneAssets() {
     //    so the ledger outlives the panel and EditorApp owns the ordering.
     if (viewportPanel != nullptr) {
         viewportPanel->setMeshBounds(&sceneAssetLedger.boundsLookup());
+        viewportPanel->setMeshGeometry(&sceneAssetLedger.pickGeometry());  // task F.1.1
     }
 }
 
@@ -2679,6 +2681,7 @@ void EditorApp::releaseSceneAssets() {
     }
     if (viewportPanel != nullptr) {
         viewportPanel->setMeshBounds(&sceneAssetLedger.boundsLookup());
+        viewportPanel->setMeshGeometry(&sceneAssetLedger.pickGeometry());  // task F.1.1
     }
 }
 

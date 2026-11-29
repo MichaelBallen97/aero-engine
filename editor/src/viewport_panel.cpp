@@ -455,10 +455,10 @@ std::uint32_t ViewportPanel::lastUnresolvedMaterials() const noexcept {
 }
 
 Entity ViewportPanel::pickAt(const World& world, Vec2 ndc) const {
-    // ONE pick, THIS panel's state, no ImGui: the accept-time peek and tick()'s drain both come here,
-    // so a drop that was offered and a drop that is applied can never disagree about which entity was
-    // under the cursor. `lastImageSizePoints` is the last DRAWN image rect; a panel that has never
-    // drawn has a zero size, which pickEntity handles as any degenerate viewport (no point hit).
+    // ONE pick, THIS panel's state, no ImGui: the click (updatePick), the accept-time peek and tick()'s
+    // drain all come here, so a drop that was offered and a drop that is applied can never disagree about
+    // which entity was under the cursor. `lastImageSizePoints` is the last DRAWN image rect; a panel that
+    // has never drawn has a zero size, which pickEntity handles as any degenerate viewport (no point hit).
     // task E.2.3: `.iconRadiusPoints` BEFORE `.meshBounds` -- a designated initialiser must follow
     // declaration order in C++20, and clang only WARNS about a wrong one. Zero when the toggle is off:
     // no icon is drawn, so no icon is clickable.
@@ -469,7 +469,8 @@ Entity ViewportPanel::pickAt(const World& world, Vec2 ndc) const {
                               .viewportSizePoints = lastImageSizePoints,
                               .pointRadiusPoints = POINT_PICK_RADIUS_POINTS * lastUiScale,
                               .iconRadiusPoints = iconRadius,
-                              .meshBounds = meshBounds};
+                              .meshBounds = meshBounds,
+                              .meshGeometry = meshGeometry};
     return pickEntity(world, editorCamera, request).entity;
 }
 
@@ -934,10 +935,11 @@ void ViewportPanel::onDraw(PanelContext& context) {
 
 void ViewportPanel::focusSelection(PanelContext& context) {
     // task 3.1.5, corrected by E.1.4: `meshBounds` reaches BOTH remaining consumers -- this one and
-    // updatePick's PickRequest -- or neither of them (INV-D6). The pick box and the frame box are the
-    // same box, structurally rather than by review. THE HIGHLIGHT NO LONGER RESOLVES A BOX AT ALL: it
-    // draws a GPU silhouette for everything with geometry and a point marker for everything without,
-    // and which of the two an entity gets is decided once by scene_render::buildSelectionMaskSet.
+    // pickAt's PickRequest, which the click and both drop paths read -- or neither of them (INV-D6). The
+    // pick box and the frame box are the same box, structurally rather than by review. THE HIGHLIGHT NO
+    // LONGER RESOLVES A BOX AT ALL: it draws a GPU silhouette for everything with geometry and a point
+    // marker for everything without, and which of the two an entity gets is decided once by
+    // scene_render::buildSelectionMaskSet.
     const Aabb bounds = context.selection.empty()
                             ? sceneBounds(context.world, meshBounds)
                             : selectionBounds(context.world, context.selection.entities(), meshBounds);
@@ -1015,23 +1017,15 @@ void ViewportPanel::updatePick(PanelContext& context, Vec2 imageOrigin, Vec2 ava
         return;
     }
 
-    // task E.6.1: both radii at the live UI scale (D10).
-    const float iconRadius = gizmosEnabledValue ? VIEWPORT_ICON_HALF_POINTS * lastUiScale : 0.0F;
-    const PickRequest request{.ndc = viewportNdc(pos, imageOrigin, avail),
-                              .aspect = lastAspect,
-                              .viewportSizePoints = avail,
-                              .pointRadiusPoints = POINT_PICK_RADIUS_POINTS * lastUiScale,  // task E.6.1
-                              // task E.2.3, BEFORE .meshBounds (the declaration-order rule): the
-                              // panel's only expression of "the picture and the pick agree about
-                              // what is visible".
-                              .iconRadiusPoints = iconRadius,
-                              .meshBounds = meshBounds};  // task 3.1.5 -- one of INV-D6's three
-    const PickResult result = pickEntity(context.world, editorCamera, request);
+    // task F.1.1: the click asks pickAt, the panel's one pick, so the click, both drop paths and I435 read ONE
+    // PickRequest. pickAt's size is lastImageSizePoints, which onDraw latched from this frame's `avail`
+    // before it called updatePick.
+    const Entity picked = pickAt(context.world, viewportNdc(pos, imageOrigin, avail));
     // F30: io.KeyCtrl ALONE is ALREADY "Ctrl on Windows/Linux, Cmd on macOS". Writing
     // `io.KeyCtrl || io.KeySuper` would ALSO fire on physical Ctrl on macOS -- identical to :171.
     const PickAction action =
-        pickSelectionAction(result.hit(), context.selection.contains(result.entity), io.KeyCtrl, io.KeyShift);
-    applyPickAction(context.selection, action, result.entity);
+        pickSelectionAction(picked.valid(), context.selection.contains(picked), io.KeyCtrl, io.KeyShift);
+    applyPickAction(context.selection, action, picked);
 }
 
 void ViewportPanel::updateGizmo(PanelContext& context, Vec2 imageOrigin, Vec2 avail, bool hovered) {

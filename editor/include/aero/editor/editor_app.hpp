@@ -729,6 +729,8 @@ public:
     // The ONLY observable that makes the deferred-destroy ordering visible at the GPU tier at all.
     [[nodiscard]] std::size_t sceneAssetDestroyCount() const noexcept;  // GPU handles released, lifetime
     [[nodiscard]] std::size_t sceneAssetMeshBindingCount() const noexcept;
+    // task F.1.1: the triangles the pick keeps, in bytes (PickGeometryLookup::retainedBytes).
+    [[nodiscard]] std::size_t sceneAssetPickGeometryBytes() const noexcept;
     [[nodiscard]] std::size_t sceneAssetMaterialBindingCount() const noexcept;
     [[nodiscard]] std::string_view sceneAssetMessage(Guid guid) const noexcept;  // "" unless Failed
     // The bridge's two counts, from the LAST buildRenderView the viewport ran. Zero when no scene pass

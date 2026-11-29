@@ -8,7 +8,8 @@
 # Inputs: CASE (clean | broken | prelude_only | driver_e2e | sample), SOURCE_DIR, WORK_DIR, DECLARATIONS (the build's
 # aero-engine.d.ts), PRELUDE (engine/script/types/prelude.d.ts), JOIN (cmake/reflect_declarations_join.cmake),
 # TEMPLATE (editor/templates/tsconfig.json.in). `sample` assembles the project from the two .ts files of the committed
-# demo, samples/phase-4-scripting/ts/assets, under the same declarations and tsconfig, and expects zero diagnostics: a
+# demo, samples/phase-4-scripting/ts/assets, and the Phase F gate project's one,
+# samples/phase-F-workflow/project/assets, under the same declarations and tsconfig, and expects zero diagnostics: a
 # type-only error there runs fine (esbuild strips types) and only the squiggles in VS Code would show it. Two overrides only driver_e2e passes: TSC_ROOT (the folder holding
 # package.json and node_modules; default tests/typescript) and NODE (default: find_program at run time).
 #
@@ -145,14 +146,21 @@ else()
     file(COPY_FILE "${DECLARATIONS}" "${WORK_DIR}/Library/types/aero-engine.d.ts")
 endif()
 if(CASE STREQUAL "sample")
-    # Every .ts of the demo's assets (its two scripts), at the same relative paths; the .meta files and the prefab stay.
+    # Every .ts of the two committed samples' assets, each at its own relative paths (the Phase 4 demo's two scripts at
+    # the top, the Phase F gate project's one under assets/phase-F-workflow); the .meta files and the prefab stay.
     file(COPY "${SOURCE_DIR}/samples/phase-4-scripting/ts/assets/" DESTINATION "${WORK_DIR}/assets"
+         FILES_MATCHING PATTERN "*.ts")
+    file(COPY "${SOURCE_DIR}/samples/phase-F-workflow/project/assets/" DESTINATION "${WORK_DIR}/assets/phase-F-workflow"
          FILES_MATCHING PATTERN "*.ts")
     foreach(_script IN ITEMS scripts/game.ts scripts/mover.ts)
         if(NOT EXISTS "${WORK_DIR}/assets/${_script}")
             message(FATAL_ERROR "typescript.sample: ${_script} was not assembled from samples/phase-4-scripting/ts/assets")
         endif()
     endforeach()
+    if(NOT EXISTS "${WORK_DIR}/assets/phase-F-workflow/scripts/bobber.ts")
+        message(FATAL_ERROR "typescript.sample: phase-F-workflow/scripts/bobber.ts was not assembled from "
+                            "samples/phase-F-workflow/project/assets")
+    endif()
 else()
     file(COPY "${_fixtures}/${CASE}/" DESTINATION "${WORK_DIR}/assets")
 endif()

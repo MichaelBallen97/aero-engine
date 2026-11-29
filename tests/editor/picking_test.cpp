@@ -11,6 +11,7 @@
 #include <aero/core/guid.hpp>
 #include <aero/core/log.hpp>
 #include <aero/editor/console_model.hpp>
+#include <aero/editor/pick_geometry.hpp>
 #include <aero/editor/picking.hpp>
 #include <aero/editor/scene_bounds.hpp>
 #include <aero/editor/selection.hpp>
@@ -26,6 +27,7 @@
 #include <limits>
 #include <optional>
 #include <ostream>
+#include <utility>
 #include <vector>
 
 using engine::Entity;
@@ -44,15 +46,21 @@ using engine::editor::CLIP_W_EPSILON;
 using engine::editor::EditorCamera;
 using engine::editor::MeshBoundsKey;
 using engine::editor::MeshBoundsLookup;
+using engine::editor::PICK_NO_MATERIAL;
 using engine::editor::PickAction;
 using engine::editor::pickEntity;
+using engine::editor::PickGeometryLookup;
+using engine::editor::PickMeshGeometry;
 using engine::editor::PickRequest;
 using engine::editor::PickResult;
+using engine::editor::PickSection;
 using engine::editor::pickSelectionAction;
+using engine::editor::PickSubmesh;
 using engine::editor::POINT_PICK_RADIUS_POINTS;
 using engine::editor::projectToViewport;
 using engine::editor::Ray;
 using engine::editor::rayLocalBoxHit;
+using engine::editor::rayLocalBoxOverlap;
 using engine::editor::Selection;
 using engine::editor::VIEWPORT_ICON_HALF_POINTS;
 using engine::editor::viewportNdc;
@@ -864,6 +872,89 @@ namespace {
     world.add<MeshRenderer>(e, MeshRenderer{.mesh = mesh, .meshIndex = meshIndex});
     return e;
 }
+
+// task F.1.1: a closed box as triangles. One section of eight corners (scene_bounds' aabbCorner order, bit 0 x,
+// bit 1 y, bit 2 z), twelve triangles wound counter-clockwise seen from OUTSIDE (from INSIDE when `inward`), one
+// submesh. Each face is a cyclic quad of corner indices, split on its first corner, and the winding is decided
+// by the face's outward axis rather than by hand, so no triangle is wound the wrong way by a typo.
+void appendBox(PickMeshGeometry& geometry, const Aabb& box, std::uint32_t meshIndex, std::uint32_t materialIndex,
+               bool inward) {
+    struct Face {
+        std::array<std::uint32_t, 4> corners;
+        Vec3 outward;
+    };
+    const std::array<Face, 6> faces{{{{1, 3, 7, 5}, Vec3{1.0F, 0.0F, 0.0F}},
+                                     {{0, 2, 6, 4}, Vec3{-1.0F, 0.0F, 0.0F}},
+                                     {{2, 3, 7, 6}, Vec3{0.0F, 1.0F, 0.0F}},
+                                     {{0, 1, 5, 4}, Vec3{0.0F, -1.0F, 0.0F}},
+                                     {{4, 5, 7, 6}, Vec3{0.0F, 0.0F, 1.0F}},
+                                     {{0, 1, 3, 2}, Vec3{0.0F, 0.0F, -1.0F}}}};
+    const auto firstVertex = static_cast<std::uint32_t>(geometry.positions.size());
+    const auto firstIndex = static_cast<std::uint32_t>(geometry.indices.size());
+    for (std::size_t i = 0; i < 8; ++i) {
+        geometry.positions.push_back(engine::editor::aabbCorner(box, i));
+    }
+    const auto at = [&](std::uint32_t corner) { return geometry.positions[firstVertex + corner]; };
+    for (const Face& face : faces) {
+        for (std::size_t k = 1; k + 1 < 4; ++k) {
+            const std::uint32_t a = face.corners[0];
+            std::uint32_t b = face.corners[k];
+            std::uint32_t c = face.corners[k + 1];
+            const float facing = engine::dot(engine::cross(at(b) - at(a), at(c) - at(a)), face.outward);
+            if ((facing < 0.0F) != inward) {
+                std::swap(b, c);
+            }
+            geometry.indices.insert(geometry.indices.end(), {a, b, c});
+        }
+    }
+    geometry.sections.push_back(PickSection{.firstVertex = firstVertex, .vertexCount = 8});
+    geometry.submeshes.push_back(
+        PickSubmesh{.sourceMeshIndex = meshIndex,
+                    .section = static_cast<std::uint32_t>(geometry.sections.size() - 1),
+                    .firstIndex = firstIndex,
+                    .indexCount = static_cast<std::uint32_t>(geometry.indices.size()) - firstIndex,
+                    .materialIndex = materialIndex});
+}
+
+[[nodiscard]] PickMeshGeometry boxGeometry(const Aabb& box, std::uint32_t meshIndex, bool inward = false) {
+    PickMeshGeometry geometry;
+    appendBox(geometry, box, meshIndex, PICK_NO_MATERIAL, inward);
+    return geometry;
+}
+
+// Two boxes at the ENDS of `outer` (each `slabWidth` wide in x, the full extent in y and z), nothing between:
+// a wide, mostly empty box, as a rowboat's paddles are. Both submeshes carry `meshIndex`.
+[[nodiscard]] PickMeshGeometry slabsGeometry(const Aabb& outer, float slabWidth, std::uint32_t meshIndex) {
+    PickMeshGeometry geometry;
+    appendBox(geometry, Aabb{outer.min, Vec3{outer.min.x + slabWidth, outer.max.y, outer.max.z}}, meshIndex,
+              PICK_NO_MATERIAL, false);
+    appendBox(geometry, Aabb{Vec3{outer.max.x - slabWidth, outer.min.y, outer.min.z}, outer.max}, meshIndex,
+              PICK_NO_MATERIAL, false);
+    return geometry;
+}
+
+// A flat quad in z = 0 as two triangles, wound clockwise as the eye (on +Z) sees it when `clockwise`.
+[[nodiscard]] PickMeshGeometry quadGeometry(float half, bool clockwise, std::uint8_t ownDoubleSided) {
+    PickMeshGeometry geometry;
+    geometry.positions = {Vec3{-half, -half, 0.0F}, Vec3{half, -half, 0.0F}, Vec3{half, half, 0.0F},
+                          Vec3{-half, half, 0.0F}};
+    geometry.indices =
+        clockwise ? std::vector<std::uint32_t>{0, 3, 2, 0, 2, 1} : std::vector<std::uint32_t>{0, 1, 2, 0, 2, 3};
+    geometry.sections.push_back(PickSection{.firstVertex = 0, .vertexCount = 4});
+    geometry.submeshes.push_back(
+        PickSubmesh{.sourceMeshIndex = 0, .section = 0, .firstIndex = 0, .indexCount = 6, .materialIndex = 0});
+    geometry.materialDoubleSided = {ownDoubleSided};
+    return geometry;
+}
+
+// The request every F.1.1 case builds: the lookups named explicitly, in declaration order.
+[[nodiscard]] PickRequest meshRequest(Vec2 ndc, const MeshBoundsLookup* bounds, const PickGeometryLookup* geometry) {
+    return PickRequest{.ndc = ndc,
+                       .aspect = 1.0F,
+                       .viewportSizePoints = VIEWPORT_POINTS,
+                       .meshBounds = bounds,
+                       .meshGeometry = geometry};
+}
 }  // namespace
 
 TEST_CASE("picking: a LARGE mesh is picked where the old half-unit box missed (PK8)") {
@@ -876,12 +967,16 @@ TEST_CASE("picking: a LARGE mesh is picked where the old half-unit box missed (P
     const Entity e = makeReferenced(world, Vec3::zero(), pickMeshGuid(1), 0);
 
     MeshBoundsLookup lookup;
-    lookup.set(MeshBoundsKey{pickMeshGuid(1), 0}, Aabb{Vec3{-4.0F, -4.0F, -1.0F}, Vec3{4.0F, 4.0F, 1.0F}});
+    const Aabb big{Vec3{-4.0F, -4.0F, -1.0F}, Vec3{4.0F, 4.0F, 1.0F}};
+    lookup.set(MeshBoundsKey{pickMeshGuid(1), 0}, big);
+    PickGeometryLookup geometry;  // task F.1.1: the triangles beside the box
+    geometry.setMesh(pickMeshGuid(1), boxGeometry(big, 0));
 
     const PickRequest request{.ndc = ndcOf(camera, ASPECT, Vec3{3.0F, 0.0F, 0.0F}),
                               .aspect = ASPECT,
                               .viewportSizePoints = VIEWPORT_POINTS,
-                              .meshBounds = &lookup};
+                              .meshBounds = &lookup,
+                              .meshGeometry = &geometry};
 
     SUBCASE("with the lookup published, the big box is hit") {
         const PickResult result = pickEntity(world, camera, request);
@@ -934,9 +1029,13 @@ TEST_CASE("picking: an UNRESOLVED reference falls through to the screen disc (PK
     }
     SUBCASE("once the box IS published, the same entity is picked as a MESH") {
         MeshBoundsLookup lookup;
-        lookup.set(MeshBoundsKey{pickMeshGuid(1), 0}, Aabb{Vec3{-1.0F, -1.0F, -1.0F}, Vec3{1.0F, 1.0F, 1.0F}});
+        const Aabb unit{Vec3{-1.0F, -1.0F, -1.0F}, Vec3{1.0F, 1.0F, 1.0F}};
+        lookup.set(MeshBoundsKey{pickMeshGuid(1), 0}, unit);
+        PickGeometryLookup geometry;  // task F.1.1: resolved means the box AND the triangles
+        geometry.setMesh(pickMeshGuid(1), boxGeometry(unit, 0));
         PickRequest withLookup = request;
         withLookup.meshBounds = &lookup;
+        withLookup.meshGeometry = &geometry;
         const PickResult result = pickEntity(world, camera, withLookup);
         REQUIRE(result.hit());
         CHECK(result.entity == loading);
@@ -1484,14 +1583,18 @@ TEST_CASE("picking: a mesh-carrying light is pickable by its ICON and by its BOD
     const Entity e = makeReferenced(world, Vec3::zero(), pickMeshGuid(7), 0);
     world.add<engine::PointLight>(e, engine::PointLight{});
     MeshBoundsLookup lookup;
-    lookup.set(MeshBoundsKey{pickMeshGuid(7), 0}, Aabb{Vec3{2.0F, -1.0F, -1.0F}, Vec3{4.0F, 1.0F, 1.0F}});
+    const Aabb body{Vec3{2.0F, -1.0F, -1.0F}, Vec3{4.0F, 1.0F, 1.0F}};
+    lookup.set(MeshBoundsKey{pickMeshGuid(7), 0}, body);
+    PickGeometryLookup geometry;  // task F.1.1: the body's triangles beside its box
+    geometry.setMesh(pickMeshGuid(7), boxGeometry(body, 0));
 
-    const auto requestFor = [&lookup](Vec2 ndc) {
+    const auto requestFor = [&lookup, &geometry](Vec2 ndc) {
         return PickRequest{.ndc = ndc,
                            .aspect = ASPECT,
                            .viewportSizePoints = VIEWPORT_POINTS,
                            .iconRadiusPoints = VIEWPORT_ICON_HALF_POINTS,
-                           .meshBounds = &lookup};
+                           .meshBounds = &lookup,
+                           .meshGeometry = &geometry};
     };
 
     SUBCASE("its ICON, at the entity ORIGIN") {
@@ -1540,4 +1643,537 @@ TEST_CASE("picking: the icon arm is projection-aware, and inherits E.1.3's asymm
         CHECK_FALSE(pickEntity(world, ortho, request).hit());
         CHECK(pickEntity(world, persp, request).entity == light);
     }
+}
+
+// ================================================================================================
+// task F.1.1 (PK24-PK37): the nearest TRIANGLE decides, behind the box broadphase.
+// ================================================================================================
+
+namespace {
+
+constexpr float DIST_EPS = 1.0e-3F;
+
+[[nodiscard]] Aabb wideBox() { return Aabb{Vec3{-3.0F, -1.0F, -0.5F}, Vec3{3.0F, 1.0F, 0.5F}}; }
+
+// A primitive entity: 0 cube, 1 sphere, 2 plane.
+[[nodiscard]] Entity makePrimitive(World& world, std::uint32_t primitive, Vec3 position,
+                                   Quat rotation = Quat::identity(), Vec3 scale = Vec3::one()) {
+    const Entity e = makeMesh(world, position, rotation, scale);
+    world.get<MeshRenderer>(e)->primitive = primitive;
+    return e;
+}
+
+// PK24's layout: a referenced entity W at the origin whose box spans x -3..3 but whose triangles are two slabs at
+// its ends, and a primitive cube C at (0,0,-3) that the box covers on screen.
+struct SlabScene {
+    World world;
+    Entity wide{};
+    Entity cube{};
+    MeshBoundsLookup bounds;
+    PickGeometryLookup geometry;
+};
+
+void buildSlabScene(SlabScene& scene, bool wideFirst) {
+    const Guid guid = pickMeshGuid(24);
+    if (wideFirst) {
+        scene.wide = makeReferenced(scene.world, Vec3::zero(), guid, 0);
+        scene.cube = makeMesh(scene.world, Vec3{0.0F, 0.0F, -3.0F});
+    } else {
+        scene.cube = makeMesh(scene.world, Vec3{0.0F, 0.0F, -3.0F});
+        scene.wide = makeReferenced(scene.world, Vec3::zero(), guid, 0);
+    }
+    scene.bounds.set(MeshBoundsKey{guid, 0}, wideBox());
+    scene.geometry.setMesh(guid, slabsGeometry(wideBox(), 1.0F, 0));
+}
+
+}  // namespace
+
+TEST_CASE("picking: a cube behind a wide, mostly empty referenced box is picked, not the box (PK24)") {
+    const EditorCamera camera = testCamera();
+    for (const bool wideFirst : {true, false}) {
+        CAPTURE(wideFirst);
+        SlabScene scene;
+        buildSlabScene(scene, wideFirst);
+
+        // The click through the cube's centre passes the wide box's air.
+        const Vec2 throughCube = ndcOf(camera, 1.0F, Vec3{0.0F, 0.0F, -3.0F});
+        // Anti-vacuity: the same ray ENTERS the wide box before the cube, so the box rule picked the box.
+        const Ray ray = viewportRay(camera, throughCube, 1.0F);
+        float tWide = 0.0F;
+        float tCube = 0.0F;
+        REQUIRE(rayLocalBoxHit(ray.origin, ray.direction, wideBox(), tWide));
+        REQUIRE(rayLocalBoxHit(ray.origin - Vec3{0.0F, 0.0F, -3.0F}, ray.direction,
+                               engine::editor::primitiveLocalBounds(0), tCube));
+        CHECK(std::abs(tWide - 9.5F) < DIST_EPS);
+        CHECK(std::abs(tCube - 12.5F) < DIST_EPS);
+        CHECK(tWide < tCube);
+
+        const PickResult cube =
+            pickEntity(scene.world, camera, meshRequest(throughCube, &scene.bounds, &scene.geometry));
+        REQUIRE(cube.hit());
+        CHECK(cube.entity == scene.cube);
+        CHECK_FALSE(cube.isPoint);
+        CHECK(std::abs(cube.distance - 12.5F) < DIST_EPS);
+
+        // A click through a slab selects the model, at the slab's own surface.
+        const Vec3 slabPoint{2.5F, 0.0F, 0.5F};
+        const PickResult slab = pickEntity(scene.world, camera,
+                                           meshRequest(ndcOf(camera, 1.0F, slabPoint), &scene.bounds, &scene.geometry));
+        REQUIRE(slab.hit());
+        CHECK(slab.entity == scene.wide);
+        CHECK_FALSE(slab.isPoint);
+        CHECK(std::abs(slab.distance - engine::length(slabPoint - camera.position())) < DIST_EPS);
+    }
+}
+
+TEST_CASE("picking: a click in a sphere's box corner is a miss, its centre a hit (PK25)") {
+    const EditorCamera camera = testCamera();
+    World world;
+    const Entity sphere = makePrimitive(world, 1, Vec3::zero());
+
+    SUBCASE("inside the box's front face, outside the sphere") {
+        const Vec2 corner = ndcOf(camera, 1.0F, Vec3{0.45F, 0.45F, 0.5F});
+        // The box test alone would have hit, so the narrow phase is what refuses.
+        const Ray ray = viewportRay(camera, corner, 1.0F);
+        float tBox = 0.0F;
+        REQUIRE(rayLocalBoxHit(ray.origin, ray.direction, engine::editor::primitiveLocalBounds(1), tBox));
+        CHECK_FALSE(pickEntity(world, camera, requestAt(corner)).hit());
+    }
+    SUBCASE("through the centre") {
+        const PickResult result = pickEntity(world, camera, requestAt(Vec2{0.0F, 0.0F}));
+        REQUIRE(result.hit());
+        CHECK(result.entity == sphere);
+        CHECK_FALSE(result.isPoint);
+        // The tessellation's facet depth is at most 0.5 * (1 - cos(pi / 16)), about 0.0096.
+        CHECK(std::abs(result.distance - 9.5F) < 0.02F);
+    }
+}
+
+TEST_CASE("picking: the pick's sides follow the material the renderer draws (PK26)") {
+    const EditorCamera camera = testCamera();
+    const Guid quadGuid = pickMeshGuid(26);
+    const Guid materialGuid = pickMeshGuid(260);
+    constexpr std::uint32_t QUAD = 1;
+    constexpr std::uint32_t CUBE = 2;
+
+    // A quad Q at z = 0 and a primitive cube behind it at z = -3. Returns which one the centre click selects.
+    const auto pickWith = [&](bool clockwise, std::uint8_t own, bool nameMaterial, std::optional<bool> published) {
+        World world;
+        const Entity quad = makeReferenced(world, Vec3::zero(), quadGuid, 0);
+        if (nameMaterial) {
+            world.get<MeshRenderer>(quad)->material = materialGuid;
+        }
+        const Entity cube = makeMesh(world, Vec3{0.0F, 0.0F, -3.0F});
+        MeshBoundsLookup bounds;
+        bounds.set(MeshBoundsKey{quadGuid, 0}, Aabb{Vec3{-1.0F, -1.0F, 0.0F}, Vec3{1.0F, 1.0F, 0.0F}});
+        PickGeometryLookup geometry;
+        geometry.setMesh(quadGuid, quadGeometry(1.0F, clockwise, own));
+        if (published.has_value()) {
+            geometry.setMaterialSides(materialGuid, *published);
+        }
+        const PickResult result = pickEntity(world, camera, meshRequest(Vec2{0.0F, 0.0F}, &bounds, &geometry));
+        if (!result.hit()) {
+            return std::uint32_t{0};
+        }
+        return result.entity == quad ? QUAD : (result.entity == cube ? CUBE : std::uint32_t{0});
+    };
+
+    SUBCASE("control: a counter-clockwise quad with a single-sided own material is the quad") {
+        CHECK(pickWith(false, 0, false, std::nullopt) == QUAD);
+    }
+    SUBCASE("a clockwise single-sided quad is seen through: the cube behind it") {
+        CHECK(pickWith(true, 0, false, std::nullopt) == CUBE);
+    }
+    SUBCASE("a clockwise double-sided own material is the quad") {
+        CHECK(pickWith(true, 1, false, std::nullopt) == QUAD);
+    }
+    SUBCASE("an override published double-sided wins over a single-sided own material") {
+        CHECK(pickWith(true, 0, true, true) == QUAD);
+    }
+    SUBCASE("an override published single-sided wins over a double-sided own material") {
+        CHECK(pickWith(true, 1, true, false) == CUBE);
+    }
+    SUBCASE("an override guid that is not published falls back to the own material") {
+        CHECK(pickWith(true, 1, true, std::nullopt) == QUAD);
+        CHECK(pickWith(true, 0, true, std::nullopt) == CUBE);
+    }
+}
+
+TEST_CASE("picking: a primitive plane facing away is not picked unless its material is double-sided (PK27)") {
+    const EditorCamera camera = testCamera();
+    const Guid materialGuid = pickMeshGuid(270);
+    const Quat away = engine::fromAxisAngle(Vec3::unitX(), engine::radians(-90.0F));
+    const Quat toward = engine::fromAxisAngle(Vec3::unitX(), engine::radians(90.0F));
+    const Vec2 centre{0.0F, 0.0F};
+
+    SUBCASE("facing away, no lookup at all") {
+        World world;
+        (void)makePrimitive(world, 2, Vec3::zero(), away);
+        CHECK_FALSE(pickEntity(world, camera, requestAt(centre)).hit());
+    }
+    SUBCASE("facing away, its material published double-sided") {
+        World world;
+        const Entity plane = makePrimitive(world, 2, Vec3::zero(), away);
+        world.get<MeshRenderer>(plane)->material = materialGuid;
+        PickGeometryLookup geometry;
+        geometry.setMaterialSides(materialGuid, true);
+        const PickResult result = pickEntity(world, camera, meshRequest(centre, nullptr, &geometry));
+        REQUIRE(result.hit());
+        CHECK(result.entity == plane);
+        CHECK_FALSE(result.isPoint);
+        CHECK(std::abs(result.distance - 10.0F) < DIST_EPS);
+    }
+    SUBCASE("facing away, its material named but not published") {
+        World world;
+        const Entity plane = makePrimitive(world, 2, Vec3::zero(), away);
+        world.get<MeshRenderer>(plane)->material = materialGuid;
+        const PickGeometryLookup geometry;
+        CHECK_FALSE(pickEntity(world, camera, meshRequest(centre, nullptr, &geometry)).hit());
+    }
+    SUBCASE("facing away, its material published single-sided") {
+        World world;
+        const Entity plane = makePrimitive(world, 2, Vec3::zero(), away);
+        world.get<MeshRenderer>(plane)->material = materialGuid;
+        PickGeometryLookup geometry;
+        geometry.setMaterialSides(materialGuid, false);
+        CHECK_FALSE(pickEntity(world, camera, meshRequest(centre, nullptr, &geometry)).hit());
+    }
+    SUBCASE("facing the eye, no lookup at all") {
+        World world;
+        const Entity plane = makePrimitive(world, 2, Vec3::zero(), toward);
+        const PickResult result = pickEntity(world, camera, requestAt(centre));
+        REQUIRE(result.hit());
+        CHECK(result.entity == plane);
+        CHECK(std::abs(result.distance - 10.0F) < DIST_EPS);
+    }
+}
+
+TEST_CASE("picking: a mirrored entity is picked on the faces it shows (PK28)") {
+    const EditorCamera camera = testCamera();
+    const Guid materialGuid = pickMeshGuid(280);
+    const Vec2 centre{0.0F, 0.0F};
+
+    SUBCASE("scaled (-1, 1, 1): the determinant is negative, the far face is the one drawn") {
+        World world;
+        const Entity cube = makePrimitive(world, 0, Vec3::zero(), Quat::identity(), Vec3{-1.0F, 1.0F, 1.0F});
+        const PickResult result = pickEntity(world, camera, requestAt(centre));
+        REQUIRE(result.hit());
+        CHECK(result.entity == cube);
+        CHECK(std::abs(result.distance - 10.5F) < DIST_EPS);
+    }
+    SUBCASE("scaled (-1, -1, 1): the determinant is positive again, the near face") {
+        World world;
+        const Entity cube = makePrimitive(world, 0, Vec3::zero(), Quat::identity(), Vec3{-1.0F, -1.0F, 1.0F});
+        const PickResult result = pickEntity(world, camera, requestAt(centre));
+        REQUIRE(result.hit());
+        CHECK(result.entity == cube);
+        CHECK(std::abs(result.distance - 9.5F) < DIST_EPS);
+    }
+    SUBCASE("scaled (-1, 1, 1) under a double-sided override: the near face") {
+        World world;
+        const Entity cube = makePrimitive(world, 0, Vec3::zero(), Quat::identity(), Vec3{-1.0F, 1.0F, 1.0F});
+        world.get<MeshRenderer>(cube)->material = materialGuid;
+        PickGeometryLookup geometry;
+        geometry.setMaterialSides(materialGuid, true);
+        const PickResult result = pickEntity(world, camera, meshRequest(centre, nullptr, &geometry));
+        REQUIRE(result.hit());
+        CHECK(result.entity == cube);
+        CHECK(std::abs(result.distance - 9.5F) < DIST_EPS);
+    }
+}
+
+TEST_CASE("picking: with the eye inside a box the triangles decide (PK29)") {
+    const EditorCamera camera = testCamera();  // the eye is at (0, 0, 10)
+    const Vec2 centre{0.0F, 0.0F};
+
+    SUBCASE("a single-sided cube around the eye is passed through") {
+        World world;
+        (void)makePrimitive(world, 0, Vec3{0.0F, 0.0F, 9.0F}, Quat::identity(), Vec3{4.0F, 4.0F, 4.0F});
+        const Entity small = makePrimitive(world, 0, Vec3::zero());
+        const PickResult result = pickEntity(world, camera, requestAt(centre));
+        REQUIRE(result.hit());
+        CHECK(result.entity == small);
+        CHECK(std::abs(result.distance - 9.5F) < DIST_EPS);
+    }
+    SUBCASE("under a double-sided override the exit face is hit") {
+        World world;
+        const Entity big = makePrimitive(world, 0, Vec3{0.0F, 0.0F, 9.0F}, Quat::identity(), Vec3{4.0F, 4.0F, 4.0F});
+        (void)makePrimitive(world, 0, Vec3::zero());
+        const Guid materialGuid = pickMeshGuid(290);
+        world.get<MeshRenderer>(big)->material = materialGuid;
+        PickGeometryLookup geometry;
+        geometry.setMaterialSides(materialGuid, true);
+        const PickResult result = pickEntity(world, camera, meshRequest(centre, nullptr, &geometry));
+        REQUIRE(result.hit());
+        CHECK(result.entity == big);
+        CHECK(std::abs(result.distance - 3.0F) < DIST_EPS);
+    }
+    SUBCASE("a referenced room wound inward is hit at its far wall; wound outward it is not") {
+        const Guid roomGuid = pickMeshGuid(291);
+        const Aabb room{Vec3{-5.0F, -5.0F, -5.0F}, Vec3{5.0F, 5.0F, 12.0F}};
+        MeshBoundsLookup bounds;
+        bounds.set(MeshBoundsKey{roomGuid, 0}, room);
+        World world;
+        const Entity e = makeReferenced(world, Vec3::zero(), roomGuid, 0);
+        PickGeometryLookup inward;
+        inward.setMesh(roomGuid, boxGeometry(room, 0, /*inward=*/true));
+        const PickResult result = pickEntity(world, camera, meshRequest(centre, &bounds, &inward));
+        REQUIRE(result.hit());
+        CHECK(result.entity == e);
+        CHECK_FALSE(result.isPoint);
+        CHECK(std::abs(result.distance - 15.0F) < DIST_EPS);
+
+        PickGeometryLookup outward;
+        outward.setMesh(roomGuid, boxGeometry(room, 0, /*inward=*/false));
+        CHECK_FALSE(pickEntity(world, camera, meshRequest(centre, &bounds, &outward)).hit());
+    }
+}
+
+TEST_CASE("picking: a referenced entity whose triangles are all degenerate is no hit and no disc (PK30)") {
+    const EditorCamera camera = testCamera();
+    const Guid guid = pickMeshGuid(30);
+    World world;
+    (void)makeReferenced(world, Vec3::zero(), guid, 0);
+    const Entity cube = makeMesh(world, Vec3{0.0F, 0.0F, -3.0F});
+
+    PickMeshGeometry degenerate;
+    degenerate.positions = {Vec3{-1.0F, -1.0F, 0.0F}, Vec3{-1.0F, -1.0F, 0.0F}, Vec3{1.0F, 1.0F, 0.0F},
+                            Vec3{1.0F, 1.0F, 0.0F},   Vec3{1.0F, 1.0F, 0.0F},   Vec3{-1.0F, 1.0F, 0.0F}};
+    degenerate.indices = {0, 1, 2, 3, 4, 5};
+    degenerate.sections.push_back(PickSection{.firstVertex = 0, .vertexCount = 6});
+    degenerate.submeshes.push_back(PickSubmesh{
+        .sourceMeshIndex = 0, .section = 0, .firstIndex = 0, .indexCount = 6, .materialIndex = PICK_NO_MATERIAL});
+    MeshBoundsLookup bounds;
+    bounds.set(MeshBoundsKey{guid, 0}, Aabb{Vec3{-1.0F, -1.0F, -1.0F}, Vec3{1.0F, 1.0F, 1.0F}});
+    PickGeometryLookup geometry;
+    geometry.setMesh(guid, std::move(degenerate));
+
+    const PickResult result = pickEntity(world, camera, meshRequest(Vec2{0.0F, 0.0F}, &bounds, &geometry));
+    REQUIRE(result.hit());
+    CHECK(result.entity == cube);
+    CHECK_FALSE(result.isPoint);
+}
+
+TEST_CASE("picking: equal distances keep the lowest entity index, in either creation order (PK31)") {
+    const EditorCamera camera = testCamera();
+    const Vec2 centre{0.0F, 0.0F};
+
+    SUBCASE("created in order") {
+        World world;
+        const Entity first = makeMesh(world, Vec3::zero());
+        const Entity second = makeMesh(world, Vec3::zero());
+        REQUIRE(first.index < second.index);
+        CHECK(pickEntity(world, camera, requestAt(centre)).entity == first);
+    }
+    SUBCASE("the lower index created LAST (a destroyed slot is reused)") {
+        World world;
+        const Entity doomed = makeMesh(world, Vec3::zero());
+        const Entity kept = makeMesh(world, Vec3::zero());
+        REQUIRE(world.destroy(doomed));
+        const Entity reused = makeMesh(world, Vec3::zero());
+        REQUIRE(reused.index < kept.index);
+        CHECK(pickEntity(world, camera, requestAt(centre)).entity == reused);
+    }
+}
+
+TEST_CASE(
+    "picking: orthographic picking sees through the wide box's air and ignores what is behind the eye plane "
+    "(PK32)") {
+    const EditorCamera camera = orthoCamera();
+    SUBCASE("PK24's layout answers the cube") {
+        SlabScene scene;
+        buildSlabScene(scene, true);
+        const PickResult result =
+            pickEntity(scene.world, camera, meshRequest(Vec2{0.0F, 0.0F}, &scene.bounds, &scene.geometry));
+        REQUIRE(result.hit());
+        CHECK(result.entity == scene.cube);
+        CHECK(std::abs(result.distance - 12.5F) < DIST_EPS);
+    }
+    SUBCASE("a cube wholly behind the eye plane is no hit") {
+        World world;
+        (void)makePrimitive(world, 0, Vec3{0.0F, 0.0F, 11.0F});  // z from 10.5 to 11.5, the eye plane is z = 10
+        CHECK_FALSE(pickEntity(world, camera, requestAt(Vec2{0.0F, 0.0F})).hit());
+    }
+}
+
+TEST_CASE("picking: a disc is compared against the nearest SURFACE, not the box entry (PK33)") {
+    const EditorCamera camera = testCamera();
+    const Vec2 centre{0.0F, 0.0F};
+
+    SUBCASE("a point in the wide box's air, nearer than the cube, wins") {
+        SlabScene scene;
+        buildSlabScene(scene, true);
+        const Entity p = makePoint(scene.world, Vec3{0.0F, 0.0F, 0.2F});
+        const PickResult result = pickEntity(scene.world, camera, meshRequest(centre, &scene.bounds, &scene.geometry));
+        REQUIRE(result.hit());
+        CHECK(result.entity == p);
+        CHECK(result.isPoint);
+        CHECK(std::abs(result.distance - 9.8F) < DIST_EPS);
+    }
+    SUBCASE("a point behind the cube's surface loses to it") {
+        SlabScene scene;
+        buildSlabScene(scene, true);
+        (void)makePoint(scene.world, Vec3{0.0F, 0.0F, -3.6F});
+        const PickResult result = pickEntity(scene.world, camera, meshRequest(centre, &scene.bounds, &scene.geometry));
+        REQUIRE(result.hit());
+        CHECK(result.entity == scene.cube);
+        CHECK_FALSE(result.isPoint);
+    }
+}
+
+TEST_CASE("picking: a visible icon still wins outright over a nearer triangle (PK34)") {
+    const EditorCamera camera = testCamera();
+    const Guid guid = pickMeshGuid(34);
+    const Aabb box{Vec3{-1.0F, -1.0F, -0.5F}, Vec3{1.0F, 1.0F, 0.5F}};
+    World world;
+    const Entity closed = makeReferenced(world, Vec3::zero(), guid, 0);
+    const Entity light = makePointLight(world, Vec3{0.0F, 0.0F, -2.0F});
+    MeshBoundsLookup bounds;
+    bounds.set(MeshBoundsKey{guid, 0}, box);
+    PickGeometryLookup geometry;
+    geometry.setMesh(guid, boxGeometry(box, 0));
+
+    const Vec2 centre = ndcOf(camera, 1.0F, Vec3{0.0F, 0.0F, -2.0F});
+    PickRequest request = meshRequest(centre, &bounds, &geometry);
+    const PickResult icon = pickEntity(world, camera, request);
+    REQUIRE(icon.hit());
+    CHECK(icon.entity == light);
+    CHECK(icon.isPoint);
+
+    request.iconRadiusPoints = 0.0F;
+    const PickResult body = pickEntity(world, camera, request);
+    REQUIRE(body.hit());
+    CHECK(body.entity == closed);
+    CHECK_FALSE(body.isPoint);
+    CHECK(std::abs(body.distance - 9.5F) < DIST_EPS);
+}
+
+TEST_CASE("picking: a reference resolves for the pick only with its box AND its triangles (PK35)") {
+    const EditorCamera camera = testCamera();
+    const Guid guid = pickMeshGuid(35);
+    const Aabb box{Vec3{-1.0F, -1.0F, -1.0F}, Vec3{1.0F, 1.0F, 1.0F}};
+    const Vec2 centre{0.0F, 0.0F};
+
+    World world;
+    const Entity e = makeReferenced(world, Vec3::zero(), guid, 0);
+    MeshBoundsLookup bounds;
+    bounds.set(MeshBoundsKey{guid, 0}, box);
+    bounds.set(MeshBoundsKey{guid, 1}, box);
+    PickGeometryLookup geometry;
+    geometry.setMesh(guid, boxGeometry(box, 0));
+
+    const auto expectDisc = [&](const MeshBoundsLookup* b, const PickGeometryLookup* g) {
+        const PickResult result = pickEntity(world, camera, meshRequest(centre, b, g));
+        REQUIRE(result.hit());
+        CHECK(result.entity == e);
+        CHECK(result.isPoint);
+    };
+
+    SUBCASE("a published box and no geometry lookup at all") { expectDisc(&bounds, nullptr); }
+    SUBCASE("a lookup that lacks the guid") {
+        PickGeometryLookup other;
+        other.setMesh(pickMeshGuid(36), boxGeometry(box, 0));
+        expectDisc(&bounds, &other);
+    }
+    SUBCASE("the guid is present but no submesh carries the entity's meshIndex") {
+        world.get<MeshRenderer>(e)->meshIndex = 1;
+        expectDisc(&bounds, &geometry);
+    }
+    SUBCASE("triangles and no box") {
+        expectDisc(nullptr, &geometry);
+        const MeshBoundsLookup empty;
+        expectDisc(&empty, &geometry);
+    }
+    SUBCASE("both published: the mesh") {
+        const PickResult result = pickEntity(world, camera, meshRequest(centre, &bounds, &geometry));
+        REQUIRE(result.hit());
+        CHECK(result.entity == e);
+        CHECK_FALSE(result.isPoint);
+        CHECK(std::abs(result.distance - 9.0F) < DIST_EPS);
+    }
+}
+
+TEST_CASE("picking: rayLocalBoxOverlap reads the same interval as rayLocalBoxHit (PK36)") {
+    const Vec3 down{0.0F, 0.0F, -1.0F};
+    float t = 0.0F;
+
+    SUBCASE("the eye inside: an overlap, not an entry") {
+        const Aabb box{Vec3{-1.0F, -1.0F, -1.0F}, Vec3{1.0F, 1.0F, 1.0F}};
+        CHECK(rayLocalBoxOverlap(Vec3::zero(), down, box));
+        CHECK_FALSE(rayLocalBoxHit(Vec3::zero(), down, box, t));
+    }
+    SUBCASE("a box wholly behind: neither") {
+        const Aabb box{Vec3{-1.0F, -1.0F, 1.0F}, Vec3{1.0F, 1.0F, 2.0F}};
+        CHECK_FALSE(rayLocalBoxOverlap(Vec3::zero(), down, box));
+        CHECK_FALSE(rayLocalBoxHit(Vec3::zero(), down, box, t));
+    }
+    SUBCASE("a box whose far face is at the origin: tMax is zero, no overlap") {
+        const Aabb box{Vec3{-1.0F, -1.0F, 0.0F}, Vec3{1.0F, 1.0F, 2.0F}};
+        CHECK_FALSE(rayLocalBoxOverlap(Vec3::zero(), down, box));
+        CHECK_FALSE(rayLocalBoxHit(Vec3::zero(), down, box, t));
+    }
+    SUBCASE("a box ahead: both") {
+        const Aabb box{Vec3{-1.0F, -1.0F, -3.0F}, Vec3{1.0F, 1.0F, -2.0F}};
+        CHECK(rayLocalBoxOverlap(Vec3::zero(), down, box));
+        REQUIRE(rayLocalBoxHit(Vec3::zero(), down, box, t));
+        CHECK(t == 2.0F);
+    }
+    SUBCASE("the flat plane's box, crossed") {
+        const Aabb flat{Vec3{-1.0F, 0.0F, -1.0F}, Vec3{1.0F, 0.0F, 1.0F}};
+        const Vec3 origin{0.0F, 5.0F, 0.0F};
+        const Vec3 straightDown{0.0F, -1.0F, 0.0F};
+        CHECK(rayLocalBoxOverlap(origin, straightDown, flat));
+        CHECK(rayLocalBoxHit(origin, straightDown, flat, t));
+    }
+    SUBCASE("a non-finite origin and an invalid box are refused") {
+        const Aabb box{Vec3{-1.0F, -1.0F, -3.0F}, Vec3{1.0F, 1.0F, -2.0F}};
+        CHECK_FALSE(rayLocalBoxOverlap(Vec3{QUIET_NAN, 0.0F, 0.0F}, down, box));
+        CHECK_FALSE(rayLocalBoxOverlap(Vec3::zero(), Vec3{INF_F, 0.0F, 0.0F}, box));
+        const Aabb inverted{Vec3{1.0F, 1.0F, 1.0F}, Vec3{-1.0F, -1.0F, -1.0F}};
+        CHECK_FALSE(rayLocalBoxOverlap(Vec3::zero(), down, inverted));
+    }
+}
+
+TEST_CASE("picking: the triangle pick emits NO log record on any path (PK37)") {
+    const LogFixture fixture;  // declared FIRST: destructs LAST
+    const engine::editor::LogSinkScope scope;
+    std::vector<engine::editor::LogEntry> records;
+    const EditorCamera camera = testCamera();
+
+    SlabScene scene;
+    buildSlabScene(scene, true);
+    const Guid hostileGuid = pickMeshGuid(371);
+    (void)makeReferenced(scene.world, Vec3{0.0F, 0.0F, -6.0F}, hostileGuid, 0);
+    (void)makeReferenced(scene.world, Vec3{0.0F, 0.0F, -9.0F}, pickMeshGuid(372), 0);  // never published
+
+    PickMeshGeometry hostile;
+    hostile.positions = {Vec3::zero(), Vec3::unitX(), Vec3::unitY()};
+    hostile.sections = {PickSection{.firstVertex = 0, .vertexCount = 3},
+                        PickSection{.firstVertex = 2, .vertexCount = 0xFFFFFFFFU}};
+    hostile.indices = {0, 1, 2, 0, 1, 99};
+    hostile.submeshes = {
+        PickSubmesh{.sourceMeshIndex = 0, .section = 0, .firstIndex = 0, .indexCount = 6, .materialIndex = 0},
+        PickSubmesh{.sourceMeshIndex = 0, .section = 7, .firstIndex = 0, .indexCount = 3, .materialIndex = 0},
+        PickSubmesh{.sourceMeshIndex = 0, .section = 1, .firstIndex = 0, .indexCount = 3, .materialIndex = 0},
+        PickSubmesh{.sourceMeshIndex = 0,
+                    .section = 0,
+                    .firstIndex = 0xFFFFFFFEU,
+                    .indexCount = 10,
+                    .materialIndex = PICK_NO_MATERIAL}};
+    scene.bounds.set(MeshBoundsKey{hostileGuid, 0}, Aabb{Vec3{-1.0F, -1.0F, -1.0F}, Vec3{1.0F, 1.0F, 1.0F}});
+    scene.geometry.setMesh(hostileGuid, std::move(hostile));
+
+    for (const Vec3 target : {Vec3{0.0F, 0.0F, -3.0F}, Vec3{2.5F, 0.0F, 0.5F}, Vec3{0.0F, 0.0F, 0.0F},
+                              Vec3{0.45F, 0.45F, 0.5F}, Vec3{0.2F, 0.2F, -6.0F}, Vec3{-2.5F, 0.9F, 0.5F}}) {
+        (void)pickEntity(scene.world, camera, meshRequest(ndcOf(camera, 1.0F, target), &scene.bounds, &scene.geometry));
+    }
+    (void)pickEntity(scene.world, camera, meshRequest(Vec2{0.99F, -0.99F}, &scene.bounds, &scene.geometry));
+    scope.sink()->take(records);
+    CHECK(records.empty());
+
+    // ANTI-VACUITY: the sink IS listening.
+    World w;
+    w.each<NeverRegistered>([](Entity /*entity*/, NeverRegistered& /*value*/) {});
+    scope.sink()->take(records);
+    CHECK_FALSE(records.empty());
 }
