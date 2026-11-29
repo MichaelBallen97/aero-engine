@@ -9620,6 +9620,71 @@ TEST_CASE("editor: the loader takes a model from disk to a GPU mesh (task 3.1.5,
     }
 }
 
+TEST_CASE("editor: the loader hands the pick the drawn sidedness of each source material, in source order (I437)") {
+    // Task F.1.1. The same two-mesh buffer as SL_TWO_MESH_GLTF_TEXT with two materials: material 0 single-sided (the
+    // glTF default), material 1 doubleSided. The two differ, so a flag attached to the wrong material, or a vector
+    // left empty, or all ones, cannot equal {0, 1}. Nothing else reads what the loader attaches: the ledger copies
+    // the vector, and the pick reads it as given.
+    const std::string text = std::string{SL_TWO_MESH_GLTF_TEXT};
+    const std::string withMaterials = [&text] {
+        std::string out = text;
+        const auto replaceOnce = [&out](const std::string& from, const std::string& to) {
+            const std::size_t at = out.find(from);
+            REQUIRE(at != std::string::npos);
+            out.replace(at, from.size(), to);
+        };
+        // Mesh B's primitive names material 1; the one textured material becomes two plain ones.
+        replaceOnce(R"("attributes":{"POSITION":1},"indices":3,"mode":4})",
+                    R"("attributes":{"POSITION":1},"indices":3,"mode":4,"material":1})");
+        const std::size_t begin = out.find(R"("materials":[)");
+        const std::size_t end = out.find(R"("accessors")");
+        REQUIRE(begin != std::string::npos);
+        REQUIRE(end != std::string::npos);
+        out.replace(begin, end - begin,
+                    R"("materials":[{"name":"Single"},{"name":"Double","doubleSided":true}],)");
+        return out;
+    }();
+
+    const engine::platform::Context ctx{{.headless = false}};
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no real video driver available");
+    }
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::render::RenderTarget> target = engine::render::RenderTarget::create(*device, {64, 64});
+    REQUIRE(target.has_value());
+    engine::VirtualFileSystem vfs;
+    vfs.mount(std::make_unique<engine::DirectoryBackend>(AERO_SHADERS_DIR));
+    std::optional<engine::render::ForwardRenderer> renderer = engine::render::ForwardRenderer::create(
+        *device, vfs, {.colorFormat = target->colorFormat(), .depthFormat = target->depthFormat()});
+    REQUIRE(renderer.has_value());
+
+    const std::unique_ptr<LoaderProject> project = makeLoaderProject();
+    REQUIRE(engine::editor::writeTextFileAtomic(project->assetsRoot + "/sided.gltf", withMaterials).empty());
+    scanLoaderProject(*project);
+
+    engine::editor::SceneAssetLoader loader(*device);
+    const engine::editor::SceneAssetLoader::ModelLoadResult loaded = loader.loadModel(
+        project->record("sided.gltf"), project->assetsRoot, project->root, project->database, *renderer);
+    INFO("loader message: " << loaded.message);
+    REQUIRE(loaded.ok);
+    REQUIRE(loaded.handles.materials.size() == 2);
+    CHECK(loaded.handles.materials[0].valid());
+    CHECK(loaded.handles.materials[1].valid());
+    CHECK(loaded.handles.materialStates[0].params.doubleSided == false);
+    CHECK(loaded.handles.materialStates[1].params.doubleSided == true);
+
+    const std::vector<std::uint8_t> expected{0U, 1U};
+    CHECK(loaded.handles.pickGeometry.materialDoubleSided == expected);
+
+    renderer->destroyMesh(loaded.handles.mesh);
+    for (const engine::render::MaterialHandle material : loaded.handles.materials) {
+        renderer->destroyMaterial(material);
+    }
+}
+
 TEST_CASE("editor: the parse buffer outlives createMesh (task 3.1.5, SL5, seed S22)") {
     // THE RETAINED-SPAN CONTRACT (docs/09 section 9), and ASAN IS THE ORACLE -- not this case's own
     // CHECKs. CookedMesh::bytes is a span into the MeshCookResult's vector, and createMesh reads
