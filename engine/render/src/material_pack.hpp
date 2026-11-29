@@ -1,7 +1,6 @@
 #pragma once
 // engine/render/src/material_pack.hpp — task 3.4.1. PRIVATE to engine/render (src/, never installed,
-// never in the public include tree) — the primitives.hpp precedent, reached from tests/ by a relative
-// include.
+// never in the public include tree), reached from tests/ by a relative include.
 //
 // The CPU mirrors of the TWO `space3` cbuffers in shaders/scene.frag.hlsl, and the two functions that
 // fill them: `cbuffer Lights : register(b0, space3)` (928 bytes since task E.2.2, pushed once per

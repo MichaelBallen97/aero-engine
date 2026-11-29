@@ -1,6 +1,6 @@
 #pragma once
 // engine/render/src/skinning_pack.hpp — task 3.5.1. PRIVATE to engine/render (src/, never installed,
-// never in the public include tree) — the material_pack.hpp / primitives.hpp precedent, reached from
+// never in the public include tree) — the material_pack.hpp precedent, reached from
 // tests/ by a relative include.
 //
 // It lives beside material_pack.hpp for the reason that header states in full at its own :9-14: A

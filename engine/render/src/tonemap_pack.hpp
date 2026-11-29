@@ -1,6 +1,6 @@
 #pragma once
 // engine/render/src/tonemap_pack.hpp — task 3.6.3. PRIVATE to engine/render (src/, never installed,
-// never in the public include tree) — the material_pack.hpp / skinning_pack.hpp / primitives.hpp
+// never in the public include tree) — the material_pack.hpp / skinning_pack.hpp
 // precedent, reached from tests/ by a relative include.
 //
 // A FILE-LOCAL PACKER IS UNFALSIFIABLE (3.4.1's rule): a packer that swaps the two blocks, writes the
