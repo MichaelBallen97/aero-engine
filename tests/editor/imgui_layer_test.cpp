@@ -9640,8 +9640,7 @@ TEST_CASE("editor: the loader hands the pick the drawn sidedness of each source 
         const std::size_t end = out.find(R"("accessors")");
         REQUIRE(begin != std::string::npos);
         REQUIRE(end != std::string::npos);
-        out.replace(begin, end - begin,
-                    R"("materials":[{"name":"Single"},{"name":"Double","doubleSided":true}],)");
+        out.replace(begin, end - begin, R"("materials":[{"name":"Single"},{"name":"Double","doubleSided":true}],)");
         return out;
     }();
 
