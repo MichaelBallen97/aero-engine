@@ -126,7 +126,7 @@ inline constexpr float CLIP_Z_EPSILON = 1.0e-6F;
 //     origin = position() + right()*(ndc.x*halfW) + up()*(ndc.y*halfH)   dir = forward()
 // The origin therefore sits on the eye PLANE rather than at the eye POINT, which is exactly why
 // rayLocalBoxHit's entry-hits-only rule (tMin > 0) makes ortho picking correct with no change: a box
-// behind that plane yields t < 0 and is correctly missed.
+// behind that plane yields t < 0 and is correctly missed -- and so does the triangle test's `t > 0`.
 [[nodiscard]] Ray viewportRay(const EditorCamera& camera, Vec2 ndc, float aspect) noexcept;
 
 // Where a dropped asset lands, given the drop ray (task 3.1.5). A TOTAL function: every input yields a
@@ -154,6 +154,13 @@ inline constexpr float DROP_PLANE_EPSILON = 1.0e-6F;   // |dir.y| below this is 
 // This one is the PRIMARY: the half-extent overload delegates to it, so there is ONE slab ladder in the
 // tree rather than two that can drift apart.
 [[nodiscard]] bool rayLocalBoxHit(Vec3 origin, Vec3 direction, const Aabb& box, float& outT) noexcept;
+
+// The broadphase of the per-triangle pick (task F.1.1): true iff some point of the ray at t > 0 lies in `box`,
+// IN THE SPACE OF THE ARGUMENTS. The eye inside the box is an overlap -- the triangles then decide -- which is
+// the one difference from the entry-only overload above. Same precondition as the Aabb overload (finite
+// origin and direction, Aabb::valid()); false otherwise. It reads the SAME slab interval the overload does,
+// so there is still one slab ladder in the tree.
+[[nodiscard]] bool rayLocalBoxOverlap(Vec3 origin, Vec3 direction, const Aabb& box) noexcept;
 
 // One click, in the units the pure functions want. Built by ViewportPanel::updatePick from ImGui
 // values; built by hand in a tier-0 test.
@@ -188,14 +195,16 @@ struct PickRequest {
 
 struct PickResult {
     Entity entity{};        // [stop:value] an INVALID handle is the miss -- never a null pointer, never a throw
-    float distance = 0.0F;  // WORLD units from the eye. Kept even on a point hit, because
-                            // per-triangle picking (Handoffs) wants this box pass as its broadphase.
+    float distance = 0.0F;  // WORLD units from the eye: the nearest TRIANGLE's on a mesh hit (task F.1.1), the
+                            // disc centre's on a point hit.
     bool isPoint = false;   // true when a NON-MESH entity won its screen-space disc (D5)
     [[nodiscard]] bool hit() const noexcept { return entity.valid(); }
 };
 
-// The world walk. O(N) with one Mat4 inverse per mesh entity, run ONCE PER CLICK, not per frame -- a
-// BVH is the right answer at a scale this repository does not have (A8).
+// The world walk. O(N) with one Mat4 inverse per mesh entity and one triangle loop per mesh entity whose box
+// the ray overlaps, run ONCE PER CLICK, not per frame -- a BVH is the right answer at a scale this repository
+// does not have (A8). The nearest TRIANGLE hit wins (task F.1.1): the box is only the broadphase. A reference
+// resolves for the pick iff its box AND its triangles are published; otherwise it is the disc.
 //
 // const World& is LOAD-BEARING, not stylistic: it is what structurally forbids World::each<T>, which
 // logs one AERO_LOG_ERROR PER CALL for an unregistered type -- straight into 2.2.5's Console. This
