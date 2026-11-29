@@ -35132,12 +35132,10 @@ constexpr engine::Vec3 F11_HULL_TARGET{0.65F, 0.45F, -1.1F};
 constexpr engine::Vec3 F11_PADDLES_TARGET{1.25F, 0.25F, -0.415F};
 
 // The cooked boxes of the gate model's two meshes (workflow_sample_test.cpp's FW6 pins the same literals).
-const engine::editor::Aabb F11_PADDLES_BOX{
-    engine::Vec3{-1.3742690086364746F, 0.0F, -0.15119999647140503F},
-    engine::Vec3{1.3742690086364746F, 0.7919595837593079F, 0.15119999647140503F}};
-const engine::editor::Aabb F11_HULL_BOX{
-    engine::Vec3{-0.7139999866485596F, -6.767919641759458e-17F, -1.4260733127593994F},
-    engine::Vec3{0.7139999866485596F, 0.6399999856948853F, 1.4260733127593994F}};
+const engine::editor::Aabb f11PaddlesBox{engine::Vec3{-1.3742690086364746F, 0.0F, -0.15119999647140503F},
+                                         engine::Vec3{1.3742690086364746F, 0.7919595837593079F, 0.15119999647140503F}};
+const engine::editor::Aabb f11HullBox{engine::Vec3{-0.7139999866485596F, -6.767919641759458e-17F, -1.4260733127593994F},
+                                      engine::Vec3{0.7139999866485596F, 0.6399999856948853F, 1.4260733127593994F}};
 
 constexpr std::size_t F11_PICK_BYTES = 5184U;
 constexpr int F11_MAX_TICKS = 600;
@@ -35244,7 +35242,7 @@ TEST_CASE(
         // Each click target lies clear of the origin's discs (the boat root's and the Environment's), measured from
         // the image the viewport actually drew.
         const engine::Vec2 origin = f11Ndc(camera, aspect, engine::Vec3::zero());
-        const engine::Vec3 targets[] = {F11_CUBE_TARGET, F11_HULL_TARGET, F11_PADDLES_TARGET};
+        const std::array<engine::Vec3, 3> targets = {F11_CUBE_TARGET, F11_HULL_TARGET, F11_PADDLES_TARGET};
         for (const engine::Vec3 target : targets) {
             const engine::Vec2 ndc = f11Ndc(camera, aspect, target);
             const float dx = (ndc.x - origin.x) * sizePoints.x * 0.5F;
@@ -35257,9 +35255,9 @@ TEST_CASE(
         // The anti-vacuity arm: the box rule would pick "paddles" for the cube's click.
         const engine::Vec2 cubeNdc = f11Ndc(camera, aspect, F11_CUBE_TARGET);
         const engine::editor::Ray cubeRay = engine::editor::viewportRay(camera, cubeNdc, aspect);
-        const float paddlesEntry = f11BoxEntry(world, paddles, F11_PADDLES_BOX, cubeRay);
+        const float paddlesEntry = f11BoxEntry(world, paddles, f11PaddlesBox, cubeRay);
         const float cubeEntry = f11BoxEntry(world, cube, engine::editor::primitiveLocalBounds(0), cubeRay);
-        const float hullEntry = f11BoxEntry(world, hull, F11_HULL_BOX, cubeRay);
+        const float hullEntry = f11BoxEntry(world, hull, f11HullBox, cubeRay);
         INFO("paddles box entry " << paddlesEntry << ", cube box entry " << cubeEntry);
         CHECK(paddlesEntry > 0.0F);
         CHECK(cubeEntry > 0.0F);

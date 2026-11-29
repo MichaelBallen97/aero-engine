@@ -897,7 +897,7 @@ void appendBox(PickMeshGeometry& geometry, const Aabb& box, std::uint32_t meshIn
     const auto at = [&](std::uint32_t corner) { return geometry.positions[firstVertex + corner]; };
     for (const Face& face : faces) {
         for (std::size_t k = 1; k + 1 < 4; ++k) {
-            std::uint32_t a = face.corners[0];
+            const std::uint32_t a = face.corners[0];
             std::uint32_t b = face.corners[k];
             std::uint32_t c = face.corners[k + 1];
             const float facing = engine::dot(engine::cross(at(b) - at(a), at(c) - at(a)), face.outward);

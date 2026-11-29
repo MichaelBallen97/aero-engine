@@ -171,12 +171,13 @@ PickMeshGeometry pickGeometryFromCookedMesh(const assets::CookedMesh& mesh) {
         // section is out of range and nothing in it is ever hit. Unreachable for a parsed mesh.
         const std::optional<std::uint32_t> offset = positionOffsetOf(mesh, section);
         const std::span<const std::byte> bytes = assets::sectionVertexBytes(mesh, s);
-        if (!offset || bytes.size() < std::uint64_t{section.vertexCount} * section.vertexStride) {
+        const std::uint32_t positionOffset = offset.value_or(0U);
+        if (!offset.has_value() || bytes.size() < std::uint64_t{section.vertexCount} * section.vertexStride) {
             out.sections.push_back(PickSection{.firstVertex = firstVertex, .vertexCount = 0});
             continue;
         }
         for (std::uint32_t v = 0; v < section.vertexCount; ++v) {
-            const std::size_t at = (std::size_t{v} * section.vertexStride) + *offset;
+            const std::size_t at = (std::size_t{v} * section.vertexStride) + positionOffset;
             out.positions.push_back(
                 Vec3{assets::getF32(bytes, at), assets::getF32(bytes, at + 4), assets::getF32(bytes, at + 8)});
         }

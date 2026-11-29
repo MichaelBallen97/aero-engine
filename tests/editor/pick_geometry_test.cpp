@@ -199,7 +199,7 @@ TEST_CASE("pick_geometry: the barycentric epsilon closes a shared edge without f
 
     // A unit quad split on its diagonal, turned about an oblique axis, scaled and moved: every ray aimed at the
     // shared diagonal hits one of the two triangles.
-    const Quat turn = engine::fromAxisAngle(engine::normalize(Vec3{1.0F, 2.0F, 3.0F}), 37.0F * 3.14159265F / 180.0F);
+    const Quat turn = engine::fromAxisAngle(engine::normalize(Vec3{1.0F, 2.0F, 3.0F}), engine::radians(37.0F));
     const Vec3 shift{1.5F, -2.0F, 0.7F};
     const auto place = [&](Vec3 p) { return (turn * (p * 3.7F)) + shift; };
     const Vec3 q0 = place({0.0F, 0.0F, 0.0F});
@@ -283,7 +283,7 @@ TEST_CASE("pick_geometry: hostile geometry is a miss and never a read (TR8)") {
     REQUIRE(meshHit(base, 0, std::nullopt, false, t));
 
     // Each hostile geometry is the base plus one bad submesh of mesh 1; the base triangle (mesh 0) still hits.
-    const auto withBad = [&base](PickSubmesh bad, std::vector<std::uint32_t> extraIndices,
+    const auto withBad = [&base](PickSubmesh bad, const std::vector<std::uint32_t>& extraIndices,
                                  std::optional<PickSection> extraSection) {
         PickMeshGeometry g = base;
         for (const std::uint32_t index : extraIndices) {
@@ -448,14 +448,14 @@ TEST_CASE("pick_geometry: a skinned mesh's positions are read at the section's s
 TEST_CASE("pick_geometry: the three primitive sets match the renderer's generator, clamped and built once (TR12)") {
     using engine::render::makePrimitiveGeometry;
     using engine::render::PrimitiveId;
-    constexpr std::array<std::size_t, 3> vertexCounts = {24, 289, 4};
-    constexpr std::array<std::size_t, 3> triangleCounts = {12, 512, 2};
+    constexpr std::array<std::size_t, 3> VERTEX_COUNTS = {24, 289, 4};
+    constexpr std::array<std::size_t, 3> TRIANGLE_COUNTS = {12, 512, 2};
     for (std::uint32_t p = 0; p < 3; ++p) {
         CAPTURE(p);
         const PickMeshGeometry& g = primitivePickGeometry(p);
         const engine::render::PrimitiveGeometry want = makePrimitiveGeometry(static_cast<PrimitiveId>(p));
-        REQUIRE(g.positions.size() == vertexCounts[p]);
-        CHECK(g.indices.size() == triangleCounts[p] * 3);
+        REQUIRE(g.positions.size() == VERTEX_COUNTS[p]);
+        CHECK(g.indices.size() == TRIANGLE_COUNTS[p] * 3);
         REQUIRE(g.positions.size() == want.vertices.size());
         for (std::size_t i = 0; i < want.vertices.size(); ++i) {
             CHECK(g.positions[i] == want.vertices[i].position);
@@ -483,8 +483,8 @@ TEST_CASE("pick_geometry: the lookup keeps sorted meshes and sidedness per guid 
         return g;
     };
     PickGeometryLookup lookup;
-    constexpr std::array<std::uint64_t, 9> order = {7, 3, 9, 1, 5, 8, 2, 6, 4};
-    for (const std::uint64_t n : order) {
+    constexpr std::array<std::uint64_t, 9> ORDER = {7, 3, 9, 1, 5, 8, 2, 6, 4};
+    for (const std::uint64_t n : ORDER) {
         lookup.setMesh(Guid{n * 1000, n}, geometryOf(n, 3));
     }
     CHECK(lookup.meshCount() == 9);

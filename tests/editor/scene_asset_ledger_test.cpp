@@ -119,7 +119,7 @@ LedgerServiceOutput issueAndLoad(SceneAssetLedger& ledger, std::span<const Ledge
 // task F.1.1: a pick geometry of `vertices` positions, `indices` indices and one submesh per entry of
 // `meshIndices` (its sourceMeshIndex). Only the sizes and the submesh table matter to the ledger.
 [[nodiscard]] PickMeshGeometry geometryOf(std::size_t vertices, std::size_t indices,
-                                          std::vector<std::uint32_t> meshIndices) {
+                                          const std::vector<std::uint32_t>& meshIndices) {
     PickMeshGeometry geometry;
     geometry.positions.assign(vertices, engine::Vec3{0.0F, 0.0F, 0.0F});
     geometry.sections.push_back({.firstVertex = 0, .vertexCount = static_cast<std::uint32_t>(vertices)});
