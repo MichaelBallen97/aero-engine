@@ -1,5 +1,5 @@
 // tests/scene_render_selection_test.cpp — task E.1.4: buildSelectionMaskSet, the PURE World ->
-// selection-mask bridge (SQ1-SQ20). NO GPU, NO shader toolchain and therefore NO #if OF ANY KIND in
+// selection-mask bridge (SQ1-SQ21). NO GPU, NO shader toolchain and therefore NO #if OF ANY KIND in
 // this file: every case here runs in every configuration, including both reduced ones.
 //
 // The builder resolves each selected entity through the SAME three arms buildRenderView uses, which
@@ -843,5 +843,45 @@ TEST_CASE("scene_render selection: the cap counts SELECTED entities, and the epo
         set = buildSelectionMaskSet(world, selected, Entity{}, testCamera(), scratch, nullptr, 256U);
         CHECK(set.secondary.size() == 300U);
         CHECK(scratch.epoch == 1U);
+    }
+}
+
+TEST_CASE("scene_render selection: a primary past the cap is walked by neither pass (SQ21)") {
+    // Pass A must count live entries exactly as pass B does. Ten dead handles lead the selection, so a pass A that
+    // counted them would put a primary at live position 255 at raw position 265, past the cap; and a pass A that
+    // ignored the cap would walk a primary at live position 256 that pass B then counts as over-cap.
+    World world;
+    std::vector<Entity> selected;
+    for (int i = 0; i < 10; ++i) {
+        const Entity dead = world.create();
+        REQUIRE(world.destroy(dead));
+        selected.push_back(dead);
+    }
+    std::vector<Entity> live;
+    for (int i = 0; i < 300; ++i) {
+        live.push_back(makePrimitiveEntity(world, Vec3{static_cast<float>(i), 0.0F, 0.0F}, 0U, Vec3::one()));
+        selected.push_back(live.back());
+    }
+    SelectionMaskScratch scratch;
+
+    SUBCASE("the primary at live position 256 is over the cap: counted, never outlined") {
+        const SelectionMaskSet set =
+            buildSelectionMaskSet(world, selected, live[256], testCamera(), scratch, nullptr, 256U);
+        CHECK(set.primary.empty());
+        CHECK(set.skippedOverCap == 44U);
+        REQUIRE(set.secondary.size() == 256U);
+        CHECK(set.secondary.front().model == engine::translation(Vec3{0.0F, 0.0F, 0.0F}));
+        CHECK(set.secondary.back().model == engine::translation(Vec3{255.0F, 0.0F, 0.0F}));
+        CHECK(set.withoutGeometry.empty());
+    }
+    SUBCASE("the primary at live position 255 is the last one in: outlined as the primary") {
+        const SelectionMaskSet set =
+            buildSelectionMaskSet(world, selected, live[255], testCamera(), scratch, nullptr, 256U);
+        REQUIRE(set.primary.size() == 1U);
+        CHECK(set.primary[0].model == engine::translation(Vec3{255.0F, 0.0F, 0.0F}));
+        CHECK(set.skippedOverCap == 44U);
+        REQUIRE(set.secondary.size() == 255U);
+        CHECK(set.secondary.back().model == engine::translation(Vec3{254.0F, 0.0F, 0.0F}));
+        CHECK(set.withoutGeometry.empty());
     }
 }
