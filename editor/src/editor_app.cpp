@@ -2283,7 +2283,8 @@ void EditorApp::applyViewportDrop(const ViewportAssetDrop& drop) {
     }
     const AssetKind kind =
         classifyAssetKind(leafOf(record->relativePath), /*isDirectory=*/false, effectiveProjectLanguage(project));
-    const Entity target = viewportPanel->pickAt(sceneWorld, drop.ndc);
+    // The drop reads the hit, never the promoted root, so a material lands on the part under the cursor (F.1.2).
+    const Entity target = viewportPanel->pickAt(sceneWorld, drop.ndc).entity;
     const bool hasMesh = target.valid() && sceneWorld.has<MeshRenderer>(target);
     switch (classifyAssetDrop(kind, DropSurface::Viewport, hasMesh, /*fieldKind=*/std::nullopt)) {
         case DropAction::InstantiateModel: {
