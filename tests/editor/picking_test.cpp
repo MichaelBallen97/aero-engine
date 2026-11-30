@@ -2185,7 +2185,7 @@ TEST_CASE("picking: the triangle pick emits NO log record on any path (PK37)") {
 }
 
 // ================================================================================================
-// task F.1.2 -- whole-model promotion: outermostAncestor, pickClickTarget (PK38-PK44)
+// task F.1.2 -- whole-model promotion: outermostAncestor, pickClickTarget (PK38-PK45)
 // ================================================================================================
 
 namespace {
@@ -2383,4 +2383,22 @@ TEST_CASE("picking: the first click's selection frames the whole model (PK44)") 
     // Anti-vacuity: the paddles alone do not contain the hull.
     const std::array<Entity, 1> partOnly{b.paddles};
     CHECK_FALSE(boxContains(selectionBounds(b.world, partOnly), entityBounds(b.world, b.hull, false)));
+}
+
+TEST_CASE("picking: a destroyed part left in an unpruned selection is not inside the model (PK45)") {
+    BoatScene b;
+    buildBoat(b);
+    const Selection lampSel = selectionOf({b.lamp});
+    // While the lamp lives it is a part of R, so a plain click keeps the part: the stale arm below asserts a change.
+    checkTarget(pickClickTarget(b.world, lampSel, meshHit(b.paddles), false, false), PickAction::Select, b.paddles);
+
+    REQUIRE(b.world.destroy(b.lamp));
+    REQUIRE(lampSel.contains(b.lamp));  // not pruned: the Hierarchy has not drawn yet this frame
+    checkTarget(pickClickTarget(b.world, lampSel, meshHit(b.paddles), false, false), PickAction::Select, b.root);
+    checkTarget(pickClickTarget(b.world, lampSel, meshHit(b.paddles), true, false), PickAction::Toggle, b.root);
+    checkTarget(pickClickTarget(b.world, lampSel, meshHit(b.paddles), false, true), PickAction::Add, b.root);
+
+    const Selection mixed = selectionOf({b.cube, b.lamp});
+    REQUIRE(mixed.contains(b.lamp));
+    checkTarget(pickClickTarget(b.world, mixed, meshHit(b.hull), false, false), PickAction::Select, b.root);
 }
