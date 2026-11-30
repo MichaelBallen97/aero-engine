@@ -1,5 +1,5 @@
 // tests/scene_render_selection_test.cpp — task E.1.4: buildSelectionMaskSet, the PURE World ->
-// selection-mask bridge (SQ1-SQ21). NO GPU, NO shader toolchain and therefore NO #if OF ANY KIND in
+// selection-mask bridge (SQ1-SQ23). NO GPU, NO shader toolchain and therefore NO #if OF ANY KIND in
 // this file: every case here runs in every configuration, including both reduced ones.
 //
 // The builder resolves each selected entity through the SAME three arms buildRenderView uses, which
@@ -884,4 +884,93 @@ TEST_CASE("scene_render selection: a primary past the cap is walked by neither p
         CHECK(set.secondary.back().model == engine::translation(Vec3{254.0F, 0.0F, 0.0F}));
         CHECK(set.withoutGeometry.empty());
     }
+}
+
+TEST_CASE("scene_render selection: a selected primary whose reach draws nothing is a marker too (SQ22)") {
+    // The primary's answer comes from pass A, not from the walk pass B would have run, so a primary with nothing to
+    // outline must still reach the marker list: an empty selected as the primary is drawn as a marker.
+    World world;
+    const Entity lone = makeEmptyEntity(world, Vec3{1.0F, 0.0F, 0.0F});
+    const Entity cube = makePrimitiveEntity(world, Vec3{0.0F, 3.0F, 0.0F}, 0U, Vec3::one());
+    SelectionMaskScratch scratch;
+    const engine::render::CameraView camera = testCamera();
+
+    SUBCASE("the empty is the primary and comes first") {
+        const std::array<Entity, 2> selected{lone, cube};
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, lone, camera, scratch, nullptr);
+        CHECK(set.primary.empty());
+        REQUIRE(set.secondary.size() == 1U);
+        CHECK(set.secondary[0].model == modelOf(world, cube));
+        REQUIRE(set.withoutGeometry.size() == 1U);
+        CHECK(set.withoutGeometry[0] == lone);
+    }
+    SUBCASE("the empty is the primary and comes last") {
+        const std::array<Entity, 2> selected{cube, lone};
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, lone, camera, scratch, nullptr);
+        CHECK(set.primary.empty());
+        REQUIRE(set.secondary.size() == 1U);
+        CHECK(set.secondary[0].model == modelOf(world, cube));
+        REQUIRE(set.withoutGeometry.size() == 1U);
+        CHECK(set.withoutGeometry[0] == lone);
+    }
+    SUBCASE("the primary has geometry and the empty is a secondary: still one marker, the empty") {
+        const std::array<Entity, 2> selected{lone, cube};
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, cube, camera, scratch, nullptr);
+        REQUIRE(set.primary.size() == 1U);
+        CHECK(set.primary[0].model == modelOf(world, cube));
+        CHECK(set.secondary.empty());
+        REQUIRE(set.withoutGeometry.size() == 1U);
+        CHECK(set.withoutGeometry[0] == lone);
+    }
+    SUBCASE("a lone primary with geometry has no marker") {
+        const std::array<Entity, 1> selected{cube};
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, cube, camera, scratch, nullptr);
+        REQUIRE(set.primary.size() == 1U);
+        CHECK(set.withoutGeometry.empty());
+    }
+    SUBCASE("a lone empty primary is its own marker") {
+        const std::array<Entity, 1> selected{lone};
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, lone, camera, scratch, nullptr);
+        CHECK(set.primary.empty());
+        CHECK(set.secondary.empty());
+        REQUIRE(set.withoutGeometry.size() == 1U);
+        CHECK(set.withoutGeometry[0] == lone);
+    }
+}
+
+TEST_CASE("scene_render selection: a reserved walk stack keeps its storage across reaches (SQ23)") {
+    // SQ20's warm arm reads capacities after one call, which a stack freed and regrown for every reach restores to the
+    // same value. A stack reserved well past anything this fan-out regrows to is only still that size if no reach
+    // released it, and its storage only stays where it was if nothing reallocated it.
+    World world;
+    const Entity root = makeEmptyEntity(world, Vec3{0.0F, 0.0F, -1.0F});
+    for (int i = 0; i < 300; ++i) {
+        const Entity child = makePrimitiveEntity(world, Vec3{static_cast<float>(i), 0.0F, 0.0F}, 0U, Vec3::one());
+        attach(world, child, root);
+    }
+    const std::array<Entity, 1> selected{root};
+    constexpr std::size_t RESERVED = 4096U;
+    SelectionMaskScratch scratch;
+    scratch.walk.reserve(RESERVED);
+    REQUIRE(scratch.walk.capacity() >= RESERVED);
+    const std::size_t capacity = scratch.walk.capacity();
+    const Entity* const storage = scratch.walk.data();
+
+    SUBCASE("a secondary reach") {
+        const SelectionMaskSet set =
+            buildSelectionMaskSet(world, selected, Entity{}, testCamera(), scratch, nullptr, 256U);
+        REQUIRE(set.secondary.size() == 300U);
+    }
+    SUBCASE("a primary reach") {
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, root, testCamera(), scratch, nullptr, 256U);
+        REQUIRE(set.primary.size() == 300U);
+    }
+    SUBCASE("both reaches in one call, then a second call") {
+        const std::array<Entity, 2> pair{root, makeEmptyEntity(world, Vec3{5.0F, 0.0F, 0.0F})};
+        static_cast<void>(buildSelectionMaskSet(world, pair, root, testCamera(), scratch, nullptr, 256U));
+        const SelectionMaskSet set = buildSelectionMaskSet(world, pair, root, testCamera(), scratch, nullptr, 256U);
+        REQUIRE(set.primary.size() == 300U);
+    }
+    CHECK(scratch.walk.capacity() == capacity);
+    CHECK(scratch.walk.data() == storage);
 }
