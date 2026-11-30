@@ -193,8 +193,9 @@ private:
     // or defensively dropped in phase 1 if that release is ever missed (E24-style: see onDraw).
     Entity deferredSelectTarget{};  // [stop:clear]
     // Review round 2, Gap 2: the just-created/duplicated entity a collapsed ancestor must open to
-    // reveal. `revealTarget` is set by applyPending (Create Child, Duplicate) or by revealEntity
-    // (EditorApp's create drain) and consumed (turned into `revealPath`, the
+    // reveal. `revealTarget` is set by applyPending (Create Child, Duplicate), by revealEntity
+    // (EditorApp's create drain) or by revealPicked (the viewport click's reveal, drained by EditorApp after
+    // drawShellUi, which a live search query defers to the first tree walk) and consumed (turned into `revealPath`, the
     // ancestor chain, then cleared) by the first TREE walk -- at the earliest one frame after creation, since the
     // entity does not exist yet during the frame that creates it (drawTree runs before applyPending,
     // D12's phase order). drawTree runs only while the ##tree child is visible, and only its TREE walk takes

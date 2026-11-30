@@ -113,8 +113,8 @@ struct MaskContext {
                                              std::vector<render::MeshInstance>& bucket, SelectionMaskSet& set) {
     World& world = context.world;
     // THE Transform CLAUSE IS NOT DEFENSIVE: buildRenderView walks each<Transform, MeshRenderer>,
-    // so an entity without one is NOT DRAWN by the forward pass at all and must get a marker
-    // rather than an outline that can never appear.
+    // so an entity without one is NOT DRAWN by the forward pass at all: it contributes no instance
+    // here, and the caller's walk of the selected entity's whole reach decides the marker.
     if (!world.has<Transform>(entity) || !world.has<MeshRenderer>(entity)) {
         return 0U;
     }
@@ -512,11 +512,14 @@ SelectionMaskSet buildSelectionMaskSet(World& world, std::span<const Entity> sel
             continue;
         }
         if (processed >= entityCap) {
-            ++set.skippedOverCap;  // neither outlined nor markered, and COUNTED so it is not silent
+            // Not walked and no marker of its own, yet still outlined when a walked reach covers it; COUNTED so
+            // it is not silent.
+            ++set.skippedOverCap;
             continue;
         }
         ++processed;
-        // The ONLY place `primary` is consulted. A primary handle NOT in `selected` contributes
+        // Pass A walked the primary's reach first and pass B reads its answer (`primaryOutlined`) when it
+        // reaches the primary. A primary handle NOT in `selected` contributes
         // nothing and is not an error -- Selection guarantees the pairing, and this takes a span plus
         // a handle rather than a const Selection& so a tier-0 case can drive it from a plain array.
         const bool outlined =

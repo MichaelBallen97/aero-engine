@@ -112,7 +112,9 @@ struct SelectionMaskSet {
     // outlined nor markered on any frame the two disagree, which is visually "unselected" with every automated
     // observable green.
     std::span<const Entity> withoutGeometry;
-    std::uint32_t skippedOverCap = 0;    // selected live entities past `entityCap`; neither outlined nor markered
+    // Selected live entities past `entityCap`: not walked and no marker of its own, yet still outlined when a
+    // walked reach covers it; counted so it is not silent.
+    std::uint32_t skippedOverCap = 0;
     std::uint32_t unresolvedMeshes = 0;  // informational; the editor's ledger owns the user-facing message
     std::uint32_t unresolvedMaterials = 0;
 };
