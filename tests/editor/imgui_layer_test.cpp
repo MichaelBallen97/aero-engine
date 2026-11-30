@@ -35333,7 +35333,7 @@ TEST_CASE(
         CHECK(app->sceneAssetPickGeometryBytes() == 0U);
     } else {
         const F11GateScene gate = f11OpenGateScene(*app, *viewport, root);
-        engine::editor::EditorCamera& camera = *app->viewportCamera();
+        const engine::editor::EditorCamera& camera = *app->viewportCamera();
         const engine::World& world = app->world();
 
         // Each click target lies clear of the origin's discs (the boat root's and the Environment's), measured from
@@ -35500,6 +35500,114 @@ TEST_CASE(
         CHECK(materialOf(gate.paddles) == *material);
         CHECK(materialOf(gate.hull) == hullBefore);
         CHECK_FALSE(world.has<engine::MeshRenderer>(gate.root));
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path{std::u8string(root.begin(), root.end())}, ec);
+}
+
+// ---- task F.1.2 (I438): a viewport click reveals its target in the Hierarchy -------------------------------------
+TEST_CASE(
+    "editor: a viewport click reveals its target in the Hierarchy, opens no row of its own and keeps the search "
+    "(task F.1.2, I438)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "phase f reveal i438", .width = 1280, .height = 720});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = copyPhaseFProject();
+    std::optional<engine::editor::EditorApp> app = openPrefabDropApp(ctx, *window, *device, root);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    REQUIRE(app->viewportCamera() != nullptr);
+    auto* const hierarchy = dynamic_cast<engine::editor::HierarchyPanel*>(app->panels().find("Hierarchy"));
+    REQUIRE(hierarchy != nullptr);
+
+    if (viewport->sceneForwardRenderer() == nullptr || !engine::editor::sceneIoAvailable()) {
+        MESSAGE("the reveal needs a renderer and a scene reader; neither is available in this build");
+        CHECK(app->sceneAssetPickGeometryBytes() == 0U);
+    } else {
+        const F11GateScene gate = f11OpenGateScene(*app, *viewport, root);
+        const engine::World& world = app->world();
+        engine::editor::Selection& selection = app->selection();
+        const engine::editor::HierarchyDrawRecord& record = hierarchy->drawRecord();
+        const auto drawn = [&](engine::Entity entity) { return e63RoleOf(record, entity).has_value(); };
+        const auto selectedIs = [&](engine::Entity only) {
+            const std::span<const engine::Entity> now = selection.entities();
+            return now.size() == 1U && now[0] == only;
+        };
+
+        // 1. Precondition: nothing selected, the root drawn, its collapsed subtree not, the keyboard elsewhere.
+        selection.clear();
+        e62Ticks(*app, 2);
+        REQUIRE(drawn(gate.root));
+        REQUIRE_FALSE(drawn(gate.hull));
+        const std::string focusBefore{app->keyboardFocusPanelId()};
+        REQUIRE(focusBefore != "Hierarchy");
+
+        // 2. The paddles' click selects the root; its own row is not opened and the keyboard stays put.
+        const engine::editor::PickTarget first = viewport->clickAt(world, selection, gate.paddlesNdc, false, false);
+        CHECK(first.entity == gate.root);
+        e62Ticks(*app, 2);
+        CHECK(selectedIs(gate.root));
+        CHECK(hierarchy->selectionAnchor() == gate.root);
+        CHECK(drawn(gate.root));
+        CHECK_FALSE(drawn(gate.hull));
+        CHECK(app->keyboardFocusPanelId() != "Hierarchy");
+
+        // 3. The hull's click: its ancestor opens, its own row stays closed.
+        const engine::editor::PickTarget second = viewport->clickAt(world, selection, gate.hullNdc, false, false);
+        CHECK(second.entity == gate.hull);
+        e62Ticks(*app, 2);
+        CHECK(selectedIs(gate.hull));
+        CHECK(hierarchy->selectionAnchor() == gate.hull);
+        CHECK(drawn(gate.hull));
+        CHECK_FALSE(drawn(gate.paddles));
+
+        // 4. A query turns the list flat.
+        hierarchy->requestSearchQuery("paddles");
+        REQUIRE(app->tick());
+        CHECK(record.flatMode);
+
+        // 5. A click with the query set keeps it: the paddles are the query's one match.
+        const engine::editor::PickTarget third = viewport->clickAt(world, selection, gate.paddlesNdc, false, false);
+        CHECK(third.entity == gate.paddles);
+        e62Ticks(*app, 2);
+        CHECK(selectedIs(gate.paddles));
+        CHECK(hierarchy->selectionAnchor() == gate.paddles);
+        CHECK(record.flatMode);
+        CHECK(drawn(gate.paddles));
+
+        // 6. Clearing the query runs the deferred tree reveal: the hull opened on the first tree walk.
+        hierarchy->requestSearchQuery("");
+        e62Ticks(*app, 2);
+        CHECK_FALSE(record.flatMode);
+        CHECK(drawn(gate.paddles));
+
+        // 7. A Ctrl-click that removes its target records no reveal, read before any tick.
+        const engine::editor::PickTarget removing = viewport->clickAt(world, selection, gate.paddlesNdc, true, false);
+        CHECK(removing.action == engine::editor::PickAction::Toggle);
+        CHECK(removing.entity == gate.paddles);
+        CHECK(selection.entities().empty());
+        CHECK_FALSE(viewport->takeRevealRequest().valid());
+
+        // 8. A miss clears, and records nothing.
+        const engine::Vec2 missNdc{-0.98F, 0.98F};
+        REQUIRE_FALSE(viewport->pickAt(world, missNdc).hit());
+        const engine::editor::PickTarget miss = viewport->clickAt(world, selection, missNdc, false, false);
+        CHECK(miss.action == engine::editor::PickAction::Clear);
+        CHECK_FALSE(miss.entity.valid());
+        CHECK_FALSE(viewport->takeRevealRequest().valid());
     }
 
     app->requestQuit();

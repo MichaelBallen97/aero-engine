@@ -1029,6 +1029,10 @@ PickTarget ViewportPanel::clickAt(const World& world, Selection& selection, Vec2
     const PickResult hit = pickAt(world, ndc);  // the ONE pick: the click, both drops and I435 read one request
     const PickTarget target = pickClickTarget(world, selection, hit, ctrlOrCmd, shift);
     applyPickAction(selection, target.action, target.entity);  // the ONE Selection call (E.3.2's revision)
+    // task F.1.2 (D5): after the apply, so a Ctrl-click that removed its target finds it absent and records nothing.
+    if (target.entity.valid() && selection.contains(target.entity)) {
+        pendingReveal = target.entity;
+    }
     return target;
 }
 

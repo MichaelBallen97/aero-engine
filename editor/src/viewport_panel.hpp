@@ -284,6 +284,11 @@ public:
     // that gate deterministically. I436 pins both the call and this body as source text.
     PickTarget clickAt(const World& world, Selection& selection, Vec2 ndc, bool ctrlOrCmd, bool shift);
 
+    // task F.1.2 (D5): the last click's target when the click left it selected, else Entity{}. EditorApp takes it right
+    // after drawShellUi and hands it to the Hierarchy. A plain Entity rather than an optional, so the exchange leaves
+    // nothing engaged (editor-invariants.md, E.4.3).
+    [[nodiscard]] Entity takeRevealRequest() noexcept { return std::exchange(pendingReveal, Entity{}); }
+
     // The drop one-shot, drained by tick(). The panel RECORDS and never acts: nothing here mutates the
     // World or the Selection, which is what keeps AcceptDragDropPayload's frame semantics from
     // mattering.
@@ -472,6 +477,10 @@ private:
     bool pickArmed = false;                      // LMB went down on the image with no camera gesture
     Vec2 pickPressPos{};                         // where, in POINTS -- for the slop test
     std::vector<OverlaySegment> overlayScratch;  // caller-owned, cleared and reused every frame (D6)
+
+    // task F.1.2 (D5): written by clickAt -- inside drawShellUi, never in Play -- and taken by EditorApp right after
+    // drawShellUi in the same tick, so it never crosses one.
+    Entity pendingReveal{};  // [stop:frame]
 
     // Task 2.3.3.
     // task E.6.2 (D3): EditorApp's tool state, re-handed every tick by setToolState; never owned, never copied.

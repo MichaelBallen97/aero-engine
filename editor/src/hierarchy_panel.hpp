@@ -91,6 +91,17 @@ public:
         revealTarget = entity;
         searchText.clear();  // task E.6.3 (D6): a revealed row must be VISIBLE, so a create leaves the flat list
     }
+    // task F.1.2 (D5): called by EditorApp with a viewport click's target. The Shift-range anchor moves to it, and the
+    // next TREE walk opens its ancestors -- never its own row -- and scrolls its row into view when it is not visible,
+    // exactly as revealEntity's reveal does. Unlike revealEntity it KEEPS the search text: while a query is set the
+    // flat list shows the match, and the tree reveal waits for the first tree walk (I340). A later reveal replaces this
+    // one.
+    void revealPicked(Entity entity) noexcept {
+        rangeAnchor = entity;
+        revealTarget = entity;
+    }
+    // task F.1.2: the Shift-range anchor -- the row a Shift-click in this panel extends from.
+    [[nodiscard]] Entity selectionAnchor() const noexcept { return rangeAnchor; }
 
     // ---- task E.6.3: the search field's seam and the draw record (D14) ----------------------------------------
     // The SEAM writes the query the field would hold. It lives ONE tick: the next draw applies it only while the field
