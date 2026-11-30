@@ -1,5 +1,5 @@
 // tests/scene_render_selection_test.cpp — task E.1.4: buildSelectionMaskSet, the PURE World ->
-// selection-mask bridge (SQ1-SQ12). NO GPU, NO shader toolchain and therefore NO #if OF ANY KIND in
+// selection-mask bridge (SQ1-SQ20). NO GPU, NO shader toolchain and therefore NO #if OF ANY KIND in
 // this file: every case here runs in every configuration, including both reduced ones.
 //
 // The builder resolves each selected entity through the SAME three arms buildRenderView uses, which
@@ -16,6 +16,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <ostream>  // MSVC: any CHECK on a string_view needs this (the 0.4.1 trap)
 #include <span>
 #include <vector>
@@ -104,6 +105,41 @@ void checkMatchedAgainst(std::span<const MeshInstance> reference, const MeshInst
     REQUIRE(matches == 1);
     checkInstancesEqual(actual, *found);
 }
+
+// task F.1.2: a Transform-only entity (no MeshRenderer), at a distinct local position.
+[[nodiscard]] Entity makeEmptyEntity(World& world, Vec3 position) {
+    const Entity entity = world.create();
+    REQUIRE(world.add<Transform>(entity, Transform{position, Quat::identity(), Vec3::one()}) != nullptr);
+    return entity;
+}
+
+void attach(World& world, Entity child, Entity parent) { REQUIRE(world.setParent(child, parent)); }
+
+// The model rooted at `R`: R (empty) with children H (primitive) then E (empty); P (primitive) under H and
+// M (primitive) under E. Every world translation differs, so a model matrix names its entity.
+struct Boat {
+    Entity root;
+    Entity hull;
+    Entity empty;
+    Entity paddle;
+    Entity mast;
+};
+
+[[nodiscard]] Boat makeBoat(World& world) {
+    Boat boat;
+    boat.root = makeEmptyEntity(world, Vec3{0.0F, 0.0F, 0.0F});
+    boat.hull = makePrimitiveEntity(world, Vec3{1.0F, 0.0F, 0.0F}, 0U, Vec3::one());
+    boat.empty = makeEmptyEntity(world, Vec3{0.0F, 5.0F, 0.0F});
+    boat.paddle = makePrimitiveEntity(world, Vec3{10.0F, 0.0F, 0.0F}, 1U, Vec3::one());
+    boat.mast = makePrimitiveEntity(world, Vec3{0.0F, 0.0F, 7.0F}, 2U, Vec3::one());
+    attach(world, boat.hull, boat.root);
+    attach(world, boat.empty, boat.root);
+    attach(world, boat.paddle, boat.hull);
+    attach(world, boat.mast, boat.empty);
+    return boat;
+}
+
+[[nodiscard]] Mat4 modelOf(World& world, Entity entity) { return engine::worldMatrix(world, entity); }
 
 }  // namespace
 
@@ -592,4 +628,220 @@ TEST_CASE("scene_render selection: an UNRESOLVABLE primitive material is still O
     CHECK((set.withoutGeometry[0] == referencing));  // ...and only the reference is a marker
     CHECK(set.unresolvedMaterials == 1U);            // the primitive's VALID material, with no table
     CHECK(set.unresolvedMeshes == 1U);               // the reference's miss, and ONLY that one
+}
+
+TEST_CASE("scene_render selection: a top-level selection outlines its WHOLE subtree (SQ15)") {
+    World world;
+    const Boat boat = makeBoat(world);
+    const engine::render::CameraView camera = testCamera();
+    RenderViewScratch viewScratch;
+    const engine::render::RenderView view = buildRenderView(world, viewScratch, VIEWPORT, &camera, nullptr);
+    REQUIRE(view.instances.size() == 3U);
+
+    SelectionMaskScratch scratch;
+    const std::array<Entity, 1> selected{boat.root};
+    {
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, boat.root, camera, scratch, nullptr);
+        REQUIRE(set.primary.size() == 3U);
+        // Pre-order in attach order: hull, its paddle, then the empty's mast.
+        CHECK(set.primary[0].model == modelOf(world, boat.hull));
+        CHECK(set.primary[1].model == modelOf(world, boat.paddle));
+        CHECK(set.primary[2].model == modelOf(world, boat.mast));
+        for (const MeshInstance& instance : set.primary) {
+            checkMatchedAgainst(view.instances, instance);
+        }
+        CHECK(set.secondary.empty());
+        CHECK(set.withoutGeometry.empty());
+    }
+    {
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, Entity{}, camera, scratch, nullptr);
+        CHECK(set.primary.empty());
+        REQUIRE(set.secondary.size() == 3U);
+        CHECK(set.secondary[0].model == modelOf(world, boat.hull));
+        CHECK(set.secondary[1].model == modelOf(world, boat.paddle));
+        CHECK(set.secondary[2].model == modelOf(world, boat.mast));
+        CHECK(set.withoutGeometry.empty());
+    }
+}
+
+TEST_CASE("scene_render selection: an inner selection outlines itself, never its whole subtree (SQ16)") {
+    World world;
+    const Boat boat = makeBoat(world);
+    SelectionMaskScratch scratch;
+
+    const std::array<Entity, 1> hull{boat.hull};
+    SelectionMaskSet set = buildSelectionMaskSet(world, hull, Entity{}, testCamera(), scratch, nullptr);
+    REQUIRE(set.secondary.size() == 1U);
+    CHECK(set.secondary[0].model == modelOf(world, boat.hull));
+    CHECK(set.withoutGeometry.empty());
+
+    // An inner entity with no geometry of its own still outlines what it holds.
+    const std::array<Entity, 1> empty{boat.empty};
+    set = buildSelectionMaskSet(world, empty, Entity{}, testCamera(), scratch, nullptr);
+    REQUIRE(set.secondary.size() == 1U);
+    CHECK(set.secondary[0].model == modelOf(world, boat.mast));
+    CHECK(set.withoutGeometry.empty());
+
+    const std::array<Entity, 1> paddle{boat.paddle};
+    set = buildSelectionMaskSet(world, paddle, Entity{}, testCamera(), scratch, nullptr);
+    REQUIRE(set.secondary.size() == 1U);
+    CHECK(set.secondary[0].model == modelOf(world, boat.paddle));
+    CHECK(set.withoutGeometry.empty());
+}
+
+TEST_CASE("scene_render selection: a top-level mesh entity outlines the children it carries (SQ17)") {
+    World world;
+    const Entity cube = makePrimitiveEntity(world, Vec3{1.0F, 0.0F, 0.0F}, 0U, Vec3::one());
+    const Entity sphere = makePrimitiveEntity(world, Vec3{0.0F, 2.0F, 0.0F}, 2U, Vec3::one());
+    attach(world, sphere, cube);
+    SelectionMaskScratch scratch;
+
+    const std::array<Entity, 1> top{cube};
+    SelectionMaskSet set = buildSelectionMaskSet(world, top, Entity{}, testCamera(), scratch, nullptr);
+    REQUIRE(set.secondary.size() == 2U);
+    CHECK(set.secondary[0].model == modelOf(world, cube));
+    CHECK(set.secondary[1].model == modelOf(world, sphere));
+
+    const std::array<Entity, 1> inner{sphere};
+    set = buildSelectionMaskSet(world, inner, Entity{}, testCamera(), scratch, nullptr);
+    REQUIRE(set.secondary.size() == 1U);
+    CHECK(set.secondary[0].model == modelOf(world, sphere));
+}
+
+TEST_CASE("scene_render selection: a marker is decided once per SELECTED entity from its reach (SQ18)") {
+    World world;
+    SelectionMaskScratch scratch;
+    SUBCASE("a childless top-level empty is a marker") {
+        const Entity lone = makeEmptyEntity(world, Vec3{1.0F, 0.0F, 0.0F});
+        const std::array<Entity, 1> selected{lone};
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, Entity{}, testCamera(), scratch, nullptr);
+        CHECK(set.secondary.empty());
+        REQUIRE(set.withoutGeometry.size() == 1U);
+        CHECK(set.withoutGeometry[0] == lone);
+    }
+    SUBCASE("an inner empty under an unselected model with geometry is a marker, and nothing else is") {
+        const Boat boat = makeBoat(world);
+        const Entity stand = makeEmptyEntity(world, Vec3{0.0F, 0.0F, 3.0F});
+        attach(world, stand, boat.root);
+        const std::array<Entity, 1> selected{stand};
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, Entity{}, testCamera(), scratch, nullptr);
+        CHECK(set.secondary.empty());
+        CHECK(set.primary.empty());
+        REQUIRE(set.withoutGeometry.size() == 1U);
+        CHECK(set.withoutGeometry[0] == stand);
+    }
+    SUBCASE("a top-level empty whose only geometry is unresolvable is a marker, counted once") {
+        const Entity group = makeEmptyEntity(world, Vec3{1.0F, 0.0F, 0.0F});
+        const Entity unresolved = makeReferencingEntity(world, Vec3{0.0F, 1.0F, 0.0F}, guidFrom(5, 6), 0U);
+        attach(world, unresolved, group);
+        const std::array<Entity, 1> selected{group};
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, Entity{}, testCamera(), scratch, nullptr);
+        CHECK(set.secondary.empty());
+        REQUIRE(set.withoutGeometry.size() == 1U);
+        CHECK(set.withoutGeometry[0] == group);
+        CHECK(set.unresolvedMeshes == 1U);
+
+        // Selecting the unresolved child as well: both are markers, in selection order, and the child's
+        // unresolved reference is still counted once for the call.
+        const std::array<Entity, 2> both{group, unresolved};
+        const SelectionMaskSet pair = buildSelectionMaskSet(world, both, Entity{}, testCamera(), scratch, nullptr);
+        CHECK(pair.secondary.empty());
+        REQUIRE(pair.withoutGeometry.size() == 2U);
+        CHECK(pair.withoutGeometry[0] == group);
+        CHECK(pair.withoutGeometry[1] == unresolved);
+        CHECK(pair.unresolvedMeshes == 1U);
+    }
+}
+
+TEST_CASE("scene_render selection: each instance is emitted once and the primary's reach wins (SQ19)") {
+    World world;
+    const Entity root = makeEmptyEntity(world, Vec3{0.0F, 0.0F, 0.0F});
+    const Entity hull = makePrimitiveEntity(world, Vec3{1.0F, 0.0F, 0.0F}, 0U, Vec3::one());
+    const Entity paddle = makePrimitiveEntity(world, Vec3{10.0F, 0.0F, 0.0F}, 1U, Vec3::one());
+    attach(world, hull, root);
+    attach(world, paddle, hull);
+    SelectionMaskScratch scratch;
+    const engine::render::CameraView camera = testCamera();
+
+    SUBCASE("the primary is the inner entity: the root's walk gives it the rest") {
+        const std::array<Entity, 2> selected{root, hull};
+        const SelectionMaskSet set = buildSelectionMaskSet(world, selected, hull, camera, scratch, nullptr);
+        REQUIRE(set.primary.size() == 1U);
+        CHECK(set.primary[0].model == modelOf(world, hull));
+        REQUIRE(set.secondary.size() == 1U);
+        CHECK(set.secondary[0].model == modelOf(world, paddle));
+        CHECK(set.withoutGeometry.empty());
+    }
+    SUBCASE("the primary is the root: it reaches everything, whatever the selection order") {
+        const std::array<Entity, 2> forward{root, hull};
+        SelectionMaskSet set = buildSelectionMaskSet(world, forward, root, camera, scratch, nullptr);
+        REQUIRE(set.primary.size() == 2U);
+        CHECK(set.primary[0].model == modelOf(world, hull));
+        CHECK(set.primary[1].model == modelOf(world, paddle));
+        CHECK(set.secondary.empty());
+        CHECK(set.withoutGeometry.empty());
+
+        const std::array<Entity, 2> reversed{hull, root};
+        set = buildSelectionMaskSet(world, reversed, root, camera, scratch, nullptr);
+        REQUIRE(set.primary.size() == 2U);
+        CHECK(set.primary[0].model == modelOf(world, hull));
+        CHECK(set.primary[1].model == modelOf(world, paddle));
+        CHECK(set.secondary.empty());
+        CHECK(set.withoutGeometry.empty());
+    }
+    SUBCASE("no primary: the overlap is emitted once") {
+        const std::array<Entity, 2> selected{root, hull};
+        SelectionMaskSet set = buildSelectionMaskSet(world, selected, Entity{}, camera, scratch, nullptr);
+        CHECK(set.primary.empty());
+        CHECK(set.secondary.size() == 2U);
+        CHECK(set.withoutGeometry.empty());
+
+        const std::array<Entity, 2> repeated{root, root};
+        set = buildSelectionMaskSet(world, repeated, Entity{}, camera, scratch, nullptr);
+        CHECK(set.secondary.size() == 2U);
+        CHECK(set.withoutGeometry.empty());
+    }
+}
+
+TEST_CASE("scene_render selection: the cap counts SELECTED entities, and the epoch wrap resets marks (SQ20)") {
+    World world;
+    const Entity root = makeEmptyEntity(world, Vec3{0.0F, 0.0F, -1.0F});
+    for (int i = 0; i < 300; ++i) {
+        const Entity child = makePrimitiveEntity(world, Vec3{static_cast<float>(i), 0.0F, 0.0F}, 0U, Vec3::one());
+        attach(world, child, root);
+    }
+    const std::array<Entity, 1> selected{root};
+
+    SUBCASE("a 300-part model is outlined whole at cap 256, and a warm scratch allocates nothing") {
+        SelectionMaskScratch scratch;
+        SelectionMaskSet set = buildSelectionMaskSet(world, selected, Entity{}, testCamera(), scratch, nullptr, 256U);
+        CHECK(set.secondary.size() == 300U);
+        CHECK(set.skippedOverCap == 0U);
+        CHECK(set.withoutGeometry.empty());
+        REQUIRE(scratch.secondary.capacity() > 0U);
+        REQUIRE(scratch.walk.capacity() > 0U);
+        REQUIRE(scratch.visits.capacity() > 0U);
+        const std::size_t secondaryCapacity = scratch.secondary.capacity();
+        const std::size_t primaryCapacity = scratch.primary.capacity();
+        const std::size_t markerCapacity = scratch.withoutGeometry.capacity();
+        const std::size_t walkCapacity = scratch.walk.capacity();
+        const std::size_t visitsCapacity = scratch.visits.capacity();
+
+        set = buildSelectionMaskSet(world, selected, Entity{}, testCamera(), scratch, nullptr, 256U);
+        CHECK(set.secondary.size() == 300U);
+        CHECK(scratch.secondary.capacity() == secondaryCapacity);
+        CHECK(scratch.primary.capacity() == primaryCapacity);
+        CHECK(scratch.withoutGeometry.capacity() == markerCapacity);
+        CHECK(scratch.walk.capacity() == walkCapacity);
+        CHECK(scratch.visits.capacity() == visitsCapacity);
+    }
+    SUBCASE("a wrapped epoch resets every mark, so the second call still outlines everything") {
+        SelectionMaskScratch scratch;
+        SelectionMaskSet set = buildSelectionMaskSet(world, selected, Entity{}, testCamera(), scratch, nullptr, 256U);
+        REQUIRE(set.secondary.size() == 300U);
+        scratch.epoch = std::numeric_limits<std::uint32_t>::max();
+        set = buildSelectionMaskSet(world, selected, Entity{}, testCamera(), scratch, nullptr, 256U);
+        CHECK(set.secondary.size() == 300U);
+        CHECK(scratch.epoch == 1U);
+    }
 }

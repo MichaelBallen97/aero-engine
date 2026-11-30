@@ -15,8 +15,10 @@
 #include <aero/scene_render/scene_renderer.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 namespace engine::scene_render {
 
@@ -96,6 +98,133 @@ void warnOnce(bool& latch, const char* message) {
 // the two call sites so a reader sees WHY it is invalid, and so the two sites cannot spell it
 // differently.
 constexpr render::MaterialHandle NO_SOURCE_MATERIAL{};
+
+// task F.1.2: what every visit of one buildSelectionMaskSet call reads and none writes.
+struct MaskContext {
+    World& world;
+    Mat4 viewProj;
+    const AssetBindingTable* bindings;
+};
+
+// The instances the three arms emit for ONE entity alone, appended to `bucket`; returns how many. Moved, not
+// rewritten, from the loop body buildSelectionMaskSet used to carry (E.1.4): the arms are buildRenderView's own.
+// It never touches withoutGeometry -- the caller decides the marker, from the selected entity's whole reach.
+[[nodiscard]] std::uint32_t emitOwnInstances(const MaskContext& context, Entity entity,
+                                             std::vector<render::MeshInstance>& bucket, SelectionMaskSet& set) {
+    World& world = context.world;
+    // THE Transform CLAUSE IS NOT DEFENSIVE: buildRenderView walks each<Transform, MeshRenderer>,
+    // so an entity without one is NOT DRAWN by the forward pass at all and must get a marker
+    // rather than an outline that can never appear.
+    if (!world.has<Transform>(entity) || !world.has<MeshRenderer>(entity)) {
+        return 0U;
+    }
+    const MeshRenderer& meshRenderer = *world.get<MeshRenderer>(entity);
+    const Mat4 model = worldMatrix(world, entity);
+    const Mat4 normalMatrix = embed(transpose(inverse(toMat3(model))));
+
+    // --- arm 1: no reference -> ONE primitive instance, buildRenderView's own arm.
+    if (!meshRenderer.mesh.valid()) {
+        render::MeshInstance instance;
+        instance.primitive = clampPrimitive(meshRenderer.primitive);
+        instance.model = model;
+        instance.normalMatrix = normalMatrix;
+        instance.color = meshRenderer.color;
+        // COMPOSED PER INSTANCE as viewProj * model, never accumulated and never read back off
+        // another instance -- SQ8 recomputes it independently and would be vacuous otherwise.
+        instance.mvp = context.viewProj * model;
+        // task E.5.1: the SAME resolution buildRenderView's arm 1 performs, and it is not optional --
+        // renderSelectionMask takes this instance's CULL MODE from its resolved material (E.1.4's D5),
+        // so a doubleSided material resolved there and not here would draw a plane's underside and
+        // leave it unoutlined. SQ13 is the witness that the two arms agree.
+        instance.material =
+            resolveMaterial(meshRenderer, NO_SOURCE_MATERIAL, context.bindings, set.unresolvedMaterials);
+        bucket.push_back(instance);
+        return 1U;
+    }
+
+    // --- arm 2: a reference with nothing to resolve it -> no instance.
+    const MeshBinding* binding = context.bindings != nullptr ? context.bindings->findMesh(meshRenderer.mesh) : nullptr;
+    if (binding == nullptr) {
+        ++set.unresolvedMeshes;
+        return 0U;
+    }
+
+    // --- arm 3: resolved -> ONE INSTANCE PER MATCHING SUBMESH. Instances are NOT capped: one
+    // entity with seven submeshes emits seven, because the forward pass has no instance cap
+    // either and inventing one here would make the mask disagree with the picture for exactly the
+    // models most likely to be selected.
+    std::uint32_t emitted = 0;
+    for (const MeshBindingSubmesh& sub : binding->submeshes) {
+        if (sub.sourceMeshIndex != meshRenderer.meshIndex) {
+            continue;
+        }
+        render::MeshInstance instance;
+        instance.primitive = clampPrimitive(meshRenderer.primitive);  // IGNORED while `mesh` is valid
+        instance.mesh = binding->mesh;
+        instance.submesh = sub.submesh;
+        instance.model = model;
+        instance.normalMatrix = normalMatrix;
+        instance.color = meshRenderer.color;
+        instance.material = resolveMaterial(meshRenderer, sub.material, context.bindings, set.unresolvedMaterials);
+        instance.mvp = context.viewProj * model;
+        bucket.push_back(instance);
+        ++emitted;
+    }
+    if (emitted == 0) {
+        // A STALE meshIndex: the same observable as arm 2, a different cause, and the editor's
+        // ledger is where the cause is nameable.
+        ++set.unresolvedMeshes;
+    }
+    return emitted;
+}
+
+// One entity's own instances, at most once per call: the first visit emits and records whether it did, any later
+// visit -- by any walk -- emits nothing and reads that answer.
+[[nodiscard]] bool visitOnce(const MaskContext& context, Entity entity, std::vector<render::MeshInstance>& bucket,
+                             SelectionMaskScratch& scratch, SelectionMaskSet& set) {
+    if (scratch.visits.size() <= entity.index) {
+        scratch.visits.resize(static_cast<std::size_t>(entity.index) + 1U);
+    }
+    const SelectionMaskVisit mark = scratch.visits[entity.index];
+    if (mark.epoch == scratch.epoch) {
+        return mark.outlined;
+    }
+    const bool outlined = emitOwnInstances(context, entity, bucket, set) > 0U;
+    scratch.visits[entity.index] = SelectionMaskVisit{.epoch = scratch.epoch, .outlined = outlined};
+    return outlined;
+}
+
+// Children in attach order, pushed reversed so the first child pops first: a pre-order in attach order.
+void pushChildren(const World& world, Entity parent, std::vector<Entity>& stack) {
+    const std::size_t first = stack.size();
+    world.eachChild(parent, [&stack](Entity child) { stack.push_back(child); });
+    std::reverse(stack.begin() + static_cast<std::ptrdiff_t>(first), stack.end());
+}
+
+// The reach of one selected entity (D3): its whole subtree when it has no parent; otherwise itself alone when it has
+// geometry of its own, else its subtree. Returns whether anything in the reach is outlined -- by this walk, or by an
+// earlier walk in the same call.
+[[nodiscard]] bool walkReach(const MaskContext& context, Entity root, std::vector<render::MeshInstance>& bucket,
+                             SelectionMaskScratch& scratch, SelectionMaskSet& set) {
+    const World& world = context.world;
+    const bool topLevel = !world.parent(root).valid();
+    bool outlined = visitOnce(context, root, bucket, scratch, set);
+    if (outlined && !topLevel) {
+        return true;  // an inner entity with geometry of its own outlines itself alone
+    }
+    scratch.walk.clear();
+    pushChildren(world, root, scratch.walk);
+    while (!scratch.walk.empty()) {
+        const Entity entity = scratch.walk.back();
+        scratch.walk.pop_back();
+        // Never `outlined = outlined || visitOnce(...)`: once one entity outlined, that form skips every later
+        // visit and its emission.
+        const bool own = visitOnce(context, entity, bucket, scratch, set);
+        outlined = outlined || own;
+        pushChildren(world, entity, scratch.walk);
+    }
+    return outlined;
+}
 
 }  // namespace
 
@@ -339,9 +468,39 @@ SelectionMaskSet buildSelectionMaskSet(World& world, std::span<const Entity> sel
     scratch.primary.clear();
     scratch.withoutGeometry.clear();
     SelectionMaskSet set;
-    const Mat4 viewProj = camera.proj * camera.view;  // ONE composition, reused per instance
-    std::size_t processed = 0;
+    const MaskContext context{.world = world,
+                              .viewProj = camera.proj * camera.view,  // ONE composition, reused per instance
+                              .bindings = bindings};
 
+    // A value-initialised mark (epoch 0) reads "not visited" because 0 is never a live epoch. On the wrap every
+    // mark is reset first, or a mark written 2^32 calls ago would read as visited by this one.
+    if (++scratch.epoch == 0U) {
+        std::fill(scratch.visits.begin(), scratch.visits.end(), SelectionMaskVisit{});
+        scratch.epoch = 1U;
+    }
+
+    // Pass A: the primary first, so everything it reaches lands in `primary` whatever the selection order. It
+    // counts live entities exactly as pass B does, so a primary at position `entityCap` is skipped by both, never
+    // walked by one.
+    bool primaryOutlined = false;
+    if (world.alive(primary)) {
+        std::size_t liveBefore = 0;
+        for (const Entity entity : selected) {
+            if (!world.alive(entity)) {
+                continue;
+            }
+            if (entity == primary) {
+                if (liveBefore < entityCap) {
+                    primaryOutlined = walkReach(context, primary, scratch.primary, scratch, set);
+                }
+                break;
+            }
+            ++liveBefore;
+        }
+    }
+
+    // Pass B: selection order.
+    std::size_t processed = 0;
     for (const Entity entity : selected) {
         // THE DEAD-HANDLE TEST COMES FIRST, and the order is not cosmetic. 2.3.2's A7 rule verbatim:
         // dead and null handles are skipped SILENTLY and do NOT advance the counter -- a stale handle
@@ -360,76 +519,10 @@ SelectionMaskSet buildSelectionMaskSet(World& world, std::span<const Entity> sel
         // The ONLY place `primary` is consulted. A primary handle NOT in `selected` contributes
         // nothing and is not an error -- Selection guarantees the pairing, and this takes a span plus
         // a handle rather than a const Selection& so a tier-0 case can drive it from a plain array.
-        //
-        // CHOSEN BEFORE THE ARMS, so an entity that lands in withoutGeometry still costs its cap slot
-        // -- which is buildSelectionOverlay's existing behaviour, where a marker entity consumes
-        // budget exactly as a boxed one does.
-        std::vector<render::MeshInstance>& bucket = (entity == primary) ? scratch.primary : scratch.secondary;
-
-        // THE Transform CLAUSE IS NOT DEFENSIVE: buildRenderView walks each<Transform, MeshRenderer>,
-        // so an entity without one is NOT DRAWN by the forward pass at all and must get a marker
-        // rather than an outline that can never appear.
-        if (!world.has<Transform>(entity) || !world.has<MeshRenderer>(entity)) {
-            scratch.withoutGeometry.push_back(entity);
-            continue;
-        }
-        const MeshRenderer& meshRenderer = *world.get<MeshRenderer>(entity);
-        const Mat4 model = worldMatrix(world, entity);
-        const Mat4 normalMatrix = embed(transpose(inverse(toMat3(model))));
-
-        // --- arm 1: no reference -> ONE primitive instance, buildRenderView's own arm.
-        if (!meshRenderer.mesh.valid()) {
-            render::MeshInstance instance;
-            instance.primitive = clampPrimitive(meshRenderer.primitive);
-            instance.model = model;
-            instance.normalMatrix = normalMatrix;
-            instance.color = meshRenderer.color;
-            // COMPOSED PER INSTANCE as viewProj * model, never accumulated and never read back off
-            // another instance -- SQ8 recomputes it independently and would be vacuous otherwise.
-            instance.mvp = viewProj * model;
-            // task E.5.1: the SAME resolution buildRenderView's arm 1 performs, and it is not optional --
-            // renderSelectionMask takes this instance's CULL MODE from its resolved material (E.1.4's D5),
-            // so a doubleSided material resolved there and not here would draw a plane's underside and
-            // leave it unoutlined. SQ13 is the witness that the two arms agree.
-            instance.material = resolveMaterial(meshRenderer, NO_SOURCE_MATERIAL, bindings, set.unresolvedMaterials);
-            bucket.push_back(instance);
-            continue;
-        }
-
-        // --- arm 2: a reference with nothing to resolve it -> the marker list.
-        const MeshBinding* binding = bindings != nullptr ? bindings->findMesh(meshRenderer.mesh) : nullptr;
-        if (binding == nullptr) {
-            ++set.unresolvedMeshes;
-            scratch.withoutGeometry.push_back(entity);
-            continue;
-        }
-
-        // --- arm 3: resolved -> ONE INSTANCE PER MATCHING SUBMESH. Instances are NOT capped: one
-        // entity with seven submeshes emits seven, because the forward pass has no instance cap
-        // either and inventing one here would make the mask disagree with the picture for exactly the
-        // models most likely to be selected.
-        std::uint32_t emitted = 0;
-        for (const MeshBindingSubmesh& sub : binding->submeshes) {
-            if (sub.sourceMeshIndex != meshRenderer.meshIndex) {
-                continue;
-            }
-            render::MeshInstance instance;
-            instance.primitive = clampPrimitive(meshRenderer.primitive);  // IGNORED while `mesh` is valid
-            instance.mesh = binding->mesh;
-            instance.submesh = sub.submesh;
-            instance.model = model;
-            instance.normalMatrix = normalMatrix;
-            instance.color = meshRenderer.color;
-            instance.material = resolveMaterial(meshRenderer, sub.material, bindings, set.unresolvedMaterials);
-            instance.mvp = viewProj * model;
-            bucket.push_back(instance);
-            ++emitted;
-        }
-        if (emitted == 0) {
-            // A STALE meshIndex: the same observable as arm 2, a different cause, and the editor's
-            // ledger is where the cause is nameable.
-            ++set.unresolvedMeshes;
-            scratch.withoutGeometry.push_back(entity);
+        const bool outlined =
+            (entity == primary) ? primaryOutlined : walkReach(context, entity, scratch.secondary, scratch, set);
+        if (!outlined) {
+            scratch.withoutGeometry.push_back(entity);  // D11: THE marker list, decided once per selected entity
         }
     }
 
