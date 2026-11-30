@@ -1,6 +1,7 @@
 // editor/src/picking.cpp — task 2.3.2: the screen mapping, the basis ray, the local-box slab test,
 // the world pick walk and the pure click decision. ImGui-free by construction -- nothing here names
 // an ImGui type.
+#include <aero/editor/entity_ops.hpp>
 #include <aero/editor/pick_geometry.hpp>
 #include <aero/editor/picking.hpp>
 #include <aero/editor/scene_bounds.hpp>
@@ -452,6 +453,46 @@ PickAction pickSelectionAction(bool hit, bool /*alreadySelected*/, bool ctrlOrCm
         return PickAction::Add;  // grows only -- Selection::add is already a no-op when present
     }
     return PickAction::Select;
+}
+
+Entity outermostAncestor(const World& world, Entity entity) {
+    if (!world.alive(entity)) {
+        return Entity{};
+    }
+    Entity current = entity;
+    for (Entity parent = world.parent(current); parent.valid(); parent = world.parent(current)) {
+        current = parent;
+    }
+    return current;
+}
+
+namespace {
+
+// True iff some selected entity other than `root` lies in root's subtree. A dead entry is never inside.
+bool selectionHasPartOf(const World& world, const Selection& selection, Entity root) {
+    return std::ranges::any_of(selection.entities(), [&](Entity selected) {
+        return selected != root && isDescendantOf(world, selected, root);
+    });
+}
+
+}  // namespace
+
+PickTarget pickClickTarget(const World& world, const Selection& selection, const PickResult& hit, bool ctrlOrCmd,
+                           bool shift) {
+    const bool live = hit.hit() && world.alive(hit.entity);
+    const PickAction action = pickSelectionAction(live, live && selection.contains(hit.entity), ctrlOrCmd, shift);
+    if (!live) {
+        return PickTarget{.action = action, .entity = Entity{}};
+    }
+    Entity target = hit.entity;
+    if (!hit.isPoint) {
+        const Entity root = outermostAncestor(world, hit.entity);
+        const bool rootSelected = selection.contains(root);
+        const bool inside = selectionHasPartOf(world, selection, root);
+        const bool keepPart = action == PickAction::Select ? (rootSelected || inside) : (inside && !rootSelected);
+        target = keepPart ? hit.entity : root;
+    }
+    return PickTarget{.action = action, .entity = target};
 }
 
 void applyPickAction(Selection& selection, PickAction action, Entity entity) {

@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <ostream>
@@ -44,10 +45,13 @@ using engine::editor::Aabb;
 using engine::editor::applyPickAction;
 using engine::editor::CLIP_W_EPSILON;
 using engine::editor::EditorCamera;
+using engine::editor::entityBounds;
 using engine::editor::MeshBoundsKey;
 using engine::editor::MeshBoundsLookup;
+using engine::editor::outermostAncestor;
 using engine::editor::PICK_NO_MATERIAL;
 using engine::editor::PickAction;
+using engine::editor::pickClickTarget;
 using engine::editor::pickEntity;
 using engine::editor::PickGeometryLookup;
 using engine::editor::PickMeshGeometry;
@@ -56,12 +60,14 @@ using engine::editor::PickResult;
 using engine::editor::PickSection;
 using engine::editor::pickSelectionAction;
 using engine::editor::PickSubmesh;
+using engine::editor::PickTarget;
 using engine::editor::POINT_PICK_RADIUS_POINTS;
 using engine::editor::projectToViewport;
 using engine::editor::Ray;
 using engine::editor::rayLocalBoxHit;
 using engine::editor::rayLocalBoxOverlap;
 using engine::editor::Selection;
+using engine::editor::selectionBounds;
 using engine::editor::VIEWPORT_ICON_HALF_POINTS;
 using engine::editor::viewportNdc;
 using engine::editor::viewportRay;
@@ -2176,4 +2182,205 @@ TEST_CASE("picking: the triangle pick emits NO log record on any path (PK37)") {
     w.each<NeverRegistered>([](Entity /*entity*/, NeverRegistered& /*value*/) {});
     scope.sink()->take(records);
     CHECK_FALSE(records.empty());
+}
+
+// ================================================================================================
+// task F.1.2 -- whole-model promotion: outermostAncestor, pickClickTarget (PK38-PK44)
+// ================================================================================================
+
+namespace {
+
+// The gate boat's shape from primitives: R (Transform only), H (cube, child of R), P (cube at local {3,0,0}, child of
+// H), L (Transform only, child of R -- a nested light's stand-in), and a top-level cube C away from them.
+struct BoatScene {
+    World world;
+    Entity root{};
+    Entity hull{};
+    Entity paddles{};
+    Entity lamp{};
+    Entity cube{};
+};
+
+void buildBoat(BoatScene& boat) {
+    boat.root = makePoint(boat.world, Vec3::zero());
+    boat.hull = makeMesh(boat.world, Vec3::zero());
+    boat.paddles = makeMesh(boat.world, Vec3{3.0F, 0.0F, 0.0F});
+    boat.lamp = makePoint(boat.world, Vec3{0.0F, 2.0F, 0.0F});
+    boat.cube = makeMesh(boat.world, Vec3{20.0F, 0.0F, 0.0F});
+    REQUIRE(boat.world.setParent(boat.hull, boat.root));
+    REQUIRE(boat.world.setParent(boat.paddles, boat.hull));
+    REQUIRE(boat.world.setParent(boat.lamp, boat.root));
+}
+
+[[nodiscard]] PickResult meshHit(Entity entity) {
+    return PickResult{.entity = entity, .distance = 1.0F, .isPoint = false};
+}
+
+[[nodiscard]] PickResult discHit(Entity entity) {
+    return PickResult{.entity = entity, .distance = 1.0F, .isPoint = true};
+}
+
+[[nodiscard]] Selection selectionOf(std::initializer_list<Entity> entities) {
+    Selection selection;
+    for (const Entity e : entities) {
+        selection.add(e);
+    }
+    return selection;
+}
+
+[[nodiscard]] bool boxContains(const Aabb& outer, const Aabb& inner) {
+    return outer.min.x <= inner.min.x && outer.min.y <= inner.min.y && outer.min.z <= inner.min.z &&
+           outer.max.x >= inner.max.x && outer.max.y >= inner.max.y && outer.max.z >= inner.max.z;
+}
+
+void checkTarget(const PickTarget& got, PickAction action, Entity entity) {
+    CHECK(got.action == action);
+    CHECK(got.entity == entity);
+}
+
+}  // namespace
+
+TEST_CASE("picking: outermostAncestor walks to the parentless ancestor (PK38)") {
+    BoatScene boat;
+    buildBoat(boat);
+    CHECK(outermostAncestor(boat.world, boat.cube) == boat.cube);
+    CHECK(outermostAncestor(boat.world, boat.root) == boat.root);
+    CHECK(outermostAncestor(boat.world, boat.hull) == boat.root);
+    CHECK(outermostAncestor(boat.world, boat.paddles) == boat.root);  // three levels
+    CHECK(outermostAncestor(boat.world, boat.lamp) == boat.root);
+    CHECK(outermostAncestor(boat.world, Entity{}) == Entity{});
+
+    const Entity doomed = makePoint(boat.world, Vec3::zero());
+    REQUIRE(boat.world.destroy(doomed));
+    CHECK(outermostAncestor(boat.world, doomed) == Entity{});
+}
+
+TEST_CASE("picking: a plain click promotes to the model, the second click picks the part (PK39)") {
+    BoatScene b;
+    buildBoat(b);
+    const Selection none;
+    checkTarget(pickClickTarget(b.world, none, meshHit(b.paddles), false, false), PickAction::Select, b.root);
+    checkTarget(pickClickTarget(b.world, none, meshHit(b.hull), false, false), PickAction::Select, b.root);
+
+    const Selection rootSel = selectionOf({b.root});
+    checkTarget(pickClickTarget(b.world, rootSel, meshHit(b.paddles), false, false), PickAction::Select, b.paddles);
+    checkTarget(pickClickTarget(b.world, rootSel, meshHit(b.hull), false, false), PickAction::Select, b.hull);
+
+    const Selection hullSel = selectionOf({b.hull});
+    checkTarget(pickClickTarget(b.world, hullSel, meshHit(b.paddles), false, false), PickAction::Select, b.paddles);
+
+    const Selection both = selectionOf({b.root, b.hull});
+    checkTarget(pickClickTarget(b.world, both, meshHit(b.paddles), false, false), PickAction::Select, b.paddles);
+
+    const Selection paddleSel = selectionOf({b.paddles});
+    checkTarget(pickClickTarget(b.world, paddleSel, meshHit(b.cube), false, false), PickAction::Select, b.cube);
+
+    const Selection cubeSel = selectionOf({b.cube});
+    checkTarget(pickClickTarget(b.world, cubeSel, meshHit(b.paddles), false, false), PickAction::Select, b.root);
+}
+
+TEST_CASE("picking: Ctrl/Cmd toggles the model or the part by what is selected (PK40)") {
+    BoatScene b;
+    buildBoat(b);
+    for (const bool alsoShift : {false, true}) {
+        CAPTURE(alsoShift);
+        const auto ctrl = [&](const Selection& sel, Entity hit) {
+            return pickClickTarget(b.world, sel, meshHit(hit), true, alsoShift);
+        };
+        checkTarget(ctrl(selectionOf({b.root}), b.paddles), PickAction::Toggle, b.root);
+        checkTarget(ctrl(selectionOf({b.paddles}), b.hull), PickAction::Toggle, b.hull);
+        checkTarget(ctrl(selectionOf({b.hull}), b.hull), PickAction::Toggle, b.hull);
+        checkTarget(ctrl(Selection{}, b.paddles), PickAction::Toggle, b.root);
+        checkTarget(ctrl(selectionOf({b.root, b.hull}), b.paddles), PickAction::Toggle, b.root);
+        checkTarget(ctrl(selectionOf({b.cube}), b.paddles), PickAction::Toggle, b.root);
+    }
+}
+
+TEST_CASE("picking: Shift adds the model unless a part of it is already selected (PK41)") {
+    BoatScene b;
+    buildBoat(b);
+    const auto shift = [&](const Selection& sel, Entity hit) {
+        return pickClickTarget(b.world, sel, meshHit(hit), false, true);
+    };
+    checkTarget(shift(selectionOf({b.root}), b.paddles), PickAction::Add, b.root);
+    checkTarget(shift(selectionOf({b.paddles}), b.hull), PickAction::Add, b.hull);
+    checkTarget(shift(Selection{}, b.paddles), PickAction::Add, b.root);
+    checkTarget(shift(selectionOf({b.root, b.hull}), b.paddles), PickAction::Add, b.root);
+}
+
+TEST_CASE("picking: a miss, a disc and a dead hit never promote (PK42)") {
+    BoatScene b;
+    buildBoat(b);
+    const Selection rootSel = selectionOf({b.root});
+    const Selection none;
+    const auto checkMiss = [&](const Selection& sel) {
+        checkTarget(pickClickTarget(b.world, sel, PickResult{}, false, false), PickAction::Clear, Entity{});
+        checkTarget(pickClickTarget(b.world, sel, PickResult{}, true, false), PickAction::None, Entity{});
+        checkTarget(pickClickTarget(b.world, sel, PickResult{}, false, true), PickAction::None, Entity{});
+        checkTarget(pickClickTarget(b.world, sel, PickResult{}, true, true), PickAction::None, Entity{});
+    };
+    checkMiss(none);
+    checkMiss(rootSel);
+
+    checkTarget(pickClickTarget(b.world, none, discHit(b.lamp), false, false), PickAction::Select, b.lamp);
+    checkTarget(pickClickTarget(b.world, none, discHit(b.lamp), true, false), PickAction::Toggle, b.lamp);
+    checkTarget(pickClickTarget(b.world, none, discHit(b.lamp), false, true), PickAction::Add, b.lamp);
+    checkTarget(pickClickTarget(b.world, rootSel, discHit(b.lamp), false, false), PickAction::Select, b.lamp);
+
+    const Entity doomed = makeMesh(b.world, Vec3{40.0F, 0.0F, 0.0F});
+    REQUIRE(b.world.destroy(doomed));
+    checkTarget(pickClickTarget(b.world, none, meshHit(doomed), false, false), PickAction::Clear, Entity{});
+}
+
+TEST_CASE("picking: every click makes exactly one Selection call (PK43)") {
+    BoatScene b;
+    buildBoat(b);
+    Selection selection;
+    const auto click = [&](PickResult hit, bool ctrl, bool shift) {
+        const PickTarget target = pickClickTarget(b.world, selection, hit, ctrl, shift);
+        applyPickAction(selection, target.action, target.entity);
+    };
+    const auto clickMoves = [&](PickResult hit, bool ctrl, bool shift, std::uint64_t expected) {
+        const std::uint64_t before = selection.revision();
+        click(hit, ctrl, shift);
+        CHECK(selection.revision() - before == expected);
+    };
+
+    clickMoves(meshHit(b.paddles), false, false, 1);
+    REQUIRE(selection.count() == 1);
+    CHECK(selection.primary() == b.root);
+    clickMoves(meshHit(b.paddles), false, false, 1);
+    REQUIRE(selection.count() == 1);
+    CHECK(selection.primary() == b.paddles);
+    clickMoves(meshHit(b.hull), false, false, 1);
+    REQUIRE(selection.count() == 1);
+    CHECK(selection.primary() == b.hull);
+    clickMoves(meshHit(b.hull), true, false, 1);
+    CHECK(selection.empty());
+    clickMoves(meshHit(b.paddles), true, false, 1);
+    REQUIRE(selection.count() == 1);
+    CHECK(selection.primary() == b.root);
+    clickMoves(meshHit(b.paddles), false, true, 1);  // a no-change Shift-click still counts
+    REQUIRE(selection.count() == 1);
+    CHECK(selection.primary() == b.root);
+    clickMoves(meshHit(b.paddles), true, false, 1);
+    CHECK(selection.empty());
+    clickMoves(PickResult{}, false, false, 1);
+    CHECK(selection.empty());
+    clickMoves(PickResult{}, false, true, 0);  // a modifier-held miss makes no call
+}
+
+TEST_CASE("picking: the first click's selection frames the whole model (PK44)") {
+    BoatScene b;
+    buildBoat(b);
+    const PickTarget t = pickClickTarget(b.world, Selection{}, meshHit(b.paddles), false, false);
+    REQUIRE(t.entity.valid());
+    const std::array<Entity, 1> promoted{t.entity};
+    const Aabb whole = selectionBounds(b.world, promoted);
+    CHECK(boxContains(whole, entityBounds(b.world, b.hull, false)));
+    CHECK(boxContains(whole, entityBounds(b.world, b.paddles, false)));
+
+    // Anti-vacuity: the paddles alone do not contain the hull.
+    const std::array<Entity, 1> partOnly{b.paddles};
+    CHECK_FALSE(boxContains(selectionBounds(b.world, partOnly), entityBounds(b.world, b.hull, false)));
 }
