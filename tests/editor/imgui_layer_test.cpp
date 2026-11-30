@@ -35616,3 +35616,104 @@ TEST_CASE(
     std::error_code ec;
     std::filesystem::remove_all(std::filesystem::path{std::u8string(root.begin(), root.end())}, ec);
 }
+
+// ---- task F.1.2 (I440): the click's tail asks pickAt once, wherever the call is written ----------------------------
+TEST_CASE("editor: the click's tail makes one pick call in its whole body, the decision's argument included (I440)") {
+    // A SOURCE-TEXT PIN (see I436 for why nothing here can click). I436's row 4 counts the pick calls on the lines
+    // BEFORE the decision's line; a second call written as an argument of the decision itself sits on that line and
+    // outside the count. This counts every call between the tail's signature and the next function, so a pick folded
+    // into the decision, or written after it, is two picks for one click and one of them can disagree with the other.
+    const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    REQUIRE_FALSE(code.empty());
+    const std::size_t tailLine = soleLineContaining(code, "PickTarget ViewportPanel::clickAt(");
+    const std::size_t nextLine = soleLineContaining(code, "void ViewportPanel::updateGizmo(");
+    const std::size_t decideLine = soleLineContaining(code, "pickClickTarget(");
+    REQUIRE(tailLine < decideLine);
+    REQUIRE(decideLine < nextLine);
+
+    std::size_t calls = 0;
+    std::size_t firstCallLine = nextLine;
+    for (std::size_t i = tailLine + 1U; i < nextLine; ++i) {
+        std::size_t from = 0;
+        while ((from = code[i].find("pickAt(", from)) != std::string::npos) {
+            if (calls == 0U) {
+                firstCallLine = i;
+            }
+            ++calls;
+            from += 1U;
+        }
+    }
+    CHECK(calls == 1U);
+    CHECK(firstCallLine < decideLine);  // the decision reads the one result, it does not make a pick of its own
+}
+
+// ---- task F.1.2 (I441): a click on a nested icon is that entity, never its model ----------------------------------
+TEST_CASE("editor: a click on a nested light's icon selects the light, never the promoted model (task F.1.2, I441)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "phase f icon i441", .width = 1280, .height = 720});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = copyPhaseFProject();
+    std::optional<engine::editor::EditorApp> app = openPrefabDropApp(ctx, *window, *device, root);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    REQUIRE(app->viewportCamera() != nullptr);
+
+    if (viewport->sceneForwardRenderer() == nullptr || !engine::editor::sceneIoAvailable()) {
+        MESSAGE("the icon click needs a renderer and a scene reader; neither is available in this build");
+        CHECK(app->sceneAssetPickGeometryBytes() == 0U);
+    } else {
+        const F11GateScene gate = f11OpenGateScene(*app, *viewport, root);
+        engine::World& world = app->world();
+        const engine::editor::EditorCamera& camera = *app->viewportCamera();
+
+        // A light-like entity with no mesh, nested under the boat's root and away from every other pick target.
+        const engine::Entity lamp =
+            makeNamedEntity(world, "Lamp", engine::Transform{.position = {-2.5F, 1.5F, 1.0F}}, gate.root);
+        const engine::Vec3 lampPoint = engine::transformPoint(engine::worldMatrix(world, lamp), engine::Vec3::zero());
+        const engine::Vec2 lampNdc = f11Ndc(camera, gate.aspect, lampPoint);
+        REQUIRE(app->tick());  // a tick between the edit and the pick, as a click has
+
+        // The premise: the pick under the cursor is the lamp's disc, not a mesh.
+        const engine::editor::PickResult raw = viewport->pickAt(world, lampNdc);
+        REQUIRE(raw.entity == lamp);
+        REQUIRE(raw.isPoint);
+        REQUIRE(world.parent(lamp) == gate.root);
+
+        engine::editor::Selection& selection = app->selection();
+        // 1. Nothing selected: the lamp, not the boat.
+        selection.clear();
+        const engine::editor::PickTarget first = viewport->clickAt(world, selection, lampNdc, false, false);
+        CHECK(first.action == engine::editor::PickAction::Select);
+        CHECK(first.entity == lamp);
+        REQUIRE(selection.entities().size() == 1U);
+        CHECK(selection.entities()[0] == lamp);
+        // 2. The boat selected: still the lamp.
+        selection.set(gate.root);
+        const engine::editor::PickTarget second = viewport->clickAt(world, selection, lampNdc, false, false);
+        CHECK(second.entity == lamp);
+        REQUIRE(selection.entities().size() == 1U);
+        CHECK(selection.entities()[0] == lamp);
+        // 3. Shift adds the lamp itself.
+        selection.set(gate.paddles);
+        const engine::editor::PickTarget third = viewport->clickAt(world, selection, lampNdc, false, true);
+        CHECK(third.action == engine::editor::PickAction::Add);
+        CHECK(third.entity == lamp);
+        CHECK(selection.contains(lamp));
+        CHECK_FALSE(selection.contains(gate.root));
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path{std::u8string(root.begin(), root.end())}, ec);
+}
