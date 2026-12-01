@@ -35495,7 +35495,8 @@ TEST_CASE(
         const engine::Guid hullBefore = materialOf(gate.hull);
         REQUIRE(materialOf(gate.paddles) != *material);
 
-        app->requestViewportAssetDrop(*material, MATERIAL_KIND, gate.paddlesNdc);
+        constexpr auto MATERIAL_DROP_KIND = static_cast<std::uint8_t>(engine::editor::AssetKind::Material);
+        app->requestViewportAssetDrop(*material, MATERIAL_DROP_KIND, gate.paddlesNdc);
         REQUIRE(app->tick());
         CHECK(materialOf(gate.paddles) == *material);
         CHECK(materialOf(gate.hull) == hullBefore);
