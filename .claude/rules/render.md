@@ -87,6 +87,17 @@ projecting on screen. `draw()` publishes its resolved `(frustum, culling)` pair 
 reads it — a mirror, never a second extraction. **Any future pass that re-draws a subset of the forward pass's
 instances inherits this.**
 
+**THE MASK OUTLINES EACH SELECTED ENTITY'S REACH, AND THE CAP COUNTS SELECTED ENTITIES, NEVER REACHED ONES (F.1.2).**
+`buildSelectionMaskSet` walks a reach per selected entity: a top-level entity's whole subtree; any other entity's own
+mesh, or its subtree when it has none. The walk is an explicit stack in `SelectionMaskScratch` (`misc-no-recursion`),
+cleared per reach and never released (SQ23). Each instance is emitted once per call — an epoch-stamped visit mark per
+`Entity::index`, reset when the epoch wraps (SQ20) — and pass A walks the primary's reach before pass B walks the
+selection in order, so an instance two selected entities reach takes the primary's colour (SQ19). The point marker
+is decided once per selected entity, from its reach (SQ18): a selected entity whose reach draws nothing gets one,
+the primary included (SQ22). The 256-entity cap counts SELECTED entities walked, so one
+selected root can emit its whole model: the mask's instance count is bounded by what the forward pass draws, not by
+256, and a primary past the cap is walked by neither pass (SQ21).
+
 **EVERY CLIP-SPACE PREDICATE IS PROJECTION-AWARE, AND THE PARAMETER IS NON-DEFAULTED (E.1.3).** An ortho
 proj's bottom row is `(0,0,0,1)` and the view matrix is affine, so `clip.w` **does not depend on the world
 point at all** — which made every "in front of the eye" test vacuous under ortho. `projectToViewport`,

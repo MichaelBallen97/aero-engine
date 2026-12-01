@@ -81,6 +81,7 @@ validation pass exists for any task in any phase.** N-E = not executable, N-R = 
 | 4.7.4 Script lifecycle in play mode | #139 | `abc38e5` | **17 / 17**: the same page, PR and merge as 4.7.3 (rows 1–8, 16 and 17 are 4.7.3's, rows 9–15 this task's: the sample's cubes swinging, Pause and three Steps, Stop's 0 px restore, three saves of `SPEED` reaching the running cubes 2.5–2.7 s after each with no jump, a throw's Console row naming `mover.ts:20:19`, a held Space, a hidden Viewport reading no pointer) |
 | 4.4.5 Small TypeScript game | #140 | `655f014` | **10 / 10**, nothing failed, none NOT EXECUTABLE (the editor GUI driven on macOS, Release, a signed throwaway `.app` on the built-in Retina panel: every movement key and both clamps, a tap and a held Space, three hits, Stop's 0 px restore, a saved `BULLET_SPEED` reaching the running game in about 3.1 s with the score carried on, the scripted run's name equal to the C++ game's `--scripted` line, the prefab's drop, VS Code's completion and diagnostics, the cooker's bytecode); one event in row 2 not reproduced (`docs/08`). Two code-review rounds (round 1: two should-fix, the scripted run's integers blind to a broken hit test, expiry or cooldown, and no Z movement pinned, plus two minor; round 2: one comment-only minor; all closed); a 70-row sabotage matrix whose eight holes, all predicted, closed with SX15–SX18 and re-ran red, and whose type-only seed is red through the new `typescript.sample`; CI green on the first push (`43687898349`, 6 / 6) and on `main`'s push run (`43694530594`, 6 / 6) |
 | F.1.1 Per-triangle picking | #142 (after #141, the kubazip overlay) | `4be43b1` (#141: `56b4f75`) | **8 / 8** executable rows, none NOT EXECUTABLE (macOS, Release at `1f3390a` on two 1× displays: the cube behind the oars' box, the hull and the oar, empty air inside the boxes, a single-sided Plane from both sides, Double sided applied both ways, a material drop on the cube, a skinned figure, twenty clicks on `Boat.fbx`; row 1 witnesses sabotage seed S66) |
+| F.1.2 Whole-model selection, with a second click for the part | #143 | `961894f` | **12 / 12** executable rows, none NOT EXECUTABLE (macOS, Release at `48fdb52` on two 1× displays: the whole-boat click and F, a second click on the hull and on the oars, the cube, Cmd- and Shift-clicks on the model and on its parts, a light nested under the boat, the Hierarchy's scroll and kept search, a material drop on the oars, the three local models with the frame cost, a model under an organising entity; rows 5 and 10 witness sabotage seeds S33 and S32) |
 
 **E.3.2 landed before E.3.1** — legal, disjointly id-reserved; the reservation is discharged and the
 numbering is contiguous.
@@ -23013,3 +23014,129 @@ I435–I437, PB16: 45 new doctest cases. Next free: TR17, FW7, PK38, LG32, PB17,
 (`primitive_geometry.hpp`, renamed from `src/primitives.hpp`) moves platform 99 → 100, scene 99 → 100 and script's
 public-header figure 99 → 100. The new C-family files move math 684 → 688 and project-no-delete's Check B 119 → 120.
 doctest 2055 / 2691 / 443 / 52 / 77 / 14 / 28 (`aero_tests` +1, shell +40 plus the skipped TR15, ImGui +3).
+
+### F.1.2 — Whole-model selection, with a second click for the part — one click selects and outlines the whole model, a second click the part under the cursor, and every viewport click that selects is revealed in the Hierarchy; Story 2's first task
+
+**What shipped** (PR #143, merge `961894f`, ten commits `88aac1c..e21dba8`).
+- **The click's rule** (`editor/include/aero/editor/picking.hpp`, `editor/src/picking.cpp`): `outermostAncestor`
+  walks parent links to the parentless ancestor, the whole object, since a scene records no instance root (D1).
+  `pickClickTarget(world, selection, hit, ctrlOrCmd, shift)` returns a `PickTarget` (`action`, `entity`) from the hit
+  and the selection (D2). With `R` the hit's outermost ancestor: a plain click selects `R` unless `R` or anything
+  under it is selected, and then the hit; with `R` selected, Cmd/Ctrl toggles `R` off and Shift leaves the selection
+  as it is; with a part of `R` selected, Cmd/Ctrl toggles the hit and Shift adds it; with nothing of `R` selected,
+  both add `R`. A miss keeps its meaning, and a disc hit (`PickResult::isPoint`) or a dead hit never promotes (D4).
+  The "inside `R`" test is `isDescendantOf`; `pickSelectionAction` and its D9 table are untouched (A1, A6).
+- **The click** (`viewport_panel`): `pickAt` returns the whole `PickResult`, and the click's tail moved out of
+  `updatePick` into the public `ViewportPanel::clickAt`: one `pickAt`, one `pickClickTarget`, one `applyPickAction`
+  (the one `Selection` call), which `updatePick` calls and I435 and I438 drive at tier 1 (A4). Both drop paths and
+  I378 read the raw hit's `.entity`, so a material dropped on the oars lands on the paddles (I439).
+- **The reveal** (D5): `clickAt` records a target still selected after the apply in `pendingReveal` (`[stop:frame]`);
+  `EditorApp` takes it right after `drawShellUi`, in the same tick, and `HierarchyPanel::revealPicked` moves the Shift
+  anchor and sets the reveal target. The tree walk opens the ancestors, never the row itself, and scrolls the row into
+  view; the search query is kept, and the reveal waits for the tree.
+- **The outline** (`engine/scene_render`, D3): `buildSelectionMaskSet` walks each selected entity's reach — a
+  top-level entity's whole subtree, any other entity's own mesh, or its subtree when it has none — with an explicit
+  stack and an epoch-stamped visit mark per entity index in `SelectionMaskScratch` (`SelectionMaskVisit`). Pass A walks
+  the primary first and pass B the selection in order, so each instance is emitted once, in the primary's colour when
+  the primary reaches it; the point marker is decided per selected entity from its reach; the cap still counts
+  selected entities (256).
+- F and the gizmo change in no code: `selectionBounds` already walks descendants and the gizmo sits on
+  `Selection::primary()`; PK44 pins F's box for a promoted root.
+
+**The frame cost and the entity counts (validation row 11, `macos-release` at `48fdb52`, Tracy, Apple M1 Pro, macOS
+26.7.3).** Each local model dropped into a 4-entity scene adds 19 entities (`Boat.fbx`, 7,628 triangles drawn), 2
+(`black_leather_chair.gltf`, 43 k) and 73 (`passive_marker_man.fbx`, 17 k in 31 draw calls). With the figure or the
+chair selected whole, `renderSelectionMask` costs about 75 µs per frame (medians 79.1 and 73.3 µs; 0.2 µs with
+nothing selected; 475 µs at worst in the second trace). Within 10 frames of each click, no frame from the selection's
+first frame on was over F.1.1's 19.3 ms bound (at most 17.59, 18.28 and 19.25 ms); the frames over it fell before the
+selection's first frame (20.65, 19.82 and 24.60 ms). The 5 s orbits with a model selected peaked at 26.66 and
+34.70 ms against 29.85 and 27.42 ms for the same orbit with nothing selected, median 16.69 ms either way, and an idle
+stretch with nothing selected held 37 frames over 19.3 ms (33.2 ms at most): the orbit and the input driver, not the
+selection.
+
+**Code-review rounds.** Round 1 (`ec62707..30770ec`): four gaps, none blocking. Should-fix: pass A's cap and its
+dead-handle count were untested for the primary, since SQ6, SQ7 and SQ20 all passed `Entity{}` as the primary — SQ21
+(`61cc5f1`: 10 dead and 300 live entities under the 256 cap, the primary at live 256 and at 255) closes it; and no
+case put a dead entry in the selection before `pickClickTarget` — PK45 (`544da0b`) closes it. Minor: stale comments
+in the mask builder (`scene_renderer.cpp`, `scene_renderer.hpp`) and the `revealTarget` writers' list in
+`hierarchy_panel.hpp`, corrected (`5997947`, comment-only). Round 2 (`30770ec..5997947`): approve, nothing new.
+Rounds 3 (`48fdb52..9205830`) and 4 (`48fdb52..e21dba8`) reviewed the final gate's fix below and approved it.
+
+**The sabotage matrix.** 59 seeds at `5997947`, all on `macos-debug`: 57 on binaries (18 shell, 22 `aero_tests`, 17
+ImGui) and 2 witnesses. The first run: 53 RED, 4 HOLE, 2 VALIDATION, the four holes the seed design predicted. S19 (a
+second `pickAt(` on the decision's line, past where I436's row 4 stops) was closed by I440 and S20 (`pickAt` dropping
+`isPoint`) by I441 (`48fdb52`); S49 (a selected primary with an empty reach given no marker) by SQ22 and S55 (the walk
+stack released per reach) by SQ23 (`0037d86`); all four re-ran RED. S32 (the drop's accept-time peek promoted, so a
+material dragged over an oar is refused: the root has no `MeshRenderer`) and S33 (the click's modifiers swapped) are
+caught by no case, and validation rows 10 and 5 witness them. Final: RED 57, VALIDATION 2, HOLE 0. The final gate's
+fix touched one test line, which no seed targets.
+
+**Traps found, each measured.**
+- **A case outside every `#if` named a constant defined inside one.** I439 used `MATERIAL_KIND`, declared inside
+  `imgui_layer_test.cpp`'s `#if AERO_SHADER_TOOLS_ENABLED` block (`:9452-:10665`), so the shader-tools-OFF build failed
+  to compile — one error, at `:35498` — with every CI lane green, since no lane builds that configuration. The first
+  final gate's `reduced.sh shader` saw it. I439 now declares `MATERIAL_DROP_KIND` itself (`e21dba8`); the rule is in
+  `.claude/rules/tests.md`.
+- **`modernize-use-auto` checks local declarations only.** The first fix copied the file-scope spelling
+  `constexpr std::uint8_t X = static_cast<std::uint8_t>(…)` into I439, and the second final gate's clang-tidy refused
+  it; the local spelling is `constexpr auto`, amended into the same commit before anything was pushed.
+- Each step's gate ran `lint.sh --no-tidy`, so a `misc-const-correctness` finding left by step 3's helper move
+  surfaced only at step 4, and was amended into `30770ec` (F.1.1's trap again).
+- `clang-format-18` and `clang-tidy-18` are not on this Mac's PATH; `lint.sh` uses `/opt/homebrew/opt/llvm@18/bin/`.
+
+**Where the implementation departed from the plan.** Step 2 put the walk's helpers behind a file-local `MaskContext`,
+split SQ18's and SQ19's lettered asserts into `SUBCASE`s, placed `SelectionMaskVisit` above `SelectionMaskScratch`'s
+E.1.4 comment, and widened the test file's header to SQ1–SQ20. Step 3 turned the shared gate-scene opener into an
+`F11GateScene` struct that `REQUIRE`s the paddles to be the hull's child and the root to hold exactly one child. Step 4
+gave `pendingReveal` its own member block and made I435's camera reference `const`. The code-review round, the
+sabotage pass and the final gate added SQ21–SQ23, PK45, I440, I441 and `e21dba8`, which the plan does not hold.
+
+**The plan's corrections to the spec (A1–A7).** The spec's "case 12" is the un-numbered D9-table case at
+`picking_test.cpp:765`, left untouched (A1). `pickAt` had five callers, I378 among them, and step 3 edited all five
+(A2). `.claude/rules/editor.md`'s promotion sentence assumed `pickAt` returns an `Entity`, but D4 needs `isPoint` from
+the same pick, so `pickAt` returns the `PickResult` and the sentence is reworded (A3). The click's tail became
+reachable at tier 1 through `clickAt`, and I436's comment says so (A4). E.1.4's "a set capped at 256" no longer
+bounds the mask's instances: the cap counts selected entities, and the instances are a subset of what the forward
+pass draws (A5). `isDescendantOf` already was the "inside `R`" walk, and every new name was unused (A6). The counts
+were re-measured (A7).
+
+**What was deliberately left out, and which task holds each.**
+- A recorded instance root, or any scene or prefab format change: the phase's non-goal, with prefab overrides and
+  nesting in `docs/future-roadmap.md`. A model nested under an organising entity therefore promotes to the organiser,
+  its own root a Hierarchy click away (G9, validation row 12).
+- Promotion in the Hierarchy (a Hierarchy click selects its own row), a third click that goes a level deeper or back
+  up, box selection, selection undo, picking in Play, and the outline's style and the marker's look. The Create
+  menu's reveal keeps clearing the search.
+- Delete from the viewport: F.1.3.
+- The reach walk's worst case (G1) and a deferred reveal that fires after the query clears (G3): unowned handoffs in
+  `docs/08`.
+- Accepted and recorded, not filed: the mask's instance count is bounded by the forward pass, not by 256 (G2); the
+  root's gizmo can own a second click on a pixel under its handles (G4); a part whose mesh is still loading and a
+  mesh-less inner node's disc select themselves (G5); `clickAt` is public and carries no Play check, its one production
+  caller sitting behind `onDraw`'s `!inPlay` (G6); `pendingReveal` is `[stop:frame]`, though a test can set it between
+  ticks (G7).
+
+**The sentences that govern new work** (in `.claude/rules/editor.md`'s "Viewport picking" section,
+`.claude/rules/render.md` and `.claude/rules/tests.md`).
+- `pickAt` returns the whole `PickResult`, and the click's tail is `clickAt`: one `pickAt`, one `pickClickTarget`, one
+  `applyPickAction`, in that order (I436, I440). A disc never promotes, and the drops read the raw hit's `.entity`.
+- A viewport click's target reaches the Hierarchy through `pendingReveal`, `takeRevealRequest` and `revealPicked`,
+  which keeps the search (I438).
+- The mask outlines each selected entity's reach, emits each instance once with the primary's reach first, decides
+  the marker per selected entity, and caps selected entities, never reached ones.
+- A case outside every `#if` names nothing defined inside one, and a function-local constant initialised by a cast is
+  `constexpr auto`.
+
+**Validation and sabotage status.** macOS **12 / 12** executable rows (2026-12-01, Release at `48fdb52`, two 1×
+external displays; the final head differs from it by one test line), none NOT EXECUTABLE; Windows and Linux unrun.
+Seen beside the rows, not failures: row 1's F frames the whole boat, both oars in view, but leaves it 453 × 239 points
+of the 1834 × 1048 view — F's existing distance rule, which this task does not change, so the row's "fills the view"
+overstated it; row 6 lost one Cmd-click of about sixty, and the retry and four more on the same pixel with the same
+selection each toggled exactly; row 11's frames over 19.3 ms, as above. Sabotage: as above.
+
+**Case ids claimed:** PK38–PK45, SQ15–SQ23, I438–I441 (I435, I436 and I378 edited): 21 new doctest cases. Next free:
+PK46, SQ24, I442.
+
+**Build & dependency impact:** no new target, dependency or file; `ctest -N` unchanged at 234 (221 shader-tools-OFF,
+107 reflect-tools-OFF), and no guard figure moves. doctest 2064 / 2699 / 447 / 52 / 77 / 14 / 28 (`aero_tests` +9,
+shell +8, ImGui +4); reflect-tools-OFF `aero_tests` 2032, shader-tools-OFF 1924.

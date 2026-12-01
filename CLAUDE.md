@@ -10,19 +10,21 @@ Two platform matrices, never to be conflated: the **editor** runs on macOS/Windo
 
 ## Current state — read this first
 
-**Phase F (Editor Workflow) is IN PROGRESS — one task of fifteen merged.** F.1.1, per-triangle picking (#142,
-`4be43b1`, 2026-11-29, macOS 8 / 8): a click selects the surface under the cursor. A box broadphase is followed by each
-box's triangles, copied from the cooked mesh at load and kept in the scene-asset ledger; the nearest hit wins, with
-sides that follow the renderer's material resolution and cull. Primitives go through the now-public
-`aero/render/primitive_geometry.hpp`, and every viewport pick through `pickAt` (I436). F.1.1 also committed the gate
-project, `samples/phase-F-workflow/`. Since #141 (`56b4f75`), vcpkg builds kubazip from an overlay port,
+**Phase F (Editor Workflow) is IN PROGRESS — two tasks of fifteen merged.** F.1.1, per-triangle picking (#142,
+`4be43b1`, 2026-11-29, macOS 8 / 8): a click selects the surface under the cursor — a box broadphase, then each box's
+triangles, kept in the scene-asset ledger — and F.1.1 committed the gate project, `samples/phase-F-workflow/`. F.1.2,
+whole-model selection (#143, `961894f`, 2026-12-01, macOS 12 / 12), Story 2's first task, ran ahead of Story 1's
+remaining three: one click on a model selects the whole model, its outermost ancestor, outlined whole; a second click
+selects the part under the cursor; and every viewport click that selects is revealed in the Hierarchy, its search
+kept. `pickAt` returns the `PickResult`, and the click's tail is `ViewportPanel::clickAt` (I436, I440). Since #141
+(`56b4f75`), vcpkg builds kubazip from an overlay port,
 `cmake/vcpkg-ports/kubazip/`, because upstream rewrote its history and moved its tags (R41). The overlay goes only with
 a baseline bump to vcpkg `504152f3f` or later. **Phase 4 (Scripting) is COMPLETE**, gate met 2026-11-15 on macOS
 (`samples/phase-4-scripting/VALIDATION.md`; Windows and Linux pending): the quickjs-ng VM, the `engine` namespace and
 its `.d.ts`, esbuild bundling, bytecode, hot reload, `ScriptComponent`, the entity, input and prefab APIs, the C++ SDK,
 and play-in-editor with an exact restore. Each task's history is in `docs/10`; R21, R23, R24, R25 and R31 stay open in
 `docs/08`. **Next: F.1.3 (Delete from the viewport and the Edit menu), then F.2.1 and F.3.1, Story 1's remaining tasks
-in its order (`docs/tasks/phase-F.md`). Phase G (3D Physics) follows Phase F — five epics, seventeen tasks and a
+in its order; Story 2 continues with F.1.4, F.1.5 and F.2.2 (`docs/tasks/phase-F.md`). Phase G (3D Physics) follows Phase F — five epics, seventeen tasks and a
 four-story map in `docs/tasks/phase-G.md`, Story 1's tasks in the order G.1.1, G.2.1, G.2.2, G.4.1. Phase 5 (Export &
 Ship a Game) follows Phase G, starting with its own Step 0a — a `## Stories` section in `docs/tasks/phase-5.md`, gate
 first.**
@@ -80,7 +82,7 @@ and Phase 5, and its Notion `Phase #` is `4.75`.
 | **Phase E gate** | Open a project and land in the scene you were last editing, on a lit grid floor under a sky; create a Cube from the menu, drop a material on it and see it shade; aim a spot light with a visible gizmo; rename, move and delete assets without leaving the editor. Gate artifact: `samples/phase-E-editor/`. |
 | **Phase 4** — Scripting | **COMPLETE, gate met 2026-11-15.** All seven epics closed and every task merged and macOS-validated: Epic 4.1 — 4.1.1 (#123) and 4.1.2 (#124); Epic 4.2 — 4.2.1 (#125) and 4.2.2 (#126); Epic 4.3 — 4.3.1 (#127), 4.3.2 (#129), 4.3.3 (#130) and 4.3.4 (#131); Epic 4.4 — 4.4.1 (#132), 4.4.2 (#133), 4.4.3 (#134), 4.4.4 (#135) and 4.4.5, the small TypeScript game (#140); Epic 4.5 — 4.5.1 and 4.5.2 together (#136); Epic 4.6 — 4.6.1 with 4.7.1 (#137); Epic 4.7 — 4.7.1 (#137), 4.7.2 (#138), and 4.7.3 and 4.7.4 together (#139). Every story's demo passed on a build of `main`. Windows/Linux rows pending for every task (`docs/08`'s validation debt). |
 | **Phase 4 gate** | Press Play in the editor: hot-reloaded TS or native C++ drives entities; press Stop: the scene restores exactly. **Met 2026-11-15** on macOS, 3 / 3 gate lines, none NOT EXECUTABLE (`samples/phase-4-scripting/VALIDATION.md`). Gate artifact: `samples/phase-4-scripting/` (the two-language demo). |
-| **Phase F** — Editor Workflow | **IN PROGRESS.** F.1.1 merged 2026-11-29 (#142, `4be43b1`), macOS 8 / 8; it committed the gate project. Story 1 continues with F.1.3, F.2.1, F.3.1. Epics F.1 (viewport selection & orientation), F.2 (window, menus & panels), F.3 (assets & scenes), F.4 (iteration speed) — 15 tasks, cut into four stories in `docs/tasks/phase-F.md`. |
+| **Phase F** — Editor Workflow | **IN PROGRESS.** Two of fifteen tasks merged: F.1.1 2026-11-29 (#142, `4be43b1`), macOS 8 / 8, which committed the gate project, and F.1.2 2026-12-01 (#143, `961894f`), macOS 12 / 12, Story 2's first task. Story 1 continues with F.1.3, F.2.1, F.3.1. Epics F.1 (viewport selection & orientation), F.2 (window, menus & panels), F.3 (assets & scenes), F.4 (iteration speed) — 15 tasks, cut into four stories in `docs/tasks/phase-F.md`. |
 | **Phase F gate** | Open the editor and it fills the screen; drag a model in from the file manager and it imports; click the object under the cursor, even one behind another object's bounding box, and delete it with the Delete key; select a camera and see what it sees; create a script and a second scene from the browser and switch scenes from the breadcrumb; save a script while the game plays and see the change at once. Gate artifact: `samples/phase-F-workflow/` (its project committed by F.1.1). |
 | **Phase G** — 3D Physics | **After Phase F, planned 2026-11-16, not started.** Epics G.1 (physics core: Jolt behind `engine/physics`), G.2 (bodies & colliders in the scene), G.3 (physics for gameplay), G.4 (physics in the editor), G.5 (sample & SDK) — 17 tasks, cut into four stories in `docs/tasks/phase-G.md`. No physics code exists yet: `engine/physics/` holds a `.gitkeep` and Jolt is not in `vcpkg.json`. |
 | **Phase G gate** | In the editor, give a cube a Rigid Body and a collider and see the collider drawn around it; press Play and it falls, lands on the floor and comes to rest; a ball pushed by a script knocks over a stack of crates; a character walks up a ramp and stops at a wall; a door swings on its hinge when the character pushes it; a script hears a trigger volume and finds a crate with a raycast; press Stop and the scene restores exactly; and the same scene runs as a native C++ game. Gate artifact: `samples/phase-G-physics/`. |
@@ -95,14 +97,13 @@ and Phase 5, and its Notion `Phase #` is `4.75`.
 
 ### Test inventory — measured, never remembered
 
-**After F.1.1 (#142)**, measured on both presets and on fresh build directories at `1f3390a` (the merge's second
-parent). The merge also carries #141's overlay, which moves only the audio and probes figures, measured on `main` at
-`4be43b1`.
+**After F.1.2 (#143)**, measured on both presets and on fresh build directories at `e21dba8` (the merge's second
+parent), with both reduced configurations configured fresh.
 
 | Measurement | Value |
 |---|---|
 | `ctest -N` | **234** in both presets; **221** shader-tools-OFF (exactly the 13 `shaderc.*` removed), **107** reflect-tools-OFF (120 `reflect-gen.*`, four doctest binaries and `typescript.clean` / `typescript.broken` / `typescript.sample` removed), nothing added in either; `cooker.*` **81 / 81 / 81**; an `AERO_SDK` tree is 234 + 6 (`sdk.*`), and `ctest --preset macos-sdk` selects those six |
-| doctest, seven binaries | **2055 / 2691 / 443 / 52 / 77 / 14 / 28** (`aero_tests` +1: PB16; shell +40: TR1–TR16, LG27–LG31, PK24–PK37, FW1–FW6, TR15 skipped by default; ImGui +3: I435–I437; no component); reflect-tools-OFF `aero_tests` **2023**, shader-tools-OFF **1915** |
+| doctest, seven binaries | **2064 / 2699 / 447 / 52 / 77 / 14 / 28** (`aero_tests` +9: SQ15–SQ23; shell +8: PK38–PK45, TR15 still skipped by default; ImGui +4: I438–I441; no component); reflect-tools-OFF `aero_tests` **2032**, shader-tools-OFF **1924** |
 | guards | math **688**, platform **100**, rhi **200**, scene **100**, golden-rule **202**, project-no-delete **A=10 B=120** (2 permitted), audio **11-3-77**, probes **7-79**, script **182-100-20** |
 | `git ls-files` | `editor/src/*.cpp` **120**, `editor/include/aero/editor/*.hpp` **89** |
 
@@ -126,7 +127,7 @@ two in `editor/src` B, and `play_recovery.cpp`'s entry in Check A its A. 4.4.5 a
 no guard moved; `typescript.sample` moved `ctest -N` alone. F.1.1 made the private `src/primitives.hpp` the public
 `primitive_geometry.hpp`, which moved platform, scene and script's public-header figure (not rhi or golden-rule),
 and its four new C-family files moved math and, with `pick_geometry.cpp`, B. #141's two `.cmake` files moved audio's
-and probes' last figures.
+and probes' last figures. F.1.2 added no file and no target, and no guard moved.
 
 How to measure and compare these figures: `.claude/rules/tests.md`.
 

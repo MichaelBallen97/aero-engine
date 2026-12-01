@@ -442,12 +442,22 @@ a **human mouse/keyboard pass** recorded per OS in `editor/VALIDATION.md`.
   `viewport_panel.cpp` names anything but `target->colorTexture()`, because the defect it prevents is
   invisible to every pass this project can run locally.
 
-## Viewport picking (task F.1.1)
+## Viewport picking (tasks F.1.1, F.1.2)
 
 - **Every viewport pick reads `ViewportPanel::pickAt`'s one `PickRequest`**, the click and both drop paths alike, and
   I436 pins it by source text. A change that needs a second pick site updates I436 in the same commit, with its
-  reason. Whole-model selection (F.1.2) promotes the returned `Entity` after the pick; it does not ask the pick a
-  second question.
+  reason. **`pickAt` returns the whole `PickResult` (F.1.2), and the click's tail is the public
+  `ViewportPanel::clickAt`: one `pickAt`, then one `pickClickTarget`, then one `applyPickAction`, in that order** (I436;
+  I440 counts the one `pickAt(` in its body). The click asks the pick one question; promotion is `pickClickTarget`'s,
+  on the answer: a mesh hit promotes to its outermost ancestor, a disc (`isPoint`) never does (D4). Both drop paths
+  read the raw hit's `.entity`, never a promoted one, so a dropped material lands on the part under the cursor (I439).
+- **A viewport click's target reaches the Hierarchy through one channel (F.1.2).** `clickAt` records the entity it
+  selected in `pendingReveal` (`[stop:frame]`) after the apply, so a removing click or a miss records nothing.
+  `EditorApp` takes it with `takeRevealRequest()`, on its own statement right after `drawShellUi`, in the tick that
+  recorded it, and hands it to `HierarchyPanel::revealPicked`, which moves the Shift anchor and sets the reveal target
+  and nothing else: the tree walk opens the ancestors (never the row itself) and scrolls the row into view, and a
+  search query defers the reveal until the tree is shown again (I438). Unlike the Create menu's `revealEntity`, it
+  keeps the query.
 - **`lastImageSizePoints` is latched before `updatePick` runs in `onDraw`**, so a click converts the cursor with this
   frame's image size. Written after it, a resize frame's click would read the previous frame's size, and only the
   disc radius (screen space) would notice. I436's row 5 pins the order.

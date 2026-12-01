@@ -75,7 +75,7 @@ Decisions deliberately deferred until there is data or the relevant phase arrive
 Work a task found, measured or declined that no task in `docs/tasks/` owns yet. The list moved here from
 `CLAUDE.md`'s state block on 2026-10-26, where a pointer to this section remains.
 
-**NINETY-NINE UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
+**ONE HUNDRED AND ONE UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
 "NINE" over a list that already held thirteen, because two "smaller" items, the exposure clause and
 `FillMode::Line` were never counted. Handoffs recorded in their own paragraphs in `CLAUDE.md`'s state block (fact
 4's four permitted cases, the inspector-row gap, the closed `File` section, E.1.1's fired thick-line handoff) are
@@ -329,6 +329,17 @@ not repeated here.
   every box the ray enters; the largest local model measured, 43,392 triangles, costs 58.8 µs per click and 515.6 µs
   at worst in Release (TR15). The trigger is a recorded Release click over one 60 Hz frame (16.7 ms) on a model the
   editor must handle; TR15, run with `--no-skip` and `AERO_PICK_BENCH_MODEL`, is the instrument. No task owns it.
+- **The selection mask's reach walk re-walks shared subtrees** (F.1.2, its plan's G1) — each selected entity walks
+  its whole reach and each instance is emitted once, but a selection holding nested mesh-less entities walks the
+  subtrees they share once per selected root: up to cap × N visits over a subtree of N entities, and about N × depth
+  in the realistic case, a Hierarchy range-select over an expanded imported model. Measured on the 73-entity figure selected whole (validation row 11, Release): the
+  mask pass costs about 75 µs per frame, 475 µs at worst. If a measured frame regresses, memoise each walked root's
+  subtree answer in the visit marks. No task owns it.
+- **A Hierarchy reveal deferred by a search query fires when the query clears, even after the selection moved on**
+  (F.1.2, its plan's G3) — I340's rule, which the viewport click's reveal now shares with the Create menu's: while a
+  query shows the flat match list the reveal waits, and it lands on its entity when the query is cleared, whatever is
+  selected by then. Clearing `revealTarget` on the Hierarchy's own Select, Toggle and Range arms would fix both, and
+  changes 2.2.1's and E.5.2's behaviour. No task owns it.
 
 ---
 
@@ -522,6 +533,14 @@ owed by hand on both: the cube behind the oars' box, the hull and the oar, empty
 Plane from below and above, Double sided applied both ways, a material drop on the cube, a skinned figure (a local
 asset), and clicks across a large local model. PR #142's CI run (`46252741415`, 6 / 6 green on its first attempt) is
 TR1–TR16's, LG27–LG31's, PK24–PK37's, FW1–FW6's and I435–I437's first run on MSVC, libstdc++, D3D12 and Vulkan.
+
+**F.1.2 OWES A WINDOWS PAGE AND A LINUX PAGE.** No manual pass has run off macOS, and all twelve of the page's rows
+are owed by hand on both: the whole-boat click and F, a second click on the hull and on the oars, the cube, Ctrl- and
+Shift-clicks on the model and on its parts, a light nested under the boat, the Hierarchy's scroll and kept search, a
+material drop on the oars, the three local models (a local asset each) with the frame cost, and a model under an
+organising entity. Rows 5 and 10 are the only witnesses of sabotage seeds S33 (the click's modifiers swapped) and
+S32 (the drop's accept-time peek promoted). PR #143's CI run (`46627313111`, 6 / 6 green on its second attempt; the first lost its macOS job, which no hosted runner acquired) is PK38–PK45's, SQ15–SQ23's and
+I438–I441's first run on MSVC, libstdc++, D3D12 and Vulkan.
 
 **METHOD TRAPS FOR DRIVING THE EDITOR, ALL MEASURED.** A pending TCC prompt stalls the editor to ~0.2% CPU
 with a window that **NEVER RENDERS** (a black capture); the prompts **CASCADE**, one per bundle identity, and

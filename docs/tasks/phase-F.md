@@ -34,8 +34,8 @@ looking at and remove it with the Delete key, so that the first minute of work n
 - Given a project is open and the Assets panel shows a folder, when I drag a model file from the file manager onto the
   panel, then a copy of the file appears in that folder and imports as if it had been placed there on disk.
 - Given a cube standing behind an imported model whose bounding box covers it on screen, when I click a pixel of the
-  cube, then the cube is selected, and when I click a pixel of the model, then the model's part under the cursor is
-  selected.
+  cube, then the cube is selected, and when I click a pixel of the model, then the whole model is selected, and a
+  second click selects the part under the cursor.
 - Given an entity selected by a click in the viewport, when I press Delete or Backspace, or choose Edit ▸ Delete, then
   the entity is removed exactly as the Hierarchy's Delete removes it, and one Undo brings it back.
 Demo: `samples/phase-F-workflow/` — start the editor and see it fill the screen, drag the sample's model file in from
@@ -149,6 +149,18 @@ Subtasks:
 - The second click: a hit inside the selected root's subtree selects the hit entity; modifier-clicks (add, toggle) keep their meaning under promotion
 - A selected root with no mesh of its own outlines its whole subtree, frames it with F, and puts the gizmo at its own transform
 - The Hierarchy shows the promoted selection: the root's row is selected and revealed, without expanding the subtree
+**Outcome:** a click on a model selects the whole model, and a second click on a part of it selects that part. The
+whole object is the hit's outermost ancestor through parent links (`outermostAncestor`): a scene records no instance
+root, so a model nested under an organising entity promotes to the organiser. `pickClickTarget` decides each click
+from the hit and the selection: a plain click selects the model unless it or anything under it is already selected,
+and then the part; Cmd/Ctrl toggles and Shift adds, the model or the part by the same rule; an icon or disc hit
+selects its own entity and never promotes. `pickAt` returns the whole `PickResult` and the click's tail is
+`ViewportPanel::clickAt`; the drops keep the raw hit, so a material dropped on an oar lands on the paddles. A selected
+top-level entity outlines its whole subtree, and any other selected entity its own mesh, or its subtree when it has
+none; the gizmo and F already followed the root. Every viewport click that selects reveals its target in the
+Hierarchy: its ancestors open, its row scrolls into view, and the search is kept. Dropping the local models adds 19
+(`Boat.fbx`), 2 (`black_leather_chair.gltf`) and 73 (`passive_marker_man.fbx`) entities, and selecting the 73-entity
+figure whole costs about 75 µs per frame in the selection-mask pass in Release (0.2 µs with nothing selected).
 
 ### F.1.3 Delete from the viewport and the Edit menu · P0 · S · depends: 2.2.1, 2.2.3, 2.4.2
 _(Measured: `hierarchy_panel.cpp` is the only place `ImGuiKey_Delete` / `ImGuiKey_Backspace` are read, under

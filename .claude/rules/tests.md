@@ -377,5 +377,14 @@ eye sits at distance 0, all of them hit, and the lowest index wins. `ViewportPan
 (`docs/08`). A case that needs a pick states what the pick hits, in a form that holds in both builds, and a case's OFF
 arm runs only in `reduced.sh`, so run it after a pass that adds cases: it caught I378 before Ship.
 
+**A CASE OUTSIDE EVERY `#if` NAMES NOTHING DEFINED INSIDE ONE (F.1.2).** `imgui_layer_test.cpp` keeps whole groups of
+cases, with their file-scope constants, inside `#if AERO_SHADER_TOOLS_ENABLED` blocks. I439, written outside every
+guard to run in both builds, named such a block's `MATERIAL_KIND`, and the shader-tools-OFF build failed to compile
+with every CI lane green: no lane builds that configuration, and only the final gate's `reduced.sh shader` saw it. A
+case outside the guards declares what it needs, or uses a file-scope name declared outside them (`PREFAB_KIND`), under
+a name of its own: a second `MATERIAL_KIND` collides in the ON build. A function-local constant initialised by a cast
+is `constexpr auto`: `modernize-use-auto` checks locals only, so the file-scope spelling copied into a function fails
+clang-tidy.
+
 **THE ASSET BROWSER DOES NOT DRAW AT 320x180 WITH THE CONSOLE VISIBLE (4.4.4).** A GPU-tier case that needs the browser's
 seams to apply hides the Console and turns the watcher off, as `openSavePrefabApp` and `e63AssetsApp` do.
