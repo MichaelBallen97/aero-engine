@@ -11,6 +11,7 @@
 #include <aero/editor/gizmo_style.hpp>  // task E.1.5: GizmoStyle, for the read-back seam
 #include <aero/editor/panel.hpp>
 #include <aero/editor/pick_geometry.hpp>      // task F.1.1: PickGeometryLookup, borrowed by the pick
+#include <aero/editor/picking.hpp>            // task F.1.2: PickResult and PickTarget, by value below
 #include <aero/editor/play_session.hpp>       // task 4.7.1: GameImageRect
 #include <aero/editor/scene_bounds.hpp>       // task 3.1.5: MeshBoundsLookup, borrowed by the three consumers
 #include <aero/editor/selection_overlay.hpp>  // task 2.3.2: OverlaySegment, for the scratch member
@@ -272,8 +273,21 @@ public:
     // mesh bounds. Public so the DRAIN asks the identical question the accept-time peek asked -- which
     // is what makes the seam below and a real drop indistinguishable downstream, and is why no picked
     // entity is carried across frames in a member. Since task F.1.1 the click asks it too, so every pick
-    // the panel makes reads one PickRequest.
-    [[nodiscard]] Entity pickAt(const World& world, Vec2 ndc) const;
+    // the panel makes reads one PickRequest. Since task F.1.2 it returns the whole PickResult, so the click reads
+    // `isPoint` from the same pick (D4) instead of asking a second question; both drop paths read `.entity`, the
+    // raw hit, and never promote.
+    [[nodiscard]] PickResult pickAt(const World& world, Vec2 ndc) const;
+
+    // task F.1.2: the click's TAIL -- one pick, one decision, one Selection call -- and the target it applied.
+    // updatePick calls it once a press-and-release passes its gate (the slop, the image rect, no gizmo and no camera
+    // gesture), and only outside Play (onDraw's `!inPlay`); tests call it directly, since nothing in tests/ drives
+    // that gate deterministically. I436 pins both the call and this body as source text.
+    PickTarget clickAt(const World& world, Selection& selection, Vec2 ndc, bool ctrlOrCmd, bool shift);
+
+    // task F.1.2 (D5): the last click's target when the click left it selected, else Entity{}. EditorApp takes it right
+    // after drawShellUi and hands it to the Hierarchy. A plain Entity rather than an optional, so the exchange leaves
+    // nothing engaged (editor-invariants.md, E.4.3).
+    [[nodiscard]] Entity takeRevealRequest() noexcept { return std::exchange(pendingReveal, Entity{}); }
 
     // The drop one-shot, drained by tick(). The panel RECORDS and never acts: nothing here mutates the
     // World or the Selection, which is what keeps AcceptDragDropPayload's frame semantics from
@@ -463,6 +477,10 @@ private:
     bool pickArmed = false;                      // LMB went down on the image with no camera gesture
     Vec2 pickPressPos{};                         // where, in POINTS -- for the slop test
     std::vector<OverlaySegment> overlayScratch;  // caller-owned, cleared and reused every frame (D6)
+
+    // task F.1.2 (D5): written by clickAt -- inside drawShellUi, never in Play -- and taken by EditorApp right after
+    // drawShellUi in the same tick, so it never crosses one.
+    Entity pendingReveal{};  // [stop:frame]
 
     // Task 2.3.3.
     // task E.6.2 (D3): EditorApp's tool state, re-handed every tick by setToolState; never owned, never copied.

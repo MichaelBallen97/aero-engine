@@ -91,6 +91,17 @@ public:
         revealTarget = entity;
         searchText.clear();  // task E.6.3 (D6): a revealed row must be VISIBLE, so a create leaves the flat list
     }
+    // task F.1.2 (D5): called by EditorApp with a viewport click's target. The Shift-range anchor moves to it, and the
+    // next TREE walk opens its ancestors -- never its own row -- and scrolls its row into view when it is not visible,
+    // exactly as revealEntity's reveal does. Unlike revealEntity it KEEPS the search text: while a query is set the
+    // flat list shows the match, and the tree reveal waits for the first tree walk (I340). A later reveal replaces this
+    // one.
+    void revealPicked(Entity entity) noexcept {
+        rangeAnchor = entity;
+        revealTarget = entity;
+    }
+    // task F.1.2: the Shift-range anchor -- the row a Shift-click in this panel extends from.
+    [[nodiscard]] Entity selectionAnchor() const noexcept { return rangeAnchor; }
 
     // ---- task E.6.3: the search field's seam and the draw record (D14) ----------------------------------------
     // The SEAM writes the query the field would hold. It lives ONE tick: the next draw applies it only while the field
@@ -182,8 +193,9 @@ private:
     // or defensively dropped in phase 1 if that release is ever missed (E24-style: see onDraw).
     Entity deferredSelectTarget{};  // [stop:clear]
     // Review round 2, Gap 2: the just-created/duplicated entity a collapsed ancestor must open to
-    // reveal. `revealTarget` is set by applyPending (Create Child, Duplicate) or by revealEntity
-    // (EditorApp's create drain) and consumed (turned into `revealPath`, the
+    // reveal. `revealTarget` is set by applyPending (Create Child, Duplicate), by revealEntity
+    // (EditorApp's create drain) or by revealPicked (the viewport click's reveal, drained by EditorApp after
+    // drawShellUi, which a live search query defers to the first tree walk) and consumed (turned into `revealPath`, the
     // ancestor chain, then cleared) by the first TREE walk -- at the earliest one frame after creation, since the
     // entity does not exist yet during the frame that creates it (drawTree runs before applyPending,
     // D12's phase order). drawTree runs only while the ##tree child is visible, and only its TREE walk takes

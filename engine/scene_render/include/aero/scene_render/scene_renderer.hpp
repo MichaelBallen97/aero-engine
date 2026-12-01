@@ -82,12 +82,23 @@ struct RenderViewScratch {
                                                  const render::CameraView* cameraOverride = nullptr,
                                                  const AssetBindingTable* bindings = nullptr);
 
+// task F.1.2: one entity's visit within ONE buildSelectionMaskSet call, indexed by Entity::index. `epoch` names the
+// call that wrote it; any other value means "not visited by this call". Value-initialised, it reads "not visited".
+struct SelectionMaskVisit {
+    std::uint32_t epoch = 0;
+    bool outlined = false;  // the first visit emitted at least one instance for this entity
+};
+
 // task E.1.4 -- reusable scratch so the walk allocates nothing after warm-up (RenderViewScratch's own
 // contract). Owned by the CALLER; cleared on entry to every buildSelectionMaskSet call.
 struct SelectionMaskScratch {
     std::vector<render::MeshInstance> secondary;
     std::vector<render::MeshInstance> primary;
     std::vector<Entity> withoutGeometry;
+    // task F.1.2 (D3): the reach walk's state -- reused like the three above, never shrunk.
+    std::vector<Entity> walk;                // the explicit DFS stack (misc-no-recursion); cleared per reach
+    std::vector<SelectionMaskVisit> visits;  // Entity::index -> this call's visit; grown on demand
+    std::uint32_t epoch = 0;                 // advanced once per call; 0 is never a live epoch
 };
 
 // The three spans VIEW `scratch` and are valid only while it outlives them and is not re-used for
@@ -95,13 +106,15 @@ struct SelectionMaskScratch {
 struct SelectionMaskSet {
     std::span<const render::MeshInstance> secondary;
     std::span<const render::MeshInstance> primary;
-    // Selected entities that produced NO instance at all: no Transform, no MeshRenderer, an
-    // unresolvable mesh GUID, or a meshIndex matching zero submeshes. THE MARKER LIST, and the ONLY
-    // source for it (D11) -- deriving it a second way lets an entity be neither outlined nor markered
-    // on any frame the two disagree, which is visually "unselected" with every automated observable
-    // green.
+    // Selected entities whose REACH produced no instance (task F.1.2: see buildSelectionMaskSet): no Transform
+    // or MeshRenderer anywhere in it, an unresolvable mesh GUID, or a meshIndex matching zero submeshes. THE
+    // MARKER LIST, and the ONLY source for it (D11) -- deriving it a second way lets an entity be neither
+    // outlined nor markered on any frame the two disagree, which is visually "unselected" with every automated
+    // observable green.
     std::span<const Entity> withoutGeometry;
-    std::uint32_t skippedOverCap = 0;    // selected entities past `entityCap`; neither outlined nor markered
+    // Selected live entities past `entityCap`: not walked and no marker of its own, yet still outlined when a
+    // walked reach covers it; counted so it is not silent.
+    std::uint32_t skippedOverCap = 0;
     std::uint32_t unresolvedMeshes = 0;  // informational; the editor's ledger owns the user-facing message
     std::uint32_t unresolvedMaterials = 0;
 };
@@ -112,19 +125,29 @@ inline constexpr std::size_t DEFAULT_SELECTION_MASK_ENTITY_CAP = 256;
 // entity through the SAME three arms buildRenderView uses -- which is why this lives in
 // scene_renderer.cpp beside it rather than in a file of its own.
 //
-// Per entity, capped at `entityCap`:
+// task F.1.2 -- THE REACH. A selected entity outlines more than itself: its reach is its whole subtree
+// (itself included) when it has no parent, so selecting a model's root outlines the model; otherwise it
+// is the entity alone when it has geometry of its own, else its subtree (an inner empty outlines what
+// it holds). The three arms below apply to each REACHED entity. Every entity is emitted AT MOST ONCE
+// per call, whichever walk reaches it first, and the primary's reach is walked first so everything it
+// reaches lands in `primary` whatever the selection order. The engine does not learn what "a model" is:
+// "top-level" is "has no parent".
+//
+// Per selected entity, capped at `entityCap` -- the cap counts SELECTED live entities, never reached ones:
 //   * dead / null handle               -> skipped SILENTLY, and the cap counter does NOT advance
 //                                         (2.3.2's A7 rule, verbatim: a stale handle must not consume
 //                                         another entity's budget)
-//   * no Transform, or no MeshRenderer -> withoutGeometry. THE Transform CLAUSE IS NOT DEFENSIVE:
+//   * reach emits nothing              -> withoutGeometry, once per SELECTED entity, in selection order
+// Per reached entity (the entity itself is the first one reached):
+//   * no Transform, or no MeshRenderer -> no instance. THE Transform CLAUSE IS NOT DEFENSIVE:
 //                                         buildRenderView walks each<Transform, MeshRenderer>, so such
-//                                         an entity is NOT DRAWN by the forward pass and must get a
-//                                         marker rather than an outline that can never appear
+//                                         an entity is NOT DRAWN by the forward pass
 //   * MeshRenderer with an INVALID mesh -> ONE primitive instance, its material resolved by
 //                                         buildRenderView's own rule (task E.5.1 -- the mask's cull mode
 //                                         depends on it)
 //   * a resolved binding               -> one instance per submesh matching `meshIndex`
-//   * a reference nothing resolves, or zero matching submeshes -> withoutGeometry, ++unresolvedMeshes
+//   * a reference nothing resolves, or zero matching submeshes -> no instance, ++unresolvedMeshes
+//                                         (counted once per reached entity per call)
 //
 // `palette` is left EMPTY on every instance, and that is a statement about the tree rather than an
 // omission: nothing in scene_render or editor/ fills one (git grep computeJointPalette reaches only

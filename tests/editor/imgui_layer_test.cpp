@@ -31570,7 +31570,7 @@ TEST_CASE("editor: a prefab dropped in the viewport over an entity stays a scene
     const engine::editor::Ray ray = engine::editor::viewportRay(*camera, ndc, viewport->aspect());
     static_cast<void>(
         makeNamedEntity(app->world(), "Under", engine::Transform{.position = ray.origin + ray.direction * 3.0F}));
-    const engine::Entity under = viewport->pickAt(app->world(), ndc);
+    const engine::Entity under = viewport->pickAt(app->world(), ndc).entity;
     REQUIRE(under.valid());
     const std::size_t childrenUnder = app->world().childCount(under);
     const engine::Vec3 expected =
@@ -35239,6 +35239,72 @@ constexpr int F11_MAX_TICKS = 600;
     return t;
 }
 
+// task F.1.2: what the gate project's opening scene gives I435, I438 and I439 -- the four entities, the three click
+// targets' NDCs, and the image the viewport drew (the aspect and size the pick reads).
+struct F11GateScene {
+    engine::Entity cube{};
+    engine::Entity hull{};
+    engine::Entity paddles{};  // the hull's child
+    engine::Entity root{};     // the boat's top-level entity: the hull's parent
+    engine::Vec2 cubeNdc{};
+    engine::Vec2 hullNdc{};
+    engine::Vec2 paddlesNdc{};
+    float aspect = 1.0F;
+    engine::Vec2 sizePoints{};
+};
+
+// Opens main.scene.json, waits for the model's one ready entry and mesh binding, checks the 5,184 pick bytes, sets
+// the camera to the defaults, ticks the frame that latches the image rect, and reads the entities and the NDCs.
+[[nodiscard]] F11GateScene f11OpenGateScene(engine::editor::EditorApp& app, engine::editor::ViewportPanel& viewport,
+                                            const std::string& root) {
+    app.requestOpenScene(root + "/scenes/main.scene.json");
+    REQUIRE(app.tick());
+    int ticks = 0;
+    while (ticks < F11_MAX_TICKS && !(app.sceneAssetReadyCount() == 1U && app.sceneAssetMeshBindingCount() == 1U)) {
+        REQUIRE(app.tick());
+        ++ticks;
+    }
+    REQUIRE(app.sceneAssetReadyCount() == 1U);
+    REQUIRE(app.sceneAssetMeshBindingCount() == 1U);
+    REQUIRE(app.sceneAssetPickGeometryBytes() == F11_PICK_BYTES);
+
+    engine::editor::EditorCamera& camera = *app.viewportCamera();
+    camera.setProjectionMode(engine::editor::ProjectionMode::Perspective);
+    camera.setPivot(engine::editor::DEFAULT_PIVOT);
+    camera.setYaw(engine::editor::DEFAULT_YAW_RADIANS);
+    camera.setPitch(engine::editor::DEFAULT_PITCH_RADIANS);
+    camera.setDistance(engine::editor::DEFAULT_DISTANCE);
+    REQUIRE(app.tick());  // the frame that latches the image rect and the aspect the pick will read
+    const engine::editor::GameImageRect rect = viewport.gameImageRect();
+    REQUIRE(rect.valid);
+
+    F11GateScene gate;
+    gate.aspect = viewport.aspect();
+    gate.sizePoints = engine::Vec2{rect.max.x - rect.min.x, rect.max.y - rect.min.y};
+    const engine::World& world = app.world();
+    gate.cube = entityNamed(world, "Cube");
+    gate.paddles = entityNamed(world, "paddles");
+    world.eachEntity([&](engine::Entity entity) {
+        if (!gate.hull.valid() && world.name(entity) == "boat-row-large" && world.parent(entity).valid()) {
+            gate.hull = entity;
+        }
+    });
+    REQUIRE(gate.cube.valid());
+    REQUIRE(gate.paddles.valid());
+    REQUIRE(gate.hull.valid());
+    gate.root = world.parent(gate.hull);
+    REQUIRE(gate.root.valid());
+    REQUIRE_FALSE(world.parent(gate.root).valid());
+    std::size_t rootChildren = 0;
+    world.eachChild(gate.root, [&](engine::Entity) { ++rootChildren; });
+    REQUIRE(rootChildren == 1U);
+    REQUIRE(world.parent(gate.paddles) == gate.hull);
+    gate.cubeNdc = f11Ndc(camera, gate.aspect, F11_CUBE_TARGET);
+    gate.hullNdc = f11Ndc(camera, gate.aspect, F11_HULL_TARGET);
+    gate.paddlesNdc = f11Ndc(camera, gate.aspect, F11_PADDLES_TARGET);
+    return gate;
+}
+
 }  // namespace
 
 TEST_CASE(
@@ -35266,71 +35332,68 @@ TEST_CASE(
         MESSAGE("the opening click needs a renderer and a scene reader; neither is available in this build");
         CHECK(app->sceneAssetPickGeometryBytes() == 0U);
     } else {
-        app->requestOpenScene(root + "/scenes/main.scene.json");
-        REQUIRE(app->tick());
-        int ticks = 0;
-        while (ticks < F11_MAX_TICKS &&
-               !(app->sceneAssetReadyCount() == 1U && app->sceneAssetMeshBindingCount() == 1U)) {
-            REQUIRE(app->tick());
-            ++ticks;
-        }
-        REQUIRE(app->sceneAssetReadyCount() == 1U);
-        REQUIRE(app->sceneAssetMeshBindingCount() == 1U);
-        REQUIRE(app->sceneAssetPickGeometryBytes() == F11_PICK_BYTES);
-
-        engine::editor::EditorCamera& camera = *app->viewportCamera();
-        camera.setProjectionMode(engine::editor::ProjectionMode::Perspective);
-        camera.setPivot(engine::editor::DEFAULT_PIVOT);
-        camera.setYaw(engine::editor::DEFAULT_YAW_RADIANS);
-        camera.setPitch(engine::editor::DEFAULT_PITCH_RADIANS);
-        camera.setDistance(engine::editor::DEFAULT_DISTANCE);
-        REQUIRE(app->tick());  // the frame that latches the image rect and the aspect the pick will read
-        const engine::editor::GameImageRect rect = viewport->gameImageRect();
-        REQUIRE(rect.valid);
-        const float aspect = viewport->aspect();
-        const engine::Vec2 sizePoints{rect.max.x - rect.min.x, rect.max.y - rect.min.y};
-
+        const F11GateScene gate = f11OpenGateScene(*app, *viewport, root);
+        const engine::editor::EditorCamera& camera = *app->viewportCamera();
         const engine::World& world = app->world();
-        const engine::Entity cube = entityNamed(world, "Cube");
-        const engine::Entity paddles = entityNamed(world, "paddles");
-        engine::Entity hull{};
-        world.eachEntity([&](engine::Entity entity) {
-            if (!hull.valid() && world.name(entity) == "boat-row-large" && world.parent(entity).valid()) {
-                hull = entity;
-            }
-        });
-        REQUIRE(cube.valid());
-        REQUIRE(paddles.valid());
-        REQUIRE(hull.valid());
 
         // Each click target lies clear of the origin's discs (the boat root's and the Environment's), measured from
         // the image the viewport actually drew.
-        const engine::Vec2 origin = f11Ndc(camera, aspect, engine::Vec3::zero());
-        const std::array<engine::Vec3, 3> targets = {F11_CUBE_TARGET, F11_HULL_TARGET, F11_PADDLES_TARGET};
-        for (const engine::Vec3 target : targets) {
-            const engine::Vec2 ndc = f11Ndc(camera, aspect, target);
-            const float dx = (ndc.x - origin.x) * sizePoints.x * 0.5F;
-            const float dy = (ndc.y - origin.y) * sizePoints.y * 0.5F;
+        const engine::Vec2 origin = f11Ndc(camera, gate.aspect, engine::Vec3::zero());
+        for (const engine::Vec2 ndc : {gate.cubeNdc, gate.hullNdc, gate.paddlesNdc}) {
+            const float dx = (ndc.x - origin.x) * gate.sizePoints.x * 0.5F;
+            const float dy = (ndc.y - origin.y) * gate.sizePoints.y * 0.5F;
             const float separation = std::sqrt((dx * dx) + (dy * dy));
             INFO("separation in points: " << separation);
             REQUIRE(separation > 2.0F * engine::editor::VIEWPORT_ICON_HALF_POINTS);
         }
 
         // The anti-vacuity arm: the box rule would pick "paddles" for the cube's click.
-        const engine::Vec2 cubeNdc = f11Ndc(camera, aspect, F11_CUBE_TARGET);
-        const engine::editor::Ray cubeRay = engine::editor::viewportRay(camera, cubeNdc, aspect);
-        const float paddlesEntry = f11BoxEntry(world, paddles, f11PaddlesBox, cubeRay);
-        const float cubeEntry = f11BoxEntry(world, cube, engine::editor::primitiveLocalBounds(0), cubeRay);
-        const float hullEntry = f11BoxEntry(world, hull, f11HullBox, cubeRay);
+        const engine::editor::Ray cubeRay = engine::editor::viewportRay(camera, gate.cubeNdc, gate.aspect);
+        const float paddlesEntry = f11BoxEntry(world, gate.paddles, f11PaddlesBox, cubeRay);
+        const float cubeEntry = f11BoxEntry(world, gate.cube, engine::editor::primitiveLocalBounds(0), cubeRay);
+        const float hullEntry = f11BoxEntry(world, gate.hull, f11HullBox, cubeRay);
         INFO("paddles box entry " << paddlesEntry << ", cube box entry " << cubeEntry);
         CHECK(paddlesEntry > 0.0F);
         CHECK(cubeEntry > 0.0F);
         CHECK(paddlesEntry < cubeEntry);
         CHECK(hullEntry < 0.0F);
 
-        CHECK(viewport->pickAt(world, cubeNdc) == cube);
-        CHECK(viewport->pickAt(world, f11Ndc(camera, aspect, F11_HULL_TARGET)) == hull);
-        CHECK(viewport->pickAt(world, f11Ndc(camera, aspect, F11_PADDLES_TARGET)) == paddles);
+        // The raw picks state the pick, which F.1.2 leaves unchanged: the hit, never the promoted target.
+        CHECK(viewport->pickAt(world, gate.cubeNdc).entity == gate.cube);
+        CHECK(viewport->pickAt(world, gate.hullNdc).entity == gate.hull);
+        CHECK(viewport->pickAt(world, gate.paddlesNdc).entity == gate.paddles);
+
+        // task F.1.2: the click's rule through the click's tail (clickAt), each arm from the selection it names.
+        engine::editor::Selection& selection = app->selection();
+        const auto selectedIs = [&](engine::Entity only) {
+            const std::span<const engine::Entity> now = selection.entities();
+            return now.size() == 1U && now[0] == only;
+        };
+        const auto maskDrawnAfterTick = [&]() {
+            REQUIRE(app->tick());
+            return viewport->sceneForwardRenderer()->lastFrameSelectionMaskDrawn();
+        };
+        selection.clear();
+        // 1. Nothing of the boat selected: the paddles' click takes the whole boat, outlined as one object.
+        const engine::editor::PickTarget first = viewport->clickAt(world, selection, gate.paddlesNdc, false, false);
+        CHECK(first.entity == gate.root);
+        CHECK(selectedIs(gate.root));
+        CHECK(selection.primary() == gate.root);
+        CHECK(maskDrawnAfterTick() == 2U);  // the hull and the paddles, one primitive each
+        // 2. The same part again: the paddles alone.
+        const engine::editor::PickTarget second = viewport->clickAt(world, selection, gate.paddlesNdc, false, false);
+        CHECK(second.entity == gate.paddles);
+        CHECK(selectedIs(gate.paddles));
+        CHECK(maskDrawnAfterTick() == 1U);
+        // 3. The hull while the paddles are selected: the hull alone, without its child paddles.
+        const engine::editor::PickTarget third = viewport->clickAt(world, selection, gate.hullNdc, false, false);
+        CHECK(third.entity == gate.hull);
+        CHECK(selectedIs(gate.hull));
+        CHECK(maskDrawnAfterTick() == 1U);
+        // 4. A top-level entity is its own model: the cube's click is the cube.
+        const engine::editor::PickTarget fourth = viewport->clickAt(world, selection, gate.cubeNdc, false, false);
+        CHECK(fourth.entity == gate.cube);
+        CHECK(selectedIs(gate.cube));
     }
 
     app->requestQuit();
@@ -35343,12 +35406,13 @@ TEST_CASE(
 // ---- task F.1.1 (I436): every viewport pick reads pickAt's one request -------------------------------------------
 TEST_CASE("editor: every viewport pick, the click included, reads pickAt's one request (I436)") {
     // A SOURCE-TEXT PIN, AND IT SAYS SO RATHER THAN IMPLYING BEHAVIOURAL COVERAGE. Nothing in tests/ can synthesise
-    // a mouse click (I118's reason (2)), so updatePick's FIRE tail is reachable from no tier here. The BEHAVIOURAL
-    // cover is I435 for the request's content (on a GPU lane built with shader tools and a scene reader) and
-    // validation rows 1-3 for the click itself. What this pins is the wiring: the panel builds ONE PickRequest, in
-    // pickAt, naming both lookups; the click asks pickAt before it applies the answer; and the image size pickAt
-    // reads was latched earlier in the same onDraw that calls updatePick. It reads no GPU, no scene and no #if, so
-    // it holds in every configuration, including the two where I435 takes its unavailable arm.
+    // a mouse click (I118's reason (2)), so updatePick's arm-and-fire gate (the press, the slop, the image rect, the
+    // gizmo and camera-gesture refusals) is reachable from no tier here. Since task F.1.2 the click's TAIL is the
+    // public ViewportPanel::clickAt, which I435 and I438 call at tier 1; validation rows 1-7 are the gate's
+    // behavioural cover. What this pins is the wiring: the panel builds ONE PickRequest, in pickAt, naming both
+    // lookups; updatePick calls clickAt; clickAt picks once, decides once and applies once, in that order; and the
+    // image size pickAt reads was latched earlier in the same onDraw that calls updatePick. It reads no GPU, no scene
+    // and no #if, so it holds in every configuration, including the two where I435 takes its unavailable arm.
     const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
     REQUIRE_FALSE(code.empty());
 
@@ -35357,7 +35421,7 @@ TEST_CASE("editor: every viewport pick, the click included, reads pickAt's one r
     const std::size_t requestLine = soleLineContaining(code, "PickRequest");
 
     // Row 3: the one request is pickAt's, names both lookups in declaration order, and is what the one call reads.
-    const std::size_t pickAtLine = soleLineContaining(code, "Entity ViewportPanel::pickAt(");
+    const std::size_t pickAtLine = soleLineContaining(code, "PickResult ViewportPanel::pickAt(");
     const std::size_t boundsLine = soleLineContaining(code, ".meshBounds = meshBounds");
     const std::size_t geometryLine = soleLineContaining(code, ".meshGeometry = meshGeometry");
     CHECK(pickAtLine < requestLine);
@@ -35365,12 +35429,19 @@ TEST_CASE("editor: every viewport pick, the click included, reads pickAt's one r
     CHECK(boundsLine < geometryLine);
     CHECK(geometryLine < pickLine);
 
-    // Row 4: the click asks pickAt, exactly once, before it applies the answer.
-    const std::size_t clickLine = soleLineContaining(code, "void ViewportPanel::updatePick(");
+    // Row 4: updatePick calls the tail; the tail asks pickAt exactly once, before its one decision and its one apply.
+    const std::size_t updateLine = soleLineContaining(code, "void ViewportPanel::updatePick(");
+    const std::size_t callTailLine = soleLineContaining(code, "clickAt(context.world, context.selection,");
+    const std::size_t gizmoLine = soleLineContaining(code, "void ViewportPanel::updateGizmo(");
+    CHECK(updateLine < callTailLine);
+    CHECK(callTailLine < gizmoLine);
+    const std::size_t tailLine = soleLineContaining(code, "PickTarget ViewportPanel::clickAt(");
+    const std::size_t decideLine = soleLineContaining(code, "pickClickTarget(");
     const std::size_t applyLine = soleLineContaining(code, "applyPickAction(");
-    REQUIRE(clickLine < applyLine);
+    REQUIRE(tailLine < decideLine);
+    REQUIRE(decideLine < applyLine);
     std::size_t clickPicks = 0;
-    for (std::size_t i = clickLine + 1U; i < applyLine; ++i) {
+    for (std::size_t i = tailLine + 1U; i < decideLine; ++i) {
         if (code[i].find("pickAt(") != std::string::npos) {
             ++clickPicks;
         }
@@ -35381,4 +35452,269 @@ TEST_CASE("editor: every viewport pick, the click included, reads pickAt's one r
     const std::size_t latchLine = soleLineContaining(code, "lastImageSizePoints = ");
     const std::size_t callLine = soleLineContaining(code, "updatePick(context,");
     CHECK(latchLine < callLine);
+}
+
+// ---- task F.1.2 (I439): a dropped material lands on the part under the cursor ------------------------------------
+TEST_CASE(
+    "editor: a material dropped on the gate boat's paddles lands on the paddles, never the promoted root "
+    "(task F.1.2, I439)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "phase f drop i439", .width = 1280, .height = 720});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = copyPhaseFProject();
+    std::optional<engine::editor::EditorApp> app = openPrefabDropApp(ctx, *window, *device, root);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    REQUIRE(app->viewportCamera() != nullptr);
+
+    if (viewport->sceneForwardRenderer() == nullptr || !engine::editor::sceneIoAvailable()) {
+        MESSAGE("the material drop needs a renderer and a scene reader; neither is available in this build");
+        CHECK(app->sceneAssetPickGeometryBytes() == 0U);
+    } else {
+        const F11GateScene gate = f11OpenGateScene(*app, *viewport, root);
+        const std::optional<engine::Guid> material = app->assetGuidForPath("materials/cube.aeromat");
+        REQUIRE(material.has_value());
+        engine::World& world = app->world();
+        const auto materialOf = [&](engine::Entity entity) {
+            const engine::MeshRenderer* const renderer = world.get<engine::MeshRenderer>(entity);
+            REQUIRE(renderer != nullptr);
+            return renderer->material;
+        };
+
+        // The premise: the pick under the cursor is the paddles, and their material is not the dropped one.
+        REQUIRE(viewport->pickAt(world, gate.paddlesNdc).entity == gate.paddles);
+        const engine::Guid hullBefore = materialOf(gate.hull);
+        REQUIRE(materialOf(gate.paddles) != *material);
+
+        constexpr auto MATERIAL_DROP_KIND = static_cast<std::uint8_t>(engine::editor::AssetKind::Material);
+        app->requestViewportAssetDrop(*material, MATERIAL_DROP_KIND, gate.paddlesNdc);
+        REQUIRE(app->tick());
+        CHECK(materialOf(gate.paddles) == *material);
+        CHECK(materialOf(gate.hull) == hullBefore);
+        CHECK_FALSE(world.has<engine::MeshRenderer>(gate.root));
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path{std::u8string(root.begin(), root.end())}, ec);
+}
+
+// ---- task F.1.2 (I438): a viewport click reveals its target in the Hierarchy -------------------------------------
+TEST_CASE(
+    "editor: a viewport click reveals its target in the Hierarchy, opens no row of its own and keeps the search "
+    "(task F.1.2, I438)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "phase f reveal i438", .width = 1280, .height = 720});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = copyPhaseFProject();
+    std::optional<engine::editor::EditorApp> app = openPrefabDropApp(ctx, *window, *device, root);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    REQUIRE(app->viewportCamera() != nullptr);
+    auto* const hierarchy = dynamic_cast<engine::editor::HierarchyPanel*>(app->panels().find("Hierarchy"));
+    REQUIRE(hierarchy != nullptr);
+
+    if (viewport->sceneForwardRenderer() == nullptr || !engine::editor::sceneIoAvailable()) {
+        MESSAGE("the reveal needs a renderer and a scene reader; neither is available in this build");
+        CHECK(app->sceneAssetPickGeometryBytes() == 0U);
+    } else {
+        const F11GateScene gate = f11OpenGateScene(*app, *viewport, root);
+        const engine::World& world = app->world();
+        engine::editor::Selection& selection = app->selection();
+        const engine::editor::HierarchyDrawRecord& record = hierarchy->drawRecord();
+        const auto drawn = [&](engine::Entity entity) { return e63RoleOf(record, entity).has_value(); };
+        const auto selectedIs = [&](engine::Entity only) {
+            const std::span<const engine::Entity> now = selection.entities();
+            return now.size() == 1U && now[0] == only;
+        };
+
+        // 1. Precondition: nothing selected, the root drawn, its collapsed subtree not, the keyboard elsewhere.
+        selection.clear();
+        e62Ticks(*app, 2);
+        REQUIRE(drawn(gate.root));
+        REQUIRE_FALSE(drawn(gate.hull));
+        const std::string focusBefore{app->keyboardFocusPanelId()};
+        REQUIRE(focusBefore != "Hierarchy");
+
+        // 2. The paddles' click selects the root; its own row is not opened and the keyboard stays put.
+        const engine::editor::PickTarget first = viewport->clickAt(world, selection, gate.paddlesNdc, false, false);
+        CHECK(first.entity == gate.root);
+        e62Ticks(*app, 2);
+        CHECK(selectedIs(gate.root));
+        CHECK(hierarchy->selectionAnchor() == gate.root);
+        CHECK(drawn(gate.root));
+        CHECK_FALSE(drawn(gate.hull));
+        CHECK(app->keyboardFocusPanelId() != "Hierarchy");
+
+        // 3. The hull's click: its ancestor opens, its own row stays closed.
+        const engine::editor::PickTarget second = viewport->clickAt(world, selection, gate.hullNdc, false, false);
+        CHECK(second.entity == gate.hull);
+        e62Ticks(*app, 2);
+        CHECK(selectedIs(gate.hull));
+        CHECK(hierarchy->selectionAnchor() == gate.hull);
+        CHECK(drawn(gate.hull));
+        CHECK_FALSE(drawn(gate.paddles));
+
+        // 4. A query turns the list flat.
+        hierarchy->requestSearchQuery("paddles");
+        REQUIRE(app->tick());
+        CHECK(record.flatMode);
+
+        // 5. A click with the query set keeps it: the paddles are the query's one match.
+        const engine::editor::PickTarget third = viewport->clickAt(world, selection, gate.paddlesNdc, false, false);
+        CHECK(third.entity == gate.paddles);
+        e62Ticks(*app, 2);
+        CHECK(selectedIs(gate.paddles));
+        CHECK(hierarchy->selectionAnchor() == gate.paddles);
+        CHECK(record.flatMode);
+        CHECK(drawn(gate.paddles));
+
+        // 6. Clearing the query runs the deferred tree reveal: the hull opened on the first tree walk.
+        hierarchy->requestSearchQuery("");
+        e62Ticks(*app, 2);
+        CHECK_FALSE(record.flatMode);
+        CHECK(drawn(gate.paddles));
+
+        // 7. A Ctrl-click that removes its target records no reveal, read before any tick.
+        const engine::editor::PickTarget removing = viewport->clickAt(world, selection, gate.paddlesNdc, true, false);
+        CHECK(removing.action == engine::editor::PickAction::Toggle);
+        CHECK(removing.entity == gate.paddles);
+        CHECK(selection.entities().empty());
+        CHECK_FALSE(viewport->takeRevealRequest().valid());
+
+        // 8. A miss clears, and records nothing.
+        const engine::Vec2 missNdc{-0.98F, 0.98F};
+        REQUIRE_FALSE(viewport->pickAt(world, missNdc).hit());
+        const engine::editor::PickTarget miss = viewport->clickAt(world, selection, missNdc, false, false);
+        CHECK(miss.action == engine::editor::PickAction::Clear);
+        CHECK_FALSE(miss.entity.valid());
+        CHECK_FALSE(viewport->takeRevealRequest().valid());
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path{std::u8string(root.begin(), root.end())}, ec);
+}
+
+// ---- task F.1.2 (I440): the click's tail asks pickAt once, wherever the call is written ----------------------------
+TEST_CASE("editor: the click's tail makes one pick call in its whole body, the decision's argument included (I440)") {
+    // A SOURCE-TEXT PIN (see I436 for why nothing here can click). I436's row 4 counts the pick calls on the lines
+    // BEFORE the decision's line; a second call written as an argument of the decision itself sits on that line and
+    // outside the count. This counts every call between the tail's signature and the next function, so a pick folded
+    // into the decision, or written after it, is two picks for one click and one of them can disagree with the other.
+    const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    REQUIRE_FALSE(code.empty());
+    const std::size_t tailLine = soleLineContaining(code, "PickTarget ViewportPanel::clickAt(");
+    const std::size_t nextLine = soleLineContaining(code, "void ViewportPanel::updateGizmo(");
+    const std::size_t decideLine = soleLineContaining(code, "pickClickTarget(");
+    REQUIRE(tailLine < decideLine);
+    REQUIRE(decideLine < nextLine);
+
+    std::size_t calls = 0;
+    std::size_t firstCallLine = nextLine;
+    for (std::size_t i = tailLine + 1U; i < nextLine; ++i) {
+        std::size_t from = 0;
+        while ((from = code[i].find("pickAt(", from)) != std::string::npos) {
+            if (calls == 0U) {
+                firstCallLine = i;
+            }
+            ++calls;
+            from += 1U;
+        }
+    }
+    CHECK(calls == 1U);
+    CHECK(firstCallLine < decideLine);  // the decision reads the one result, it does not make a pick of its own
+}
+
+// ---- task F.1.2 (I441): a click on a nested icon is that entity, never its model ----------------------------------
+TEST_CASE("editor: a click on a nested light's icon selects the light, never the promoted model (task F.1.2, I441)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "phase f icon i441", .width = 1280, .height = 720});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = copyPhaseFProject();
+    std::optional<engine::editor::EditorApp> app = openPrefabDropApp(ctx, *window, *device, root);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    REQUIRE(app->viewportCamera() != nullptr);
+
+    if (viewport->sceneForwardRenderer() == nullptr || !engine::editor::sceneIoAvailable()) {
+        MESSAGE("the icon click needs a renderer and a scene reader; neither is available in this build");
+        CHECK(app->sceneAssetPickGeometryBytes() == 0U);
+    } else {
+        const F11GateScene gate = f11OpenGateScene(*app, *viewport, root);
+        engine::World& world = app->world();
+        const engine::editor::EditorCamera& camera = *app->viewportCamera();
+
+        // A light-like entity with no mesh, nested under the boat's root and away from every other pick target.
+        const engine::Entity lamp =
+            makeNamedEntity(world, "Lamp", engine::Transform{.position = {-2.5F, 1.5F, 1.0F}}, gate.root);
+        const engine::Vec3 lampPoint = engine::transformPoint(engine::worldMatrix(world, lamp), engine::Vec3::zero());
+        const engine::Vec2 lampNdc = f11Ndc(camera, gate.aspect, lampPoint);
+        REQUIRE(app->tick());  // a tick between the edit and the pick, as a click has
+
+        // The premise: the pick under the cursor is the lamp's disc, not a mesh.
+        const engine::editor::PickResult raw = viewport->pickAt(world, lampNdc);
+        REQUIRE(raw.entity == lamp);
+        REQUIRE(raw.isPoint);
+        REQUIRE(world.parent(lamp) == gate.root);
+
+        engine::editor::Selection& selection = app->selection();
+        // 1. Nothing selected: the lamp, not the boat.
+        selection.clear();
+        const engine::editor::PickTarget first = viewport->clickAt(world, selection, lampNdc, false, false);
+        CHECK(first.action == engine::editor::PickAction::Select);
+        CHECK(first.entity == lamp);
+        REQUIRE(selection.entities().size() == 1U);
+        CHECK(selection.entities()[0] == lamp);
+        // 2. The boat selected: still the lamp.
+        selection.set(gate.root);
+        const engine::editor::PickTarget second = viewport->clickAt(world, selection, lampNdc, false, false);
+        CHECK(second.entity == lamp);
+        REQUIRE(selection.entities().size() == 1U);
+        CHECK(selection.entities()[0] == lamp);
+        // 3. Shift adds the lamp itself.
+        selection.set(gate.paddles);
+        const engine::editor::PickTarget third = viewport->clickAt(world, selection, lampNdc, false, true);
+        CHECK(third.action == engine::editor::PickAction::Add);
+        CHECK(third.entity == lamp);
+        CHECK(selection.contains(lamp));
+        CHECK_FALSE(selection.contains(gate.root));
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path{std::u8string(root.begin(), root.end())}, ec);
 }

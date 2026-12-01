@@ -454,7 +454,7 @@ std::uint32_t ViewportPanel::lastUnresolvedMaterials() const noexcept {
     return sceneRenderer ? sceneRenderer->lastUnresolvedMaterials() : 0U;
 }
 
-Entity ViewportPanel::pickAt(const World& world, Vec2 ndc) const {
+PickResult ViewportPanel::pickAt(const World& world, Vec2 ndc) const {
     // ONE pick, THIS panel's state, no ImGui: the click (updatePick), the accept-time peek and tick()'s
     // drain all come here, so a drop that was offered and a drop that is applied can never disagree about
     // which entity was under the cursor. `lastImageSizePoints` is the last DRAWN image rect; a panel that
@@ -471,7 +471,7 @@ Entity ViewportPanel::pickAt(const World& world, Vec2 ndc) const {
                               .iconRadiusPoints = iconRadius,
                               .meshBounds = meshBounds,
                               .meshGeometry = meshGeometry};
-    return pickEntity(world, editorCamera, request).entity;
+    return pickEntity(world, editorCamera, request);
 }
 
 void ViewportPanel::acceptViewportAssetDrop(PanelContext& context, Vec2 imageOrigin, Vec2 avail) {
@@ -491,7 +491,7 @@ void ViewportPanel::acceptViewportAssetDrop(PanelContext& context, Vec2 imageOri
     // panel already pays one per click.
     bool targetHasMesh = false;
     if (kind == AssetKind::Material) {
-        const Entity hit = pickAt(context.world, ndc);
+        const Entity hit = pickAt(context.world, ndc).entity;
         targetHasMesh = hit.valid() && context.world.has<MeshRenderer>(hit);
     }
     if (classifyAssetDrop(kind, DropSurface::Viewport, targetHasMesh, /*fieldKind=*/std::nullopt) == DropAction::None) {
@@ -1020,12 +1020,20 @@ void ViewportPanel::updatePick(PanelContext& context, Vec2 imageOrigin, Vec2 ava
     // task F.1.1: the click asks pickAt, the panel's one pick, so the click, both drop paths and I435 read ONE
     // PickRequest. pickAt's size is lastImageSizePoints, which onDraw latched from this frame's `avail`
     // before it called updatePick.
-    const Entity picked = pickAt(context.world, viewportNdc(pos, imageOrigin, avail));
     // F30: io.KeyCtrl ALONE is ALREADY "Ctrl on Windows/Linux, Cmd on macOS". Writing
     // `io.KeyCtrl || io.KeySuper` would ALSO fire on physical Ctrl on macOS -- identical to :171.
-    const PickAction action =
-        pickSelectionAction(picked.valid(), context.selection.contains(picked), io.KeyCtrl, io.KeyShift);
-    applyPickAction(context.selection, action, picked);
+    clickAt(context.world, context.selection, viewportNdc(pos, imageOrigin, avail), io.KeyCtrl, io.KeyShift);
+}
+
+PickTarget ViewportPanel::clickAt(const World& world, Selection& selection, Vec2 ndc, bool ctrlOrCmd, bool shift) {
+    const PickResult hit = pickAt(world, ndc);  // the ONE pick: the click, both drops and I435 read one request
+    const PickTarget target = pickClickTarget(world, selection, hit, ctrlOrCmd, shift);
+    applyPickAction(selection, target.action, target.entity);  // the ONE Selection call (E.3.2's revision)
+    // task F.1.2 (D5): after the apply, so a Ctrl-click that removed its target finds it absent and records nothing.
+    if (target.entity.valid() && selection.contains(target.entity)) {
+        pendingReveal = target.entity;
+    }
+    return target;
 }
 
 void ViewportPanel::updateGizmo(PanelContext& context, Vec2 imageOrigin, Vec2 avail, bool hovered) {

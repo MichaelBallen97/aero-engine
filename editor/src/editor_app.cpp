@@ -1536,6 +1536,15 @@ bool EditorApp::tick() {
     pendingNewProjectAnswer = NewProjectAnswer::None;  // task E.6.4 (D27): a request dies with the tick that carried it
     pendingPlayRecoveryAnswer = PlayRecoveryAnswer::None;  // task 4.7.3: the same
     drawShellUi(registry, panelContext, ui, fileMenu);     // menu bar -> dockspace -> panels
+    // task F.1.2 (D5): a viewport click's reveal, taken in the tick that recorded it -- as its own statement, before it
+    // is inspected (F9) -- so it never crosses a tick (the member is [stop:frame]).
+    Entity viewportReveal{};
+    if (viewportPanel != nullptr) {
+        viewportReveal = viewportPanel->takeRevealRequest();
+    }
+    if (hierarchyPanel != nullptr && viewportReveal.valid()) {
+        hierarchyPanel->revealPicked(viewportReveal);
+    }
     // task 4.7.1 (D4): a Quit pressed while a game plays. The request is raised now and the NEXT tick's top stops the
     // game before applyFileRequests sees it.
     if (ui.guardedQuitRequested) {
@@ -2283,7 +2292,8 @@ void EditorApp::applyViewportDrop(const ViewportAssetDrop& drop) {
     }
     const AssetKind kind =
         classifyAssetKind(leafOf(record->relativePath), /*isDirectory=*/false, effectiveProjectLanguage(project));
-    const Entity target = viewportPanel->pickAt(sceneWorld, drop.ndc);
+    // The drop reads the hit, never the promoted root, so a material lands on the part under the cursor (F.1.2).
+    const Entity target = viewportPanel->pickAt(sceneWorld, drop.ndc).entity;
     const bool hasMesh = target.valid() && sceneWorld.has<MeshRenderer>(target);
     switch (classifyAssetDrop(kind, DropSurface::Viewport, hasMesh, /*fieldKind=*/std::nullopt)) {
         case DropAction::InstantiateModel: {

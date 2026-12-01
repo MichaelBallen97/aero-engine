@@ -236,6 +236,35 @@ enum class PickAction : std::uint8_t { None = 0, Select, Toggle, Add, Clear };
 // --warnings-as-errors on the Linux lane).
 [[nodiscard]] PickAction pickSelectionAction(bool hit, bool alreadySelected, bool ctrlOrCmd, bool shift) noexcept;
 
+// task F.1.2 (D1): the whole object a hit belongs to -- the entity reached by walking `entity`'s parent links to the
+// one with no parent, or `entity` itself when it has none. Entity{} for a dead or null handle. ITERATIVE, O(depth),
+// no allocation (misc-no-recursion). It reads only what every scene stores, so an imported model, a prefab instance
+// and a hand-built group promote alike, and a model nested under an organising entity promotes to the organiser.
+[[nodiscard]] Entity outermostAncestor(const World& world, Entity entity);
+
+// task F.1.2: what one viewport click does, and to which entity.
+struct PickTarget {
+    PickAction action = PickAction::None;
+    Entity entity{};  // [stop:value] the entity `action` applies to; Entity{} for Clear and None
+};
+
+// task F.1.2 (D2, D4): what a viewport click does and to WHICH entity, from the one pick's result. PURE: it reads
+// `selection.contains` and `selection.entities()` and makes no Selection call -- applyPickAction stays the one place a
+// decision becomes a mutation, so one click is one revision bump.
+//
+// Let h be the hit entity, R = outermostAncestor(h), and name the selection's state against R:
+//   "R selected"                 R is in the selection;
+//   "inside R, R not selected"   some selected s != R lies in R's subtree (isDescendantOf) and R is not selected;
+//   "nothing of R selected"      neither. A selection of {R, part} is the FIRST column.
+// A miss, or a hit that is not alive, is today's table with no entity: plain -> Clear, any modifier -> None.
+// An icon or disc hit (PickResult::isPoint) never promotes: it is today's table on the hit itself (D4).
+// Otherwise the action is pickSelectionAction's (Ctrl/Cmd before Shift), and its target is:
+//   plain click   -> the part h when R is selected or something inside R is; else R (the first click takes the model)
+//   Ctrl/Cmd, Shift -> the part h only in the "inside R, R not selected" column; else R
+// A click on a top-level entity has R == h, so every cell yields h and the click is the pre-F.1.2 click.
+[[nodiscard]] PickTarget pickClickTarget(const World& world, const Selection& selection, const PickResult& hit,
+                                         bool ctrlOrCmd, bool shift);
+
 // The ONE place a PickAction becomes a Selection mutation. Separated from the decision so the decision
 // stays pure and this stays a five-arm switch with nothing to get wrong. Both writers of the shared
 // Selection -- the Hierarchy and now the Viewport -- funnel through the same Selection mutators, so
