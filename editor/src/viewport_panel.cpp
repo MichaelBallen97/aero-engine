@@ -1434,18 +1434,31 @@ void ViewportPanel::drawViewAxisGizmo() {
     // FAR -> NEAR, so a near ball paints over a far one. THE THREE CHANNELS ARE INDEPENDENT (D3):
     // SIGN is fill-vs-ring, DEPTH is alpha, HOVER is growth plus a white outline plus a forced letter.
     // A reader must be able to tell "this axis points away from me" from "this is the negative axis".
-    for (const std::uint8_t index : axisLayout.drawOrder) {
-        const ViewAxisBall& ball = axisLayout.balls[index];
-        const bool hot = axisHover.kind == ViewAxisHit::Axis && axisHover.axis == ball.axis;
+    // task F.1.4: each positive axis's line is painted immediately before its own ball, far to near, so a far axis's
+    // line passes behind every nearer ball (T8). The record is written at the draw calls, never copied from the
+    // model: a loop that painted in another order would record that order.
+    const ViewAxisPaintOrder paint = viewAxisPaintOrder(axisLayout, axisHover);
+    for (std::size_t stepIndex = 0; stepIndex < paint.count; ++stepIndex) {
+        const ViewAxisPaintStep step = paint.steps[stepIndex];
+        const ViewAxisBall& ball = axisLayout.balls[step.ball];
         const std::array<std::uint8_t, 3> rgb = axisColorSrgbBytes(viewAxisPaletteKey(ball.axis));
+        const auto colorAt = [&rgb](float a) { return IM_COL32(rgb[0], rgb[1], rgb[2], static_cast<int>(a * 255.0F)); };
+        if (step.line) {
+            const ViewAxisLine line = viewAxisLine(axisLayout, step.ball, axisHover);
+            drawList->AddLine(ImVec2(line.startPoints.x, line.startPoints.y),
+                              ImVec2(line.endPoints.x, line.endPoints.y), colorAt(line.alpha), line.thicknessPoints);
+            hudRecordValue.viewAxisLines[hudRecordValue.viewAxisLineCount++] = line;
+            hudRecordValue.viewAxisPainted.steps[hudRecordValue.viewAxisPainted.count++] = step;
+            continue;
+        }
+        const bool hot = viewAxisBallHot(axisHover, ball.axis);
         // depth > 0 is the BACK hemisphere (larger == farther), and it dims rather than hides.
-        const float alpha = (ball.depth > 0.0F) ? VIEW_AXIS_BACK_ALPHA : 1.0F;
-        const float radius = VIEW_AXIS_BALL_RADIUS_POINTS * s * (hot ? VIEW_AXIS_HOVER_GROWTH : 1.0F);
+        const float alpha = viewAxisBallAlpha(ball);
+        const float radius = viewAxisBallDrawRadius(axisLayout, hot);
         // F18: ImVec2 + ImVec2 does not compile here (IMGUI_DEFINE_MATH_OPERATORS is defined
         // nowhere) -- component-wise, always.
         const ImVec2 center(axisLayout.centerPoints.x + ball.offsetPoints.x,
                             axisLayout.centerPoints.y + ball.offsetPoints.y);
-        const auto colorAt = [&rgb](float a) { return IM_COL32(rgb[0], rgb[1], rgb[2], static_cast<int>(a * 255.0F)); };
         if (ball.positive) {
             drawList->AddCircleFilled(center, radius, colorAt(alpha));
         } else {
@@ -1464,6 +1477,7 @@ void ViewportPanel::drawViewAxisGizmo() {
             drawList->AddText(ImVec2(center.x - (textSize.x * 0.5F), center.y - (textSize.y * 0.5F)),
                               toImU32(EDITOR_THEME.viewport.viewAxisLabel), label.data());
         }
+        hudRecordValue.viewAxisPainted.steps[hudRecordValue.viewAxisPainted.count++] = step;
     }
 
     // The centre badge: the projection toggle, and the SECOND place the mode is readable (D15).

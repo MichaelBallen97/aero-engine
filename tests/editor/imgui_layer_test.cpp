@@ -36671,3 +36671,194 @@ TEST_CASE(
     CHECK(soleLineContaining(app, ".editActionRequest = pendingEditAction") < reset);
     CHECK(draw < soleLineContaining(app, "revealPicked(ui.editReveal)"));
 }
+
+// ---- task F.1.4 (I453-I455): the view-axis widget draws each positive axis's line before its ball -----------------
+namespace {
+
+// True when the record's painted steps, lines and ball order are exactly what the pure model says the panel's last
+// drawn layout and hover paint -- the record is written at the draw calls, so a panel that painted something else
+// (a pass of its own for the lines, a stale layout, a hand-derived alpha) would differ here.
+[[nodiscard]] bool f14RecordMatchesModel(const engine::editor::ViewportPanel& viewport) {
+    const engine::editor::ViewportHudRecord& r = viewport.hudRecord();
+    const engine::editor::ViewAxisLayout& layout = viewport.drawnViewAxisLayout();
+    const engine::editor::ViewAxisPick hover = viewport.drawnViewAxisHover();
+    const engine::editor::ViewAxisPaintOrder expected = engine::editor::viewAxisPaintOrder(layout, hover);
+    if (!(r.viewAxisPainted == expected)) {
+        return false;
+    }
+    std::size_t lineSteps = 0;
+    std::size_t ballSteps = 0;
+    for (std::size_t i = 0; i < r.viewAxisPainted.count; ++i) {
+        const engine::editor::ViewAxisPaintStep step = r.viewAxisPainted.steps[i];
+        if (step.line) {
+            if (lineSteps >= r.viewAxisLineCount ||
+                !(r.viewAxisLines[lineSteps] == engine::editor::viewAxisLine(layout, step.ball, hover))) {
+                return false;
+            }
+            ++lineSteps;
+        } else {
+            if (ballSteps >= layout.drawOrder.size() || layout.drawOrder[ballSteps] != step.ball) {
+                return false;
+            }
+            ++ballSteps;
+        }
+    }
+    return lineSteps == r.viewAxisLineCount && ballSteps == layout.drawOrder.size();
+}
+
+[[nodiscard]] std::vector<engine::editor::ViewAxisLine> f14RecordedLines(
+    const engine::editor::ViewportPanel& viewport) {
+    const engine::editor::ViewportHudRecord& r = viewport.hudRecord();
+    return {r.viewAxisLines.begin(), r.viewAxisLines.begin() + static_cast<std::ptrdiff_t>(r.viewAxisLineCount)};
+}
+
+// The first positive axis whose ball has a line step in the record; nullopt when none does.
+[[nodiscard]] std::optional<engine::editor::ViewAxis> f14FirstLineAxis(const engine::editor::ViewportPanel& viewport) {
+    const engine::editor::ViewportHudRecord& r = viewport.hudRecord();
+    for (std::size_t i = 0; i < r.viewAxisPainted.count; ++i) {
+        if (r.viewAxisPainted.steps[i].line) {
+            return viewport.drawnViewAxisLayout().balls[r.viewAxisPainted.steps[i].ball].axis;
+        }
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] bool f14HasLineFor(const engine::editor::ViewportPanel& viewport, engine::editor::ViewAxis axis) {
+    const engine::editor::ViewportHudRecord& r = viewport.hudRecord();
+    for (std::size_t i = 0; i < r.viewAxisPainted.count; ++i) {
+        const engine::editor::ViewAxisPaintStep step = r.viewAxisPainted.steps[i];
+        if (step.line && viewport.drawnViewAxisLayout().balls[step.ball].axis == axis) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("editor: the widget paints exactly the model's lines and order, every frame of a snap (task F.1.4, I453)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "axis lines i453", .width = 1280, .height = 800});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    if (e63HudUnavailable(*app, *viewport)) {
+        return;
+    }
+    e62Ticks(*app, 3);
+    REQUIRE(viewport->drawnViewAxisLayout().visible);
+    CHECK(f14RecordMatchesModel(*viewport));
+    const std::vector<engine::editor::ViewAxisLine> atRest = f14RecordedLines(*viewport);
+    REQUIRE_FALSE(atRest.empty());  // ANTI-VACUITY: the default pose really draws a line
+    const std::optional<engine::editor::ViewAxis> axis = f14FirstLineAxis(*viewport);
+    REQUIRE(axis.has_value());
+
+    viewport->requestViewSnap(*axis);
+    REQUIRE(viewport->viewSnapActive());
+    bool differed = false;
+    int ticks = 0;
+    while (viewport->viewSnapActive() && ticks < 120) {
+        REQUIRE(app->tick());
+        ++ticks;
+        CAPTURE(ticks);
+        CHECK(f14RecordMatchesModel(*viewport));
+        differed = differed || f14RecordedLines(*viewport) != atRest;
+    }
+    REQUIRE_FALSE(viewport->viewSnapActive());  // the snap landed; the bound did not end the loop
+    CHECK(differed);                            // the lines followed their balls while the camera turned
+    e62Ticks(*app, 2);
+    CHECK(f14RecordMatchesModel(*viewport));
+    CHECK_FALSE(f14HasLineFor(*viewport, *axis));  // the eye now looks down that axis: its ball sits on the badge
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE("editor: the lines leave the record with the toggle and with Play, and return (task F.1.4, I454)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "axis lines i454", .width = 1280, .height = 800});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    if (e63HudUnavailable(*app, *viewport)) {
+        return;
+    }
+    const engine::editor::ViewportHudRecord& r = viewport->hudRecord();
+    e62Ticks(*app, 3);
+    REQUIRE(r.viewAxisLineCount >= 1U);  // ANTI-VACUITY: there is something to lose
+
+    viewport->requestViewAxisEnabled(false);
+    const std::uint64_t framesBeforeToggle = r.framesRecorded;
+    e62Ticks(*app, 1);
+    CHECK(r.framesRecorded > framesBeforeToggle);  // the HUD still drew, and opened a fresh record
+    CHECK(r.viewAxisPainted.count == 0U);
+    CHECK(r.viewAxisLineCount == 0U);
+    viewport->requestViewAxisEnabled(true);
+    e62Ticks(*app, 1);
+    CHECK(r.viewAxisLineCount >= 1U);
+
+    app->requestPlayControl(engine::editor::PlayControl::Play);
+    e62Ticks(*app, 2);
+    REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Playing));
+    const std::uint64_t framesInPlay = r.framesRecorded;
+    e62Ticks(*app, 2);
+    CHECK(r.framesRecorded == framesInPlay);  // neither the HUD nor the widget drew
+    CHECK_FALSE(viewport->drawnViewAxisLayout().visible);
+    CHECK(engine::editor::viewAxisPaintOrder(viewport->drawnViewAxisLayout(), viewport->drawnViewAxisHover()).count ==
+          0U);
+
+    app->requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(*app, 2);
+    REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Edit));
+    CHECK(r.viewAxisLineCount >= 1U);
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: the widget draws its lines in the model's order, inside its clip, from one rule (task F.1.4, I455)") {
+    const std::vector<std::string> file = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    const std::size_t head = soleLineContaining(file, "void ViewportPanel::drawViewAxisGizmo(");
+    std::size_t end = head;
+    while (end < file.size() && file[end] != "}") {
+        ++end;
+    }
+    REQUIRE(end < file.size());
+    const std::vector<std::string> body(file.begin() + static_cast<std::ptrdiff_t>(head),
+                                        file.begin() + static_cast<std::ptrdiff_t>(end));
+    CHECK(countLinesContaining(body, "viewAxisPaintOrder(") == 1U);
+    CHECK(countLinesContaining(body, "AddLine(") == 1U);
+    const std::size_t push = soleLineContaining(body, "PushClipRect(");
+    const std::size_t line = soleLineContaining(body, "AddLine(");
+    const std::size_t pop = soleLineContaining(body, "PopClipRect()");
+    CHECK(push < line);
+    CHECK(line < pop);
+    CHECK(countLinesContaining(body, "viewAxisBallHot(") >= 1U);
+    CHECK(countLinesContaining(body, "viewAxisBallAlpha(") >= 1U);
+    CHECK(countLinesContaining(body, "viewAxisBallDrawRadius(") >= 1U);
+    CHECK(countLinesContaining(file, "AddLine(") == 2U);  // the selection overlay's and the widget's
+    CHECK(countLinesContaining(file, "VIEW_AXIS_BACK_ALPHA") == 0U);
+    CHECK(countLinesContaining(file, "VIEW_AXIS_HOVER_GROWTH") == 0U);
+}

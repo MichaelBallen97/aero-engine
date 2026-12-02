@@ -421,3 +421,29 @@ TEST_CASE("viewport hud: the HUD keeps off the view-axis CIRCLE's box (task E.6.
     CHECK_FALSE(ed::viewportHudLayout(IMAGE_MIN, imageMaxOf(1800.0F, 492.0F), two, 2.0F).stats.shown);
     CHECK(ed::viewportHudLayout(IMAGE_MIN, imageMaxOf(1800.0F, 494.0F), two, 2.0F).stats.shown);
 }
+
+TEST_CASE("viewport hud: the record's painted widget lines are zeroed on every frame it opens (task F.1.4, VO15)") {
+    const ed::ViewportHudRecord fresh{};
+    CHECK(fresh.viewAxisPainted.count == 0U);
+    CHECK(fresh.viewAxisLineCount == 0U);
+    CHECK((fresh.viewAxisPainted == ed::ViewAxisPaintOrder{}));
+
+    // A frame the widget drew -- two ball steps and one line step -- before a frame it does not (the toggle off, an
+    // image too small): the last frame's lines must not survive into it.
+    ed::ViewportHudRecord drawn;
+    drawn.viewAxisPainted.steps[0] = ed::ViewAxisPaintStep{.ball = 3, .line = false};
+    drawn.viewAxisPainted.steps[1] = ed::ViewAxisPaintStep{.ball = 0, .line = true};
+    drawn.viewAxisPainted.steps[2] = ed::ViewAxisPaintStep{.ball = 0, .line = false};
+    drawn.viewAxisPainted.count = 3U;
+    drawn.viewAxisLines[0] = ed::ViewAxisLine{.startPoints = Vec2{1.0F, 2.0F},
+                                              .endPoints = Vec2{3.0F, 4.0F},
+                                              .thicknessPoints = 2.0F,
+                                              .alpha = 1.0F,
+                                              .drawn = true};
+    drawn.viewAxisLineCount = 1U;
+    ed::beginViewportHudRecordFrame(drawn);
+    CHECK(drawn.viewAxisPainted.count == 0U);
+    CHECK((drawn.viewAxisPainted == ed::ViewAxisPaintOrder{}));
+    CHECK(drawn.viewAxisLineCount == 0U);
+    CHECK((drawn.viewAxisLines[0] == ed::ViewAxisLine{}));
+}

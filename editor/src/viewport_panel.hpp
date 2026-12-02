@@ -209,6 +209,10 @@ public:
     void requestViewSnap(ViewAxis axis) noexcept { beginViewSnap(axis); }
     void requestProjectionMode(ProjectionMode mode) noexcept { editorCamera.setProjectionMode(mode); }
     [[nodiscard]] bool viewSnapActive() const noexcept { return viewSnap.active(); }
+    // task F.1.4: the layout and hover the last drawn frame painted from (the step that picks them wrote them, the
+    // step that draws read them).
+    [[nodiscard]] const ViewAxisLayout& drawnViewAxisLayout() const noexcept { return axisLayout; }
+    [[nodiscard]] ViewAxisPick drawnViewAxisHover() const noexcept { return axisHover; }
     // task F.1.3: the latched camera gesture, the value the edit keys' gate (step 3b) reads.
     [[nodiscard]] CameraGesture cameraGesture() const noexcept { return gesture.gesture; }
 
