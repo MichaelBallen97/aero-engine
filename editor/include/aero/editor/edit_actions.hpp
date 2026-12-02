@@ -2,6 +2,7 @@
 // Aero Engine -- the ONE push path for the editor's Delete and Duplicate (task F.1.3, D1). ImGui-free by rule, like
 // every header under editor/include. The Hierarchy's two actions, the Viewport's keys and the Edit menu's items all
 // reach the history through the two functions below, so a refusal written here holds for every caller.
+#include <aero/editor/editor_camera.hpp>  // CameraGesture
 #include <aero/editor/panel_context.hpp>
 #include <aero/scene/entity.hpp>
 
@@ -14,5 +15,17 @@ namespace engine::editor {
 // dropped redo branch -- while the scene is locked (a game plays or is paused) or `targets` is empty.
 bool pushDeleteEntities(PanelContext& context, std::span<const Entity> targets);
 bool pushDuplicateEntities(PanelContext& context, std::span<const Entity> sources);
+
+// What the Viewport's Delete, Backspace and Cmd/Ctrl+D read each frame, as plain values (the panel reads ImGui and
+// ImGuizmo, this header names neither). The keys are live only when a game is not playing or paused, no camera
+// gesture is held, no gizmo drag is in flight and no text field wants the keyboard.
+struct ViewportEditKeyState {
+    bool playActive = false;
+    CameraGesture gesture = CameraGesture::None;  // the LATCHED gesture: any held one, not only the fly's
+    bool gizmoUsing = false;
+    bool textInputWanted = false;
+};
+
+[[nodiscard]] bool viewportEditKeysLive(const ViewportEditKeyState& state) noexcept;
 
 }  // namespace engine::editor

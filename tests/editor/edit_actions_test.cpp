@@ -1,10 +1,11 @@
-// tests/editor/edit_actions_test.cpp -- task F.1.3: the ONE push path for the editor's Delete and Duplicate (EA1-EA4;
-// the Viewport's key gate and the Edit items' predicate join in later steps). Tier-0/ungated: a real CommandStack over
-// a real World, no panel, no ImGui, no GPU. Do NOT define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN; shell_test.cpp supplies
-// main().
+// tests/editor/edit_actions_test.cpp -- task F.1.3: the ONE push path for the editor's Delete and Duplicate (EA1-EA4)
+// and the Viewport's key gate (EA5); the Edit items' predicate joins in a later step. Tier-0/ungated: a real
+// CommandStack over a real World, no panel, no ImGui, no GPU. Do NOT define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN;
+// shell_test.cpp supplies main().
 #include <aero/core/log.hpp>
 #include <aero/editor/command_stack.hpp>
 #include <aero/editor/edit_actions.hpp>
+#include <aero/editor/editor_camera.hpp>
 #include <aero/editor/entity_commands.hpp>
 #include <aero/editor/entity_ops.hpp>
 #include <aero/editor/panel_context.hpp>
@@ -31,6 +32,7 @@ using engine::Entity;
 using engine::Transform;
 using engine::Vec3;
 using engine::World;
+using engine::editor::CameraGesture;
 using engine::editor::CommandContext;
 using engine::editor::CommandStack;
 using engine::editor::DELETE_ENTITIES_COMMAND_LABEL;
@@ -43,6 +45,8 @@ using engine::editor::pushDeleteEntities;
 using engine::editor::pushDuplicateEntities;
 using engine::editor::RootOrder;
 using engine::editor::Selection;
+using engine::editor::viewportEditKeysLive;
+using engine::editor::ViewportEditKeyState;
 
 namespace {
 
@@ -231,4 +235,36 @@ TEST_CASE("edit_actions: a playing or paused game refuses both edits and Stop li
     CHECK(pushDeleteEntities(fx.context, fx.selection.entities()));
     CHECK(fx.commands.count() == 1U);
     CHECK_FALSE(fx.world.alive(a));
+}
+
+TEST_CASE("edit_actions: the Viewport's edit keys are live for exactly one combination of the four terms (EA5)") {
+    constexpr std::array<CameraGesture, 5> GESTURES{CameraGesture::None, CameraGesture::Orbit, CameraGesture::Pan,
+                                                    CameraGesture::Dolly, CameraGesture::Fly};
+    std::size_t combinations = 0;
+    std::size_t live = 0;
+    for (const bool play : {false, true}) {
+        for (const CameraGesture gesture : GESTURES) {
+            for (const bool gizmo : {false, true}) {
+                for (const bool text : {false, true}) {
+                    ++combinations;
+                    const bool answer = viewportEditKeysLive(ViewportEditKeyState{
+                        .playActive = play, .gesture = gesture, .gizmoUsing = gizmo, .textInputWanted = text});
+                    const bool expected = !play && gesture == CameraGesture::None && !gizmo && !text;
+                    CHECK(answer == expected);
+                    live += answer ? 1U : 0U;
+                }
+            }
+        }
+    }
+    CHECK(combinations == 40U);
+    CHECK(live == 1U);
+
+    // Each single term flipped from the live state refuses.
+    const ViewportEditKeyState base{};
+    REQUIRE(viewportEditKeysLive(base));
+    CHECK_FALSE(viewportEditKeysLive(ViewportEditKeyState{.playActive = true}));
+    CHECK_FALSE(viewportEditKeysLive(ViewportEditKeyState{.gesture = CameraGesture::Orbit}));
+    CHECK_FALSE(viewportEditKeysLive(ViewportEditKeyState{.gesture = CameraGesture::Fly}));
+    CHECK_FALSE(viewportEditKeysLive(ViewportEditKeyState{.gizmoUsing = true}));
+    CHECK_FALSE(viewportEditKeysLive(ViewportEditKeyState{.textInputWanted = true}));
 }

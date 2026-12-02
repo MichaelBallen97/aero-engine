@@ -1,6 +1,7 @@
 // Aero Engine -- the ONE push path for the editor's Delete and Duplicate (task F.1.3, D1). ImGui-free.
 #include <aero/editor/command_stack.hpp>
 #include <aero/editor/edit_actions.hpp>
+#include <aero/editor/editor_camera.hpp>
 #include <aero/editor/entity_commands.hpp>
 #include <aero/editor/play_session.hpp>  // sceneLocked
 #include <aero/editor/selection.hpp>
@@ -28,6 +29,10 @@ bool pushDuplicateEntities(PanelContext& context, std::span<const Entity> source
     CommandContext cmd = toCommandContext(context);
     return context.commands.push(cmd,
                                  std::make_unique<DuplicateEntitiesCommand>(sources, context.selection.entities()));
+}
+
+bool viewportEditKeysLive(const ViewportEditKeyState& state) noexcept {
+    return !state.playActive && state.gesture == CameraGesture::None && !state.gizmoUsing && !state.textInputWanted;
 }
 
 }  // namespace engine::editor

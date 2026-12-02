@@ -14,6 +14,7 @@
 #include <aero/editor/asset_picker_model.hpp>  // task E.6.3: assetPickerAnchor, the popover's clamp
 #include <aero/editor/axis_palette.hpp>        // task E.1.2: AXIS_X_LINEAR / AXIS_Z_LINEAR
 #include <aero/editor/command_stack.hpp>
+#include <aero/editor/edit_actions.hpp>  // task F.1.3: the shared push path and the key gate
 #include <aero/editor/editor_glyphs.hpp>
 #include <aero/editor/editor_icons.hpp>  // task E.6.3: AERO_ICON_CHEVRON_DOWN
 #include <aero/editor/editor_theme.hpp>
@@ -653,6 +654,27 @@ void ViewportPanel::onDraw(PanelContext& context) {
 
     // Step 3 (D11): lazy, latched, one-attempt initialisation.
     ensureInitialized(pixels);
+
+    // Step 3b (task F.1.3): Delete, Backspace and Cmd/Ctrl+D act on the selection while THIS window holds the keyboard.
+    // The default routing, RouteFocused, is the Hierarchy's model (E25/E26) and a reasoned deviation from RouteGlobal:
+    // one window holds the keyboard, so one press reaches one panel, and the `##viewoptions` popup (its own root
+    // window) never reaches these keys. It sits above step 4 so an Unavailable viewport keeps them. Each Shortcut is
+    // called on every live frame, because a route is submitted for the NEXT frame. `gesture` is the latched gesture
+    // and ImGuizmo::IsUsing() the pre-Manipulate reading the tool keys make.
+    const bool editKeysLive = viewportEditKeysLive({.playActive = context.play.active(),
+                                                    .gesture = gesture.gesture,
+                                                    .gizmoUsing = ImGuizmo::IsUsing(),
+                                                    .textInputWanted = io.WantTextInput});
+    if (editKeysLive) {
+        const bool deletePressed = ImGui::Shortcut(ImGuiKey_Delete);
+        const bool backspacePressed = ImGui::Shortcut(ImGuiKey_Backspace);
+        const bool duplicatePressed = ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D);
+        if (deletePressed || backspacePressed) {
+            pushDeleteEntities(context, context.selection.entities());
+        } else if (duplicatePressed && pushDuplicateEntities(context, context.selection.entities())) {
+            pendingReveal = context.selection.primary();  // F.1.2's channel; EditorApp hands it to revealPicked
+        }
+    }
 
     // Step 4. The `!target` half is defensive (status == Ready is set only alongside a live target
     // in ensureInitialized) and is what lets every access below be a CHECKED optional access.

@@ -35793,8 +35793,8 @@ TEST_CASE(
     CHECK((duplicateBuilders == std::set<std::string>{"edit_actions.cpp"}));
     CHECK(deleteSites == 1U);
     CHECK(duplicateSites == 1U);
-    CHECK((deleteCallers == std::set<std::string>{"hierarchy_panel.cpp"}));
-    CHECK((duplicateCallers == std::set<std::string>{"hierarchy_panel.cpp"}));
+    CHECK((deleteCallers == std::set<std::string>{"hierarchy_panel.cpp", "viewport_panel.cpp"}));
+    CHECK((duplicateCallers == std::set<std::string>{"hierarchy_panel.cpp", "viewport_panel.cpp"}));
 
     const std::vector<std::string> actions = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/edit_actions.cpp");
     const std::size_t makeDelete = soleLineContaining(actions, "std::make_unique<DeleteEntitiesCommand>(");
@@ -36014,4 +36014,406 @@ TEST_CASE("editor: pushed key events drive the Hierarchy's Delete, Backspace and
     }
     app->requestQuit();
     CHECK(app->tick() == false);
+}
+
+// ---- task F.1.3 (I444-I449): the Viewport's Delete, Backspace and Cmd/Ctrl+D ---------------------------------------
+TEST_CASE("editor: Delete and Backspace in the Viewport remove the selection and its subtree (task F.1.3, I444)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "viewport delete i444", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    REQUIRE(app.has_value());
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    REQUIRE(cube.valid());
+    const engine::Entity child = engine::editor::createEntity(app->world(), cube, "Child");
+    REQUIRE(child.valid());
+    REQUIRE(app->tick());
+    app->selection().set(cube);
+    f13Focus(*app, "Viewport");
+
+    // (1) Delete removes the Cube and its child as ONE entry; Undo brings both back, parented, with the Cube selected.
+    std::size_t entries = app->commands().appliedCount();
+    f13Press(*app, windowId, F13_DELETE, 0);
+    CHECK_FALSE(app->world().alive(cube));
+    CHECK_FALSE(app->world().alive(child));
+    CHECK(app->commands().appliedCount() == entries + 1U);
+    CHECK(app->commands().undoLabel() == engine::editor::DELETE_ENTITIES_COMMAND_LABEL);
+    app->requestUndo();
+    REQUIRE(app->tick());
+    REQUIRE(app->world().alive(cube));
+    REQUIRE(app->world().alive(child));
+    CHECK(app->world().name(cube) == "Cube");
+    CHECK(app->world().name(child) == "Child");
+    CHECK(app->world().parent(child) == cube);
+    REQUIRE(app->selection().entities().size() == 1U);
+    CHECK(app->selection().contains(cube));
+
+    // (2) Backspace does the same.
+    entries = app->commands().appliedCount();
+    f13Press(*app, windowId, F13_BACKSPACE, 0);
+    CHECK_FALSE(app->world().alive(cube));
+    CHECK_FALSE(app->world().alive(child));
+    CHECK(app->commands().appliedCount() == entries + 1U);
+    app->requestUndo();
+    REQUIRE(app->tick());
+    REQUIRE(app->world().alive(cube));
+    CHECK(app->world().parent(child) == cube);
+    CHECK(app->selection().contains(cube));
+
+    // (3) Shift+Delete is a different chord: the exact modifier match leaves the scene alone.
+    entries = app->commands().appliedCount();
+    const std::size_t entities = app->world().entityCount();
+    f13Press(*app, windowId, F13_DELETE, static_cast<SDL_Keymod>(SDL_KMOD_SHIFT));
+    e62Ticks(*app, 2);
+    CHECK(app->world().alive(cube));
+    CHECK(app->commands().appliedCount() == entries);
+    CHECK(app->world().entityCount() == entities);
+
+    // (4) Nothing selected: Delete changes nothing and logs no "could not be applied" WARN.
+    app->selection().clear();
+    e62Ticks(*app, 2);
+    {
+        const F13WarnCapture capture;
+        f13Press(*app, windowId, F13_DELETE, 0);
+        e62Ticks(*app, 2);
+        CHECK(app->commands().appliedCount() == entries);
+        CHECK(app->world().entityCount() == entities);
+        CHECK(capture.count() == 0U);
+    }
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE("editor: a Viewport Duplicate reveals the copy and keeps the Hierarchy's search (task F.1.3, I445)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "viewport duplicate i445", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    REQUIRE(app.has_value());
+    auto* const hierarchy = dynamic_cast<engine::editor::HierarchyPanel*>(app->panels().find("Hierarchy"));
+    REQUIRE(hierarchy != nullptr);
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    REQUIRE(cube.valid());
+    app->selection().set(cube);
+    hierarchy->requestSearchQuery("Cube");
+    REQUIRE(app->tick());
+    REQUIRE(hierarchy->drawRecord().flatMode);
+    f13Focus(*app, "Viewport");
+
+    const std::size_t entries = app->commands().appliedCount();
+    const std::size_t entities = app->world().entityCount();
+    f13Press(*app, windowId, F13_D, f13CommandMod());
+    CHECK(app->commands().appliedCount() == entries + 1U);
+    CHECK(app->commands().undoLabel() == engine::editor::DUPLICATE_ENTITIES_COMMAND_LABEL);
+    CHECK(app->world().entityCount() == entities + 1U);
+    REQUIRE(app->selection().entities().size() == 1U);
+    const engine::Entity copy = app->selection().primary();
+    CHECK(copy != cube);
+    CHECK(app->world().name(copy) == "Cube");
+    e62Ticks(*app, 2);
+    CHECK(hierarchy->selectionAnchor() == copy);  // the copy is revealed, not the source
+    CHECK(hierarchy->drawRecord().flatMode);      // and the query was kept
+
+    app->requestUndo();
+    REQUIRE(app->tick());
+    CHECK_FALSE(app->world().alive(copy));
+    REQUIRE(app->selection().entities().size() == 1U);
+    CHECK(app->selection().contains(cube));
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE("editor: the keys reach the panel that holds the keyboard and no other (task F.1.3, I446)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "routing i446", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    REQUIRE(app.has_value());
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    REQUIRE(cube.valid());
+    app->selection().set(cube);
+
+    // (1) The Hierarchy holds the keyboard: Cmd/Ctrl+D adds ONE entry and ONE entity, never two.
+    f13Focus(*app, "Hierarchy");
+    std::size_t entries = app->commands().appliedCount();
+    std::size_t entities = app->world().entityCount();
+    f13Press(*app, windowId, F13_D, f13CommandMod());
+    e62Ticks(*app, 2);
+    CHECK(app->commands().appliedCount() == entries + 1U);
+    CHECK(app->world().entityCount() == entities + 1U);
+    app->selection().set(cube);
+
+    // (2) The Inspector holds it: none of the three keys reaches the scene.
+    f13Focus(*app, "Inspector");
+    entries = app->commands().appliedCount();
+    entities = app->world().entityCount();
+    f13Press(*app, windowId, F13_DELETE, 0);
+    f13Press(*app, windowId, F13_BACKSPACE, 0);
+    f13Press(*app, windowId, F13_D, f13CommandMod());
+    e62Ticks(*app, 2);
+    CHECK(app->commands().appliedCount() == entries);
+    CHECK(app->world().entityCount() == entities);
+    CHECK(app->world().alive(cube));
+
+    // (3) The Viewport holds it: Delete removes the selection -- the arm that makes (2) non-vacuous.
+    f13Focus(*app, "Viewport");
+    f13Press(*app, windowId, F13_DELETE, 0);
+    CHECK_FALSE(app->world().alive(cube));
+    CHECK(app->commands().appliedCount() == entries + 1U);
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE("editor: a playing or paused game gets the keys and the scene keeps its history (task F.1.3, I447)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "play keys i447", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
+    REQUIRE(app.has_value());
+    using engine::editor::PlayControl;
+    using engine::platform::EventType;
+    using engine::platform::Key;
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    REQUIRE(cube.valid());
+    app->selection().set(cube);
+    REQUIRE(app->tick());
+
+    const engine::editor::PlaySession& session = app->playSession();
+    app->requestPlayControl(PlayControl::Play);
+    REQUIRE(app->tick());
+    playWaitForKeyboard(*app, "Viewport");
+    engine::platform::Event gained;
+    gained.type = EventType::WindowFocusGained;
+    app->requestGameInputEvent(gained);
+    REQUIRE(app->tick());
+    REQUIRE(session.gameFocused());
+    e62Ticks(*app, 2);
+    REQUIRE(app->world().alive(cube));  // the play copy keeps every handle
+    REQUIRE(app->selection().contains(cube));
+
+    const std::size_t entries = app->commands().count();
+    const std::size_t entities = app->world().entityCount();
+    const auto pressAll = [&] {
+        struct Case {
+            F13Key key;
+            Key code;
+            SDL_Keymod mod;
+        };
+        const std::array<Case, 3> cases{Case{F13_DELETE, Key::Delete, 0}, Case{F13_BACKSPACE, Key::Backspace, 0},
+                                        Case{F13_D, Key::D, f13CommandMod()}};
+        for (const Case& c : cases) {
+            f13KeyDown(*app, windowId, c.key, c.mod);
+            CHECK(session.input().keyDown(c.code));  // the game saw it: the Viewport's keys did not claim it
+            f13KeyUp(*app, windowId, c.key);
+            e62Ticks(*app, 2);
+            CHECK(app->world().entityCount() == entities);
+            CHECK(app->world().alive(cube));
+            CHECK(app->commands().count() == entries);
+        }
+    };
+    REQUIRE((session.mode() == engine::editor::PlayMode::Playing));
+    pressAll();
+
+    app->requestPlayControl(PlayControl::Pause);
+    e62Ticks(*app, 3);
+    REQUIRE((session.mode() == engine::editor::PlayMode::Paused));
+    pressAll();
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE("editor: a camera gesture holds the Viewport's edit keys (task F.1.3, I448)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "gesture keys i448", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    REQUIRE(cube.valid());
+    app->selection().set(cube);
+    f13Focus(*app, "Viewport");
+
+    if (viewport->sceneForwardRenderer() == nullptr || !viewport->gameImageRect().valid) {
+        MESSAGE("the Viewport drew no image on this build: the gesture arm needs one (EA5 and I449 stand for it)");
+        app->requestQuit();
+        CHECK(app->tick() == false);
+        return;
+    }
+    const engine::editor::GameImageRect rect = viewport->gameImageRect();
+    // Off the centre, where the selected Cube's gizmo sits, and away from the corner widget.
+    const float pressX = rect.min.x + ((rect.max.x - rect.min.x) * 0.2F);
+    const float pressY = (rect.min.y + rect.max.y) * 0.5F;
+    const auto rightButton = [windowId](bool down, float x, float y) {
+        SDL_Event e{};
+        e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        e.button.windowID = windowId;
+        e.button.which = 1;
+        e.button.button = SDL_BUTTON_RIGHT;
+        e.button.down = down;
+        e.button.clicks = 1;
+        e.button.x = x;
+        e.button.y = y;
+        REQUIRE(SDL_PushEvent(&e));
+    };
+    SDL_Event motion{};
+    motion.type = SDL_EVENT_MOUSE_MOTION;
+    motion.motion.windowID = windowId;
+    motion.motion.which = 1;
+    motion.motion.x = pressX;
+    motion.motion.y = pressY;
+    REQUIRE(SDL_PushEvent(&motion));
+    rightButton(true, pressX, pressY);
+    REQUIRE(app->tick());
+    e62Ticks(*app, 2);
+    REQUIRE((viewport->cameraGesture() == engine::editor::CameraGesture::Fly));
+
+    // Held: neither Delete nor Cmd/Ctrl+D reaches the scene.
+    const std::size_t entries = app->commands().appliedCount();
+    const std::size_t entities = app->world().entityCount();
+    f13Press(*app, windowId, F13_DELETE, 0);
+    f13Press(*app, windowId, F13_D, f13CommandMod());
+    CHECK(app->world().alive(cube));
+    CHECK(app->commands().appliedCount() == entries);
+    CHECK(app->world().entityCount() == entities);
+
+    // Released: the gesture ends and Delete removes the Cube -- the arm that makes the hold non-vacuous.
+    rightButton(false, pressX, pressY);
+    e62Ticks(*app, 3);
+    REQUIRE((viewport->cameraGesture() == engine::editor::CameraGesture::None));
+    f13Focus(*app, "Viewport");
+    f13Press(*app, windowId, F13_DELETE, 0);
+    CHECK_FALSE(app->world().alive(cube));
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE(
+    "editor: the Viewport's key block sits above the Unavailable return, gated and unflagged (task F.1.3, I449)") {
+    const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    const std::size_t statement = soleLineContaining(code, "viewportEditKeysLive(");
+    std::size_t statementEnd = statement;
+    while (statementEnd < code.size() && code[statementEnd].find(';') == std::string::npos) {
+        ++statementEnd;
+    }
+    REQUIRE(statementEnd < code.size());
+    CHECK(statementEnd - statement <= 4U);
+    std::size_t gestureLines = 0;
+    for (std::size_t i = statement; i <= statementEnd; ++i) {
+        gestureLines += code[i].find(".gesture = gesture.gesture") != std::string::npos ? 1U : 0U;
+    }
+    CHECK(gestureLines == 1U);  // `.gesture = gesture.gesture` also feeds the camera's input, so it is read in place
+    const auto inStatement = [&](std::string_view needle) {
+        const std::size_t at = soleLineContaining(code, needle);
+        return at >= statement && at <= statementEnd;
+    };
+    CHECK(inStatement(".playActive = context.play.active()"));
+    CHECK(inStatement(".gizmoUsing = ImGuizmo::IsUsing()"));
+    CHECK(inStatement(".textInputWanted = io.WantTextInput"));
+
+    const std::size_t blockStart = nextCodeLine(code, statementEnd + 1U);
+    REQUIRE(blockStart < code.size());
+    CHECK(i442Trimmed(code[blockStart]) == "if (editKeysLive) {");
+    const std::size_t indent = code[blockStart].find_first_not_of(" \t");
+    std::size_t blockEnd = blockStart + 1U;
+    while (blockEnd < code.size() &&
+           !(code[blockEnd].find_first_not_of(" \t") == indent && i442Trimmed(code[blockEnd]) == "}")) {
+        ++blockEnd;
+    }
+    REQUIRE(blockEnd < code.size());
+
+    // The block sits between ensureInitialized and the Unavailable return.
+    CHECK(soleLineContaining(code, "ensureInitialized(pixels);") < statement);
+    CHECK(blockEnd < soleLineContaining(code, "if (status != Status::Ready"));
+
+    // Exactly the three Shortcut calls, all inside the block, no flags, none behind a `||`.
+    std::size_t shortcuts = 0;
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        const std::size_t at = code[i].find("ImGui::Shortcut(");
+        if (at == std::string::npos) {
+            continue;
+        }
+        ++shortcuts;
+        CHECK(i > blockStart);
+        CHECK(i < blockEnd);
+        CHECK(code[i].substr(0, at).find("||") == std::string::npos);
+    }
+    CHECK(shortcuts == 3U);
+    const auto inBlock = [&](std::string_view needle) {
+        const std::size_t at = soleLineContaining(code, needle);
+        return at > blockStart && at < blockEnd;
+    };
+    CHECK(inBlock("ImGui::Shortcut(ImGuiKey_Delete);"));
+    CHECK(inBlock("ImGui::Shortcut(ImGuiKey_Backspace);"));
+    CHECK(inBlock("ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D);"));
+    CHECK(inBlock("pushDeleteEntities("));
+    CHECK(inBlock("pushDuplicateEntities("));
+    CHECK(countLinesContaining(code, "pendingReveal = ") == 2U);  // clickAt's and the block's
 }

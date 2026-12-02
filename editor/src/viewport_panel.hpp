@@ -209,6 +209,8 @@ public:
     void requestViewSnap(ViewAxis axis) noexcept { beginViewSnap(axis); }
     void requestProjectionMode(ProjectionMode mode) noexcept { editorCamera.setProjectionMode(mode); }
     [[nodiscard]] bool viewSnapActive() const noexcept { return viewSnap.active(); }
+    // task F.1.3: the latched camera gesture, the value the edit keys' gate (step 3b) reads.
+    [[nodiscard]] CameraGesture cameraGesture() const noexcept { return gesture.gesture; }
 
     // The widget's screen rect, as THIS frame's image rect implies it -- a PURE function, unlike
     // overlayRowMin/Max below, which report what the LAST DRAWN frame recorded. Exposed so a test can
@@ -284,7 +286,8 @@ public:
     // that gate deterministically. I436 pins both the call and this body as source text.
     PickTarget clickAt(const World& world, Selection& selection, Vec2 ndc, bool ctrlOrCmd, bool shift);
 
-    // task F.1.2 (D5): the last click's target when the click left it selected, else Entity{}. EditorApp takes it right
+    // task F.1.2 (D5): the last click's target when the click left it selected, else Entity{} -- and, since F.1.3, the
+    // primary copy of a Viewport Duplicate (step 3b). EditorApp takes it right
     // after drawShellUi and hands it to the Hierarchy. A plain Entity rather than an optional, so the exchange leaves
     // nothing engaged (editor-invariants.md, E.4.3).
     [[nodiscard]] Entity takeRevealRequest() noexcept { return std::exchange(pendingReveal, Entity{}); }
@@ -478,8 +481,9 @@ private:
     Vec2 pickPressPos{};                         // where, in POINTS -- for the slop test
     std::vector<OverlaySegment> overlayScratch;  // caller-owned, cleared and reused every frame (D6)
 
-    // task F.1.2 (D5): written by clickAt -- inside drawShellUi, never in Play -- and taken by EditorApp right after
-    // drawShellUi in the same tick, so it never crosses one.
+    // task F.1.2 (D5): written by clickAt -- inside drawShellUi, never in Play -- and, since F.1.3, by step 3b's
+    // Duplicate (also outside Play); taken by EditorApp right after drawShellUi in the same tick, so it never crosses
+    // one.
     Entity pendingReveal{};  // [stop:frame]
 
     // Task 2.3.3.
