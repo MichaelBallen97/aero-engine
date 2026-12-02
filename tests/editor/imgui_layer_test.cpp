@@ -36638,6 +36638,102 @@ TEST_CASE("editor: an Edit action request is dropped, never deferred, when its i
     }
 }
 
+TEST_CASE("editor: an Edit request refused while a game is paused is counted and never deferred (task F.1.3, I456)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "edit refusal paused i456", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    using engine::editor::EditAction;
+    std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
+    REQUIRE(app.has_value());
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    REQUIRE(cube.valid());
+    app->selection().set(cube);
+    REQUIRE(app->tick());
+    app->requestPlayControl(engine::editor::PlayControl::Play);
+    e62Ticks(*app, 2);
+    REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Playing));
+    app->requestPlayControl(engine::editor::PlayControl::Pause);
+    e62Ticks(*app, 2);
+    REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Paused));
+
+    const std::size_t applied = app->commands().appliedCount();
+    const std::size_t entities = app->world().entityCount();
+    const std::size_t refusals = app->playLockRefusalCount();
+    app->requestEditAction(EditAction::Delete);
+    REQUIRE(app->tick());
+    CHECK(app->playLockRefusalCount() == refusals + 1U);  // counted, as the history requests' refusal is
+    app->requestEditAction(EditAction::Duplicate);
+    REQUIRE(app->tick());
+    CHECK(app->playLockRefusalCount() == refusals + 2U);
+    CHECK(app->world().alive(cube));
+    CHECK(app->world().entityCount() == entities);
+    CHECK(app->commands().appliedCount() == applied);
+
+    app->requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(*app, 4);
+    REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Edit));
+    CHECK(app->world().alive(cube));  // dropped, never deferred until Stop
+    CHECK(app->world().entityCount() == entities);
+    CHECK(app->commands().appliedCount() == applied);
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE(
+    "editor: a viewport reveal from the tick of an Edit Duplicate replaces the copy's reveal (task F.1.3, I457)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "reveal order i457", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    REQUIRE(app.has_value());
+    auto* const hierarchy = dynamic_cast<engine::editor::HierarchyPanel*>(app->panels().find("Hierarchy"));
+    REQUIRE(hierarchy != nullptr);
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    REQUIRE(cube.valid());
+    app->selection().set(cube);
+    f13Focus(*app, "Viewport");
+    const std::size_t entities = app->world().entityCount();
+
+    // ONE tick carries both: Edit > Duplicate copies the Cube (copy A, revealed from the shell), then the Viewport,
+    // which draws after the drain, sees Cmd/Ctrl+D with the selection now on A and copies it (copy B, revealed from
+    // the panel). The later reveal, B, is the one the Hierarchy keeps.
+    app->requestEditAction(engine::editor::EditAction::Duplicate);
+    f13KeyDown(*app, windowId, F13_D, f13CommandMod());
+    f13KeyUp(*app, windowId, F13_D);
+    e62Ticks(*app, 2);
+    REQUIRE(app->world().entityCount() == entities + 2U);  // both duplicates landed, in that one tick
+    REQUIRE(app->selection().entities().size() == 1U);
+    const engine::Entity copyB = app->selection().primary();
+    CHECK(copyB != cube);
+    CHECK(app->world().name(copyB) == "Cube");
+    CHECK(hierarchy->selectionAnchor() == copyB);  // the Viewport's reveal, not the shell's copy A
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
 TEST_CASE(
     "editor: the Edit items sit after Redo, read one predicate and one hint, and apply before the panels "
     "(task F.1.3, I452)") {
@@ -36903,4 +36999,93 @@ TEST_CASE(
     CHECK(countLinesContaining(file, "AddLine(") == 2U);  // the selection overlay's and the widget's
     CHECK(countLinesContaining(file, "VIEW_AXIS_BACK_ALPHA") == 0U);
     CHECK(countLinesContaining(file, "VIEW_AXIS_HOVER_GROWTH") == 0U);
+}
+
+TEST_CASE("editor: a hovered positive ball's line is drawn at the hovered ball's grown edge (task F.1.4, I458)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "axis hover line i458", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    if (e63HudUnavailable(*app, *viewport)) {
+        return;
+    }
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+    e62Ticks(*app, 3);
+    REQUIRE(viewport->drawnViewAxisLayout().visible);
+    const std::optional<engine::editor::ViewAxis> axis = f14FirstLineAxis(*viewport);
+    REQUIRE(axis.has_value());  // ANTI-VACUITY: a positive ball with a line to grow
+    const engine::editor::ViewAxisLayout layout = viewport->drawnViewAxisLayout();
+    std::size_t ballIndex = layout.balls.size();
+    for (std::size_t i = 0; i < layout.balls.size(); ++i) {
+        if (layout.balls[i].axis == *axis && layout.balls[i].positive) {
+            ballIndex = i;
+        }
+    }
+    REQUIRE(ballIndex < layout.balls.size());
+    const engine::editor::ViewAxisLine rest =
+        engine::editor::viewAxisLine(layout, ballIndex, engine::editor::ViewAxisPick{});
+    REQUIRE(rest.drawn);
+
+    f13Focus(*app, "Viewport");
+    const auto moveTo = [windowId](float x, float y) {
+        SDL_Event e{};
+        e.type = SDL_EVENT_MOUSE_MOTION;
+        e.motion.windowID = windowId;
+        e.motion.which = 1;
+        e.motion.x = x;
+        e.motion.y = y;
+        REQUIRE(SDL_PushEvent(&e));
+    };
+    const float ballX = layout.centerPoints.x + layout.balls[ballIndex].offsetPoints.x;
+    const float ballY = layout.centerPoints.y + layout.balls[ballIndex].offsetPoints.y;
+    // The press and the move go in one batch, as I448's do: the backend reads the host's cursor when no button is
+    // down, so a pushed position stands only while one is held. The fourth button is no camera gesture and no click
+    // of the widget's.
+    moveTo(ballX, ballY);
+    SDL_Event hold{};
+    hold.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    hold.button.windowID = windowId;
+    hold.button.which = 1;
+    hold.button.button = SDL_BUTTON_X1;
+    hold.button.down = true;
+    hold.button.clicks = 1;
+    hold.button.x = ballX;
+    hold.button.y = ballY;
+    REQUIRE(SDL_PushEvent(&hold));
+    e62Ticks(*app, 4);
+
+    const engine::editor::ViewAxisPick hover = viewport->drawnViewAxisHover();
+    REQUIRE((hover.kind == engine::editor::ViewAxisHit::Axis));  // the pointer really is on the ball
+    REQUIRE((hover.axis == *axis));
+    const engine::editor::ViewAxisLine grown = engine::editor::viewAxisLine(layout, ballIndex, hover);
+    REQUIRE(grown.drawn);
+    CHECK_FALSE(grown == rest);  // ANTI-VACUITY: the hover changes this line, so the comparison below can fail
+    CHECK(f14RecordMatchesModel(*viewport));
+    bool found = false;
+    for (const engine::editor::ViewAxisLine& recorded : f14RecordedLines(*viewport)) {
+        found = found || recorded == grown;
+    }
+    CHECK(found);  // the recorded line IS the hovered model's, not the rest line
+
+    SDL_Event release = hold;
+    release.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    release.button.down = false;
+    REQUIRE(SDL_PushEvent(&release));
+    REQUIRE(app->tick());
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
 }
