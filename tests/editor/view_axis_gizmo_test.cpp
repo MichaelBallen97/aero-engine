@@ -1018,7 +1018,7 @@ TEST_CASE("editor view-axis gizmo: a line draws exactly when its ball clears the
     SUBCASE("a ball exactly one step past the threshold draws, exactly at it does not, at rest and hovered") {
         ViewAxisLayout layout = viewAxisLayout(EditorCamera{}, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
         REQUIRE(layout.visible);
-        const std::size_t posX = static_cast<std::size_t>(ViewAxis::PosX);
+        const auto posX = static_cast<std::size_t>(ViewAxis::PosX);
         const ViewAxisPick hot{.kind = ViewAxisHit::Axis, .axis = ViewAxis::PosX};
         for (const bool hovered : {false, true}) {
             CAPTURE(hovered);
