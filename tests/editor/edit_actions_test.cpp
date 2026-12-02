@@ -184,6 +184,44 @@ TEST_CASE("edit_actions: Duplicate pushes ONE entry and selects the copies, the 
     CHECK(fx.selection.contains(b));
 }
 
+TEST_CASE("edit_actions: targets outside the selection leave the selection as it was after one Undo (EA7)") {
+    EditFixture fx;
+    const Entity a = fx.make("A");
+    const Entity b = fx.make("B");
+    const Entity c = fx.make("C");
+    fx.settle();
+    fx.selection.setAll(std::array<Entity, 2>{a, c});
+    REQUIRE(fx.selection.primary() == c);
+    const std::size_t before = fx.entityCount();
+
+    SUBCASE("Delete of a row outside the selection") {
+        const std::array<Entity, 1> targets{b};
+        REQUIRE(pushDeleteEntities(fx.context, targets));
+        REQUIRE_FALSE(fx.world.alive(b));
+        CommandContext cmd = fx.commandContext();
+        REQUIRE(fx.commands.undo(cmd));
+        REQUIRE(fx.world.alive(b));
+        CHECK(fx.selection.count() == 2U);
+        CHECK(fx.selection.contains(a));
+        CHECK(fx.selection.contains(c));
+        CHECK_FALSE(fx.selection.contains(b));
+        CHECK(fx.selection.primary() == c);
+    }
+    SUBCASE("Duplicate of a row outside the selection") {
+        const std::array<Entity, 1> sources{b};
+        REQUIRE(pushDuplicateEntities(fx.context, sources));
+        REQUIRE(fx.entityCount() == before + 1U);
+        CommandContext cmd = fx.commandContext();
+        REQUIRE(fx.commands.undo(cmd));
+        CHECK(fx.entityCount() == before);
+        CHECK(fx.selection.count() == 2U);
+        CHECK(fx.selection.contains(a));
+        CHECK(fx.selection.contains(c));
+        CHECK_FALSE(fx.selection.contains(b));
+        CHECK(fx.selection.primary() == c);
+    }
+}
+
 TEST_CASE("edit_actions: an empty target set builds no command, so nothing is recorded and nothing is logged (EA3)") {
     EditFixture fx;
     const Entity a = fx.make("A");
