@@ -36566,6 +36566,48 @@ TEST_CASE("editor: an Edit action request is dropped, never deferred, when its i
         app->requestQuit();
         CHECK(app->tick() == false);
     }
+    SUBCASE("behind an Assets modal") {
+        // The arm above raises a flow modal, which modalInputActive already reads, so the edit gate refuses it
+        // before the drain's own modal term is consulted. "Delete asset?" is an ImGui modal that flow never sees:
+        // the gate stays open, and only GetTopMostPopupModal stands between the request and the scene.
+        const std::string root = makeAssetOpProject();
+        std::optional<engine::editor::EditorApp> app =
+            engine::editor::EditorApp::create(*device, *window, ctx,
+                                              {.persistLayout = false,
+                                               .unfocusedFrameCapHz = 0.0F,
+                                               .projectPath = root,
+                                               .restoreLastProject = false,
+                                               .recentProjectsPath = uniqueRecentsFile()});
+        REQUIRE(app.has_value());
+        (void)focusAssetsAndSettle(*app);
+        app->requestCreateEntity(engine::editor::CreateKind::Cube);
+        e62Ticks(*app, 2);
+        const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+        REQUIRE(cube.valid());
+        app->selection().set(cube);
+        e62Ticks(*app, 2);
+        app->requestAssetBrowserDelete("a/b.png");
+        e62Ticks(*app, 2);
+        REQUIRE(app->assetBrowserAssetDeleteModalPending());
+        REQUIRE(app->assetBrowserDeleteModalDrawnCount() > 0U);  // the modal really drew, so ImGui holds it open
+        REQUIRE_FALSE(app->unsavedChangesPromptOpen());          // no flow modal: the edit gate is open
+        REQUIRE_FALSE(app->sceneContainmentOfferOpen());
+        REQUIRE_FALSE(app->playRecoveryOfferOpen());
+        REQUIRE(app->selection().primary() == cube);
+        const std::size_t applied = app->commands().appliedCount();
+        app->requestEditAction(EditAction::Delete);
+        REQUIRE(app->tick());
+        CHECK(app->world().alive(cube));
+        CHECK(app->commands().appliedCount() == applied);
+        app->requestAssetBrowserDeleteConfirm();
+        e62Ticks(*app, 3);
+        REQUIRE_FALSE(app->assetBrowserAssetDeleteModalPending());
+        CHECK_FALSE(engine::editor::fileExists(root + "/assets/a/b.png"));  // the modal closed through its body
+        CHECK(app->world().alive(cube));  // dropped, never deferred until the modal closed
+        CHECK(app->commands().appliedCount() == applied);
+        app->requestQuit();
+        CHECK(app->tick() == false);
+    }
     SUBCASE("in Play") {
         std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
         REQUIRE(app.has_value());
