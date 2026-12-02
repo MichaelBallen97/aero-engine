@@ -6,6 +6,7 @@
                                            // PURE and ImGui-free, so this header's own ImGui-free
                                            // contract (which editor_app.cpp depends on) is intact.
 #include <aero/editor/create_menu.hpp>     // task E.5.2: CreateKind, BY VALUE below -- PUBLIC and PURE
+#include <aero/editor/edit_actions.hpp>    // task F.1.3: EditAction, BY VALUE below
 #include <aero/editor/gizmo.hpp>           // task E.6.2: TransformTool, GizmoSpace, TransformToolState -- PURE
 #include <aero/editor/panel_registry.hpp>
 #include <aero/editor/play_session.hpp>         // task 4.7.1: PlayMode, PlayControl, PlayChord -- PURE
@@ -13,6 +14,7 @@
 #include <aero/editor/scene_session.hpp>        // task 2.5.1: FileMenuContext names FileFlow/FileDialogHost
 #include <aero/editor/shell_chrome_record.hpp>  // task E.6.2: the OUT target -- PURE
 #include <aero/editor/status_bar.hpp>           // task E.6.2: StatusBarText, by pointer below -- PURE
+#include <aero/scene/entity.hpp>                // task F.1.3: Entity, BY VALUE below
 
 #include <optional>  // task E.5.2: ShellUiState::createRequest
 #include <string>    // code-review BLOCKING-1: ShellUiState::focusPanelId
@@ -119,6 +121,15 @@ struct ShellUiState {
     // EditorApp raises the guarded quit after the draw walk, and the next tick stops the game before the guard runs,
     // so the guard judges the edit-mode document.
     bool guardedQuitRequested = false;
+    // ---- task F.1.3 (appended LAST: a designated initialiser follows declaration order) -------------------------
+    // IN, a per-tick COPY of EditorApp's pending request (the playControlRequest shape): what a click on an Edit item
+    // could do THIS frame -- only while the items are enabled and no modal is up, dropped otherwise.
+    std::optional<EditAction> editActionRequest;
+    // The action accepted this frame (an item's click or the request), consumed by applyEditRequests before the dock
+    // space and the panels. Never read back by EditorApp.
+    std::optional<EditAction> editAction;
+    // OUT, one-shot: the primary copy an accepted Duplicate selected, for EditorApp's revealPicked; Entity{} otherwise.
+    Entity editReveal{};  // [stop:frame]
 };
 
 // task 2.5.1 (plan A14): everything the File menu needs that PanelContext deliberately does NOT

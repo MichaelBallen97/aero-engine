@@ -530,7 +530,7 @@ bool HierarchyPanel::drawRow(PanelContext& context, Entity entity) {
         if (ImGui::MenuItem("Save as Prefab", nullptr, false, sceneIoAvailable() && context.project.isOpen())) {
             pendingSavePrefab = entity;
         }
-        if (ImGui::MenuItem("Delete", "Del", false, !lockedFrame)) {
+        if (ImGui::MenuItem("Delete", DELETE_KEY_HINT, false, !lockedFrame)) {
             pending = PendingAction{.kind = ActionKind::Delete, .target = entity};
         }
         ImGui::EndPopup();  // ONLY when BeginPopupContextItem returned true

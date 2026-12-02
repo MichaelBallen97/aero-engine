@@ -30,6 +30,7 @@
                                            // ImGui-free, entt-free, World-free, so this header's
                                            // ImGui-FREE-BY-RULE contract is intact.
 #include <aero/editor/create_menu.hpp>     // task E.5.2 -- CreateKind by value in two seams; PURE
+#include <aero/editor/edit_actions.hpp>    // task F.1.3 -- EditAction, by value in the request seam
 #include <aero/editor/editor_theme.hpp>    // task E.6.1 -- EditorAppConfig's clear reads the theme; PURE
 #include <aero/editor/entity_ops.hpp>      // a VALUE member (rootOrder) needs RootOrder's definition
 #include <aero/editor/gizmo.hpp>           // task E.6.2 -- a VALUE member (transformTools); PURE and ImGui-free
@@ -851,6 +852,10 @@ public:
     // The toolbar's click-equivalent, the requestToolbarTool shape: applied on the NEXT tick through the control's own
     // gate (playControlEnabled), and DROPPED, never deferred, when refused.
     void requestPlayControl(PlayControl control) noexcept { pendingPlayControl = control; }
+    // task F.1.3: Edit > Duplicate / Delete's click-equivalent, the requestToolbarTool shape: copied into the next
+    // tick's ShellUiState, applied only while the items are enabled and no modal is up, DROPPED otherwise, and a
+    // refusal in Play counted by playLockRefusalCount().
+    void requestEditAction(EditAction action) noexcept { pendingEditAction = action; }
     // D4: how many requests the scene lock refused while a game played -- an undo, a redo, a create, a drop, and any
     // file action but Quit. "Refused" and "never arrived" differ by this count.
     [[nodiscard]] std::size_t playLockRefusalCount() const noexcept { return playLockRefusals; }
@@ -1220,6 +1225,7 @@ private:
     std::size_t playAutosaveRefusals = 0;  // playAutosaveRefusalCount()'s value
     std::size_t playModalRefusals = 0;     // playModalRefusalCount()'s value
     std::optional<PlayControl> pendingPlayControl;
+    std::optional<EditAction> pendingEditAction;  // task F.1.3: requestEditAction's request, one tick
     std::vector<platform::Event> pendingGameEvents;
     std::size_t playLockRefusals = 0;                       // playLockRefusalCount()'s value
     ShellChromeRecord chromeRecord;                         // shellChromeRecord()'s value, named apart from it

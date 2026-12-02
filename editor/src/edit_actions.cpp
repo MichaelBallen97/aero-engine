@@ -35,4 +35,6 @@ bool viewportEditKeysLive(const ViewportEditKeyState& state) noexcept {
     return !state.playActive && state.gesture == CameraGesture::None && !state.gizmoUsing && !state.textInputWanted;
 }
 
+bool selectionEditEnabled(bool editEnabled, bool hasSelection) noexcept { return editEnabled && hasSelection; }
+
 }  // namespace engine::editor

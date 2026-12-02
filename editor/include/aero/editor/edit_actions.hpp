@@ -6,6 +6,7 @@
 #include <aero/editor/panel_context.hpp>
 #include <aero/scene/entity.hpp>
 
+#include <cstdint>
 #include <span>
 
 namespace engine::editor {
@@ -27,5 +28,13 @@ struct ViewportEditKeyState {
 };
 
 [[nodiscard]] bool viewportEditKeysLive(const ViewportEditKeyState& state) noexcept;
+
+// What an item of the Edit menu does to the scene's selection (task F.1.3). The menu bar records one; the shell
+// applies it through the shared path above, whichever panel holds the keyboard.
+enum class EditAction : std::uint8_t { Duplicate = 0, Delete };
+
+// Whether Edit > Duplicate and Edit > Delete are enabled: the edit gate (no modal, no locked scene) is open and
+// something is selected. One predicate for the items and for the request seam that stands in for a click.
+[[nodiscard]] bool selectionEditEnabled(bool editEnabled, bool hasSelection) noexcept;
 
 }  // namespace engine::editor

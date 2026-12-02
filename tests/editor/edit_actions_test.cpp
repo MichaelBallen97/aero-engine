@@ -1,5 +1,5 @@
 // tests/editor/edit_actions_test.cpp -- task F.1.3: the ONE push path for the editor's Delete and Duplicate (EA1-EA4)
-// and the Viewport's key gate (EA5); the Edit items' predicate joins in a later step. Tier-0/ungated: a real
+// and the Viewport's key gate (EA5), and the Edit items' predicate (EA6). Tier-0/ungated: a real
 // CommandStack over a real World, no panel, no ImGui, no GPU. Do NOT define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN;
 // shell_test.cpp supplies main().
 #include <aero/core/log.hpp>
@@ -45,6 +45,7 @@ using engine::editor::pushDeleteEntities;
 using engine::editor::pushDuplicateEntities;
 using engine::editor::RootOrder;
 using engine::editor::Selection;
+using engine::editor::selectionEditEnabled;
 using engine::editor::viewportEditKeysLive;
 using engine::editor::ViewportEditKeyState;
 
@@ -267,4 +268,11 @@ TEST_CASE("edit_actions: the Viewport's edit keys are live for exactly one combi
     CHECK_FALSE(viewportEditKeysLive(ViewportEditKeyState{.gesture = CameraGesture::Fly}));
     CHECK_FALSE(viewportEditKeysLive(ViewportEditKeyState{.gizmoUsing = true}));
     CHECK_FALSE(viewportEditKeysLive(ViewportEditKeyState{.textInputWanted = true}));
+}
+
+TEST_CASE("edit_actions: the Edit items are enabled for exactly an enabled scene with a selection (EA6)") {
+    CHECK(selectionEditEnabled(true, true));
+    CHECK_FALSE(selectionEditEnabled(true, false));
+    CHECK_FALSE(selectionEditEnabled(false, true));
+    CHECK_FALSE(selectionEditEnabled(false, false));
 }

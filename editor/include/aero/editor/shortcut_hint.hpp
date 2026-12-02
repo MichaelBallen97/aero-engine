@@ -26,4 +26,8 @@ struct ChordModifiers {
 // The command modifier's name for PROSE ("hold Cmd to invert"): "Cmd" on macOS, "Ctrl" elsewhere.
 [[nodiscard]] std::string_view modifierName(HostOs os) noexcept;
 
+// The Delete key's ONE spelling in a menu hint: the Hierarchy's row item and Edit > Delete both read it. It names no
+// modifier, so HK4 allows it here; 7-bit for GL6.
+inline constexpr const char* DELETE_KEY_HINT = "Del";
+
 }  // namespace engine::editor

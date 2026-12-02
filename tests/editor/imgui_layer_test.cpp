@@ -35793,8 +35793,8 @@ TEST_CASE(
     CHECK((duplicateBuilders == std::set<std::string>{"edit_actions.cpp"}));
     CHECK(deleteSites == 1U);
     CHECK(duplicateSites == 1U);
-    CHECK((deleteCallers == std::set<std::string>{"hierarchy_panel.cpp", "viewport_panel.cpp"}));
-    CHECK((duplicateCallers == std::set<std::string>{"hierarchy_panel.cpp", "viewport_panel.cpp"}));
+    CHECK((deleteCallers == std::set<std::string>{"hierarchy_panel.cpp", "shell_ui.cpp", "viewport_panel.cpp"}));
+    CHECK((duplicateCallers == std::set<std::string>{"hierarchy_panel.cpp", "shell_ui.cpp", "viewport_panel.cpp"}));
 
     const std::vector<std::string> actions = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/edit_actions.cpp");
     const std::size_t makeDelete = soleLineContaining(actions, "std::make_unique<DeleteEntitiesCommand>(");
@@ -36416,4 +36416,258 @@ TEST_CASE(
     CHECK(inBlock("pushDeleteEntities("));
     CHECK(inBlock("pushDuplicateEntities("));
     CHECK(countLinesContaining(code, "pendingReveal = ") == 2U);  // clickAt's and the block's
+}
+
+// ---- task F.1.3 (I450-I452): Edit > Duplicate and Edit > Delete -------------------------------------------------
+TEST_CASE(
+    "editor: an Edit action request deletes and duplicates the selection, and lives one tick (task F.1.3, I450)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "edit actions i450", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    REQUIRE(app.has_value());
+    auto* const hierarchy = dynamic_cast<engine::editor::HierarchyPanel*>(app->panels().find("Hierarchy"));
+    REQUIRE(hierarchy != nullptr);
+    using engine::editor::EditAction;
+
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    app->requestCreateEntity(engine::editor::CreateKind::Sphere);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    const engine::Entity sphere = e62EntityNamed(app->world(), "Sphere");
+    REQUIRE(cube.valid());
+    REQUIRE(sphere.valid());
+    app->selection().set(cube);
+    e62Ticks(*app, 2);
+
+    // (1) Delete removes the selection as one entry; Undo brings it back, selected. The history is read as
+    // appliedCount(): after an Undo the redo branch is still held, so count() would not move.
+    std::size_t entries = app->commands().appliedCount();
+    app->requestEditAction(EditAction::Delete);
+    REQUIRE(app->tick());
+    CHECK_FALSE(app->world().alive(cube));
+    CHECK(app->world().alive(sphere));
+    CHECK(app->commands().appliedCount() == entries + 1U);
+    CHECK(app->commands().undoLabel() == engine::editor::DELETE_ENTITIES_COMMAND_LABEL);
+    app->requestUndo();
+    REQUIRE(app->tick());
+    REQUIRE(app->world().alive(cube));
+    CHECK(app->selection().contains(cube));
+
+    // (2) The request died with its tick: a selection made later is not deleted by it.
+    app->selection().set(sphere);
+    REQUIRE(app->tick());
+    e62Ticks(*app, 2);
+    CHECK(app->world().alive(sphere));
+
+    // (3) Duplicate reveals the primary copy in the Hierarchy and keeps the search.
+    hierarchy->requestSearchQuery("Sphere");
+    REQUIRE(app->tick());
+    REQUIRE(hierarchy->drawRecord().flatMode);
+    entries = app->commands().appliedCount();
+    app->requestEditAction(EditAction::Duplicate);
+    e62Ticks(*app, 2);
+    CHECK(app->commands().appliedCount() == entries + 1U);
+    CHECK(app->commands().undoLabel() == engine::editor::DUPLICATE_ENTITIES_COMMAND_LABEL);
+    REQUIRE(app->selection().entities().size() == 1U);
+    const engine::Entity copy = app->selection().primary();
+    CHECK(copy != sphere);
+    CHECK(app->world().name(copy) == "Sphere");
+    CHECK(hierarchy->selectionAnchor() == copy);
+    CHECK(hierarchy->drawRecord().flatMode);
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE("editor: an Edit action request is dropped, never deferred, when its item is off (task F.1.3, I451)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "edit refusals i451", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    using engine::editor::EditAction;
+
+    SUBCASE("no selection") {
+        std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+        REQUIRE(app.has_value());
+        app->requestCreateEntity(engine::editor::CreateKind::Cube);
+        REQUIRE(app->tick());
+        const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+        REQUIRE(cube.valid());
+        app->selection().clear();
+        e62Ticks(*app, 2);
+        const std::size_t entries = app->commands().appliedCount();
+        const std::size_t entities = app->world().entityCount();
+        {
+            const F13WarnCapture capture;
+            app->requestEditAction(EditAction::Delete);
+            REQUIRE(app->tick());
+            app->requestEditAction(EditAction::Duplicate);
+            REQUIRE(app->tick());
+            CHECK(app->commands().appliedCount() == entries);
+            CHECK(app->world().entityCount() == entities);
+            CHECK(capture.count() == 0U);
+        }
+        app->selection().set(cube);
+        e62Ticks(*app, 2);
+        CHECK(app->world().alive(cube));  // dropped, never deferred until the item enables
+        app->requestQuit();
+        CHECK(app->tick() == false);
+    }
+    SUBCASE("behind a modal") {
+        const std::string rootA = makeNamedProject("ProjA");
+        const std::string rootB = makeNamedProject("ProjB");
+        const std::string sceneInB = rootB + "/x.scene.json";
+        REQUIRE(engine::editor::writeTextFileAtomic(sceneInB, startupSceneText(3)).empty());
+        std::optional<engine::editor::EditorApp> app =
+            engine::editor::EditorApp::create(*device, *window, ctx,
+                                              {.persistLayout = false,
+                                               .unfocusedFrameCapHz = 0.0F,
+                                               .projectPath = rootA,
+                                               .restoreLastProject = false,
+                                               .recentProjectsPath = uniqueRecentsFile()});
+        REQUIRE(app.has_value());
+        e62Ticks(*app, 2);
+        app->requestCreateEntity(engine::editor::CreateKind::Cube);
+        e62Ticks(*app, 2);
+        const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+        REQUIRE(cube.valid());
+        app->selection().set(cube);
+        e62Ticks(*app, 2);
+        app->commands().setClean();  // CLEAN, so the open is not stopped by the unsaved-changes guard first
+        app->requestOpenScene(sceneInB);
+        e62Ticks(*app, 2);
+        REQUIRE(app->sceneContainmentOfferOpen());
+        const std::size_t applied = app->commands().appliedCount();
+        app->requestEditAction(EditAction::Delete);
+        REQUIRE(app->tick());
+        CHECK(app->world().alive(cube));
+        CHECK(app->commands().appliedCount() == applied);
+        app->requestSceneContainmentDismiss();
+        e62Ticks(*app, 3);
+        REQUIRE_FALSE(app->sceneContainmentOfferOpen());
+        CHECK(app->world().alive(cube));  // refused, never deferred
+        CHECK(app->commands().appliedCount() == applied);
+        app->requestQuit();
+        CHECK(app->tick() == false);
+    }
+    SUBCASE("in Play") {
+        std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
+        REQUIRE(app.has_value());
+        app->requestCreateEntity(engine::editor::CreateKind::Cube);
+        REQUIRE(app->tick());
+        const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+        REQUIRE(cube.valid());
+        app->selection().set(cube);
+        REQUIRE(app->tick());
+        app->requestPlayControl(engine::editor::PlayControl::Play);
+        e62Ticks(*app, 2);
+        REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Playing));
+        const std::size_t applied = app->commands().appliedCount();
+        const std::size_t refusals = app->playLockRefusalCount();
+        app->requestEditAction(EditAction::Delete);
+        REQUIRE(app->tick());
+        CHECK(app->playLockRefusalCount() == refusals + 1U);
+        CHECK(app->world().alive(cube));
+        CHECK(app->commands().appliedCount() == applied);
+        app->requestPlayControl(engine::editor::PlayControl::Stop);
+        e62Ticks(*app, 2);
+        REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Edit));
+        e62Ticks(*app, 2);
+        CHECK(app->world().alive(cube));  // refused in Play, and not applied after Stop
+        CHECK(app->commands().appliedCount() == applied);
+        app->requestQuit();
+        CHECK(app->tick() == false);
+    }
+}
+
+TEST_CASE(
+    "editor: the Edit items sit after Redo, read one predicate and one hint, and apply before the panels "
+    "(task F.1.3, I452)") {
+    const std::vector<std::string> shell = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/shell_ui.cpp");
+    const std::size_t editMenu = soleLineContaining(shell, "ImGui::BeginMenu(\"Edit\")");
+    std::size_t menuEnd = editMenu;
+    while (menuEnd < shell.size() && shell[menuEnd].find("ImGui::EndMenu();") == std::string::npos) {
+        ++menuEnd;
+    }
+    REQUIRE(menuEnd < shell.size());
+    // The item lines of the Edit menu, in order: a MenuItem keeps its line, a Separator is spelled out.
+    std::vector<std::size_t> items;
+    for (std::size_t i = editMenu; i < menuEnd; ++i) {
+        if (shell[i].find("ImGui::MenuItem(") != std::string::npos ||
+            shell[i].find("ImGui::Separator();") != std::string::npos) {
+            items.push_back(i);
+        }
+    }
+    REQUIRE(items.size() == 7U);
+    const auto itemText = [&](std::size_t index) {
+        const std::size_t at = items[index];
+        return shell[at] + (at + 1U < shell.size() ? shell[at + 1U] : std::string{});  // a wrapped call's tail
+    };
+    CHECK(itemText(0).find("MenuItem(undoText") != std::string::npos);
+    CHECK(itemText(1).find("MenuItem(redoText") != std::string::npos);
+    CHECK(itemText(2).find("ImGui::Separator();") != std::string::npos);
+    const std::string duplicate = itemText(3);
+    CHECK(duplicate.find("MenuItem(\"Duplicate\"") != std::string::npos);
+    CHECK(duplicate.find("chordHint(host, {.ctrl = true}, \"D\")") != std::string::npos);
+    CHECK(duplicate.find("canEditSelection") != std::string::npos);
+    const std::string remove = itemText(4);
+    CHECK(remove.find("MenuItem(\"Delete\"") != std::string::npos);
+    CHECK(remove.find("DELETE_KEY_HINT") != std::string::npos);
+    CHECK(remove.find("canEditSelection") != std::string::npos);
+    CHECK(itemText(5).find("ImGui::Separator();") != std::string::npos);
+    CHECK(itemText(6).find("MenuItem(\"Project Settings...\"") != std::string::npos);
+
+    CHECK(soleLineContaining(shell,
+                             "const bool canEditSelection = selectionEditEnabled(editEnabled, "
+                             "!context.selection.empty());") < editMenu);
+    const std::size_t drain = soleLineContaining(shell, "state.editActionRequest.has_value() &&");
+    CHECK(shell[drain].find("canEditSelection") != std::string::npos);
+    CHECK(shell[drain].find("noModal") != std::string::npos);
+    CHECK(drain < soleLineContaining(shell, "if (!ImGui::BeginMainMenuBar())"));
+    const std::size_t history = soleLineContaining(shell, "applyHistoryRequests(context, state);");
+    const std::size_t apply = soleLineContaining(shell, "applyEditRequests(context, state);");
+    CHECK(history < apply);
+    CHECK(apply < soleLineContaining(shell, "DockSpaceOverViewport("));
+    CHECK(apply < soleLineContaining(shell, "drawPanels(panels, context);"));
+    CHECK(countLinesContaining(shell, "EntitiesCommand") == 0U);
+
+    const std::vector<std::string> hierarchy = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/hierarchy_panel.cpp");
+    CHECK(soleLineContaining(hierarchy, "MenuItem(\"Delete\", DELETE_KEY_HINT") < hierarchy.size());
+    CHECK(countLinesContaining(hierarchy, "\"Del\"") == 0U);
+
+    const std::vector<std::string> app = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/editor_app.cpp");
+    const std::size_t chrome = soleLineContaining(app, ".chromeRecord = &chromeRecord");
+    // The tick's own drain sits at the function's indentation; the Play refusal's reset, one level deeper, is a
+    // different statement.
+    std::size_t reset = app.size();
+    std::size_t resetsAtTickLevel = 0;
+    for (std::size_t i = 0; i < app.size(); ++i) {
+        if (app[i] == "    pendingEditAction.reset();") {
+            reset = i;
+            ++resetsAtTickLevel;
+        }
+    }
+    CHECK(resetsAtTickLevel == 1U);
+    CHECK(countLinesContaining(app, "pendingEditAction.reset();") == 2U);
+    const std::size_t draw = soleLineContaining(app, "drawShellUi(registry, panelContext, ui, fileMenu);");
+    CHECK(chrome < reset);
+    CHECK(reset < draw);
+    CHECK(soleLineContaining(app, ".editActionRequest = pendingEditAction") < reset);
+    CHECK(draw < soleLineContaining(app, "revealPicked(ui.editReveal)"));
 }
