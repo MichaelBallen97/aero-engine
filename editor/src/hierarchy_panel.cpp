@@ -2,6 +2,7 @@
 
 #include <aero/editor/asset_view.hpp>  // elideCaptionRight
 #include <aero/editor/command_stack.hpp>
+#include <aero/editor/edit_actions.hpp>  // task F.1.3: the ONE push path for Delete and Duplicate
 #include <aero/editor/editor_theme.hpp>
 #include <aero/editor/entity_commands.hpp>
 #include <aero/editor/entity_presentation.hpp>
@@ -773,11 +774,10 @@ void HierarchyPanel::applyPending(PanelContext& context) {
             } else {
                 moveScratch.assign(selection.entities().begin(), selection.entities().end());
             }
-            CommandContext cmd = toCommandContext(context);
             // The command's own redo prunes the selection (AC-12/E8/E13/I5): it empties exactly when
             // the destroyed set WAS the selection and leaves it untouched otherwise, expressing that
-            // rule once instead of twice.
-            context.commands.push(cmd, std::make_unique<DeleteEntitiesCommand>(moveScratch, selection.entities()));
+            // rule once instead of twice. The push itself is the shared path (task F.1.3).
+            pushDeleteEntities(context, moveScratch);
             rangeAnchor = {};
             renaming = {};
             break;
@@ -789,9 +789,7 @@ void HierarchyPanel::applyPending(PanelContext& context) {
             } else {
                 moveScratch.assign(selection.entities().begin(), selection.entities().end());
             }
-            CommandContext cmd = toCommandContext(context);
-            if (context.commands.push(cmd,
-                                      std::make_unique<DuplicateEntitiesCommand>(moveScratch, selection.entities()))) {
+            if (pushDuplicateEntities(context, moveScratch)) {
                 // AC-13/E9/E13: the command has already selected the copies (D5).
                 rangeAnchor = selection.primary();
                 revealTarget = rangeAnchor;  // Gap 2: reveal the primary copy too

@@ -614,7 +614,9 @@ add_executable(aero_editor_shell_test editor/shell_test.cpp editor/hierarchy_tes
                # task 4.7.4 — PlayScripts over a project root (SX)
                editor/play_scripts_test.cpp
                # task F.1.1 -- the Phase F gate project (FW)
-               editor/workflow_sample_test.cpp)
+               editor/workflow_sample_test.cpp
+               # task F.1.3 -- the shared Delete/Duplicate path, the Viewport's key gate, the Edit items' predicate (EA)
+               editor/edit_actions_test.cpp)
 # task 4.3.1: aero::script joins so that script_transpiler_test.cpp's ST20-ST22 evaluate the editor's own transpiled
 # output in the engine's VM. Tests sit outside the boundary rule (the aero_tests precedent); aero_editor_core links
 # aero::script PRIVATE since 4.7.4, and the shell test names it too because its cases call the VM directly.

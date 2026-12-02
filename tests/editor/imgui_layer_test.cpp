@@ -32605,8 +32605,9 @@ TEST_CASE("editor: every command pusher reads the lock and the menu bar's chords
     }
     CHECK_FALSE(ec);
     CHECK(scanned > 50U);  // anti-vacuity: the walk really read the directory
-    CHECK((pushers == std::set<std::string>{"editor_app.cpp", "hierarchy_panel.cpp", "inspector_panel.cpp",
-                                            "viewport_panel.cpp"}));
+    CHECK((pushers == std::set<std::string>{"edit_actions.cpp", "editor_app.cpp", "hierarchy_panel.cpp",
+                                            "inspector_panel.cpp", "viewport_panel.cpp"}));
+    CHECK(countLinesContaining(editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/edit_actions.cpp"), "sceneLocked(") > 0U);
 
     const std::vector<std::string> shell = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/shell_ui.cpp");
     for (const std::string_view chord :
@@ -35717,4 +35718,106 @@ TEST_CASE("editor: a click on a nested light's icon selects the light, never the
     app.reset();
     std::error_code ec;
     std::filesystem::remove_all(std::filesystem::path{std::u8string(root.begin(), root.end())}, ec);
+}
+
+// ---- task F.1.3 (I442): the Hierarchy's two arms and the shared push path ------------------------------------------
+namespace {
+
+// A code line with its indentation and trailing blanks removed.
+[[nodiscard]] std::string i442Trimmed(const std::string& line) {
+    const std::size_t first = line.find_first_not_of(" \t\r");
+    if (first == std::string::npos) {
+        return {};
+    }
+    return line.substr(first, line.find_last_not_of(" \t\r") - first + 1U);
+}
+
+// The first non-blank code line strictly after `at`, trimmed; `at` of the last line gives "".
+[[nodiscard]] std::string i442After(const std::vector<std::string>& code, std::size_t at, std::size_t skip) {
+    std::size_t line = at;
+    for (std::size_t step = 0; step <= skip; ++step) {
+        line = nextCodeLine(code, line + 1U);
+    }
+    return line < code.size() ? i442Trimmed(code[line]) : std::string{};
+}
+
+}  // namespace
+
+TEST_CASE(
+    "editor: each edit command is built on one line, in the shared path, and the Hierarchy keeps its aftermath "
+    "(task F.1.3, I442)") {
+    const std::filesystem::path srcRoot(AERO_EDITOR_SRC_DIR);
+    std::set<std::string> deleteBuilders;
+    std::set<std::string> duplicateBuilders;
+    std::set<std::string> deleteCallers;
+    std::set<std::string> duplicateCallers;
+    std::size_t deleteSites = 0;
+    std::size_t duplicateSites = 0;
+    std::size_t scanned = 0;
+    std::error_code ec;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(srcRoot, ec)) {
+        if (!entry.is_regular_file() || entry.path().extension() != ".cpp") {
+            continue;
+        }
+        const std::string name = entry.path().filename().string();
+        const std::vector<std::string> code = editorSourceCodeLines(entry.path().string());
+        ++scanned;
+        if (name == "entity_commands.cpp") {
+            continue;  // the commands' own definitions
+        }
+        const std::size_t deletes = countLinesContaining(code, "DeleteEntitiesCommand");
+        const std::size_t duplicates = countLinesContaining(code, "DuplicateEntitiesCommand");
+        if (deletes > 0U) {
+            deleteBuilders.insert(name);
+            deleteSites += deletes;
+        }
+        if (duplicates > 0U) {
+            duplicateBuilders.insert(name);
+            duplicateSites += duplicates;
+        }
+        if (name == "edit_actions.cpp") {
+            continue;
+        }
+        if (countLinesContaining(code, "pushDeleteEntities(") > 0U) {
+            deleteCallers.insert(name);
+        }
+        if (countLinesContaining(code, "pushDuplicateEntities(") > 0U) {
+            duplicateCallers.insert(name);
+        }
+    }
+    CHECK_FALSE(ec);
+    CHECK(scanned > 50U);  // anti-vacuity: the walk really read the directory
+    CHECK((deleteBuilders == std::set<std::string>{"edit_actions.cpp"}));
+    CHECK((duplicateBuilders == std::set<std::string>{"edit_actions.cpp"}));
+    CHECK(deleteSites == 1U);
+    CHECK(duplicateSites == 1U);
+    CHECK((deleteCallers == std::set<std::string>{"hierarchy_panel.cpp"}));
+    CHECK((duplicateCallers == std::set<std::string>{"hierarchy_panel.cpp"}));
+
+    const std::vector<std::string> actions = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/edit_actions.cpp");
+    const std::size_t makeDelete = soleLineContaining(actions, "std::make_unique<DeleteEntitiesCommand>(");
+    const std::size_t makeDuplicate = soleLineContaining(actions, "std::make_unique<DuplicateEntitiesCommand>(");
+    // Each function's refusal line precedes its command: the lock is read before a command exists.
+    std::size_t firstLocked = actions.size();
+    std::size_t secondLocked = actions.size();
+    for (std::size_t i = 0; i < actions.size(); ++i) {
+        if (actions[i].find("sceneLocked(") == std::string::npos) {
+            continue;
+        }
+        (firstLocked == actions.size() ? firstLocked : secondLocked) = i;
+    }
+    REQUIRE(secondLocked < actions.size());
+    CHECK(firstLocked < makeDelete);
+    CHECK(secondLocked < makeDuplicate);
+    CHECK(makeDelete < secondLocked);
+
+    const std::vector<std::string> hierarchy = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/hierarchy_panel.cpp");
+    const std::size_t pushDelete = soleLineContaining(hierarchy, "pushDeleteEntities(context, moveScratch);");
+    CHECK(i442After(hierarchy, pushDelete, 0U) == "rangeAnchor = {};");
+    CHECK(i442After(hierarchy, pushDelete, 1U) == "renaming = {};");
+    const std::size_t pushDuplicate =
+        soleLineContaining(hierarchy, "if (pushDuplicateEntities(context, moveScratch)) {");
+    CHECK(i442After(hierarchy, pushDuplicate, 0U) == "rangeAnchor = selection.primary();");
+    CHECK(i442After(hierarchy, pushDuplicate, 1U) == "revealTarget = rangeAnchor;");
+    CHECK(i442After(hierarchy, pushDuplicate, 2U) == "searchText.clear();");
 }
