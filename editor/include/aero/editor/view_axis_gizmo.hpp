@@ -14,6 +14,9 @@
 // THE WIDGET IS THE SAME PICTURE IN BOTH PROJECTION MODES. It orthographically projects the camera's
 // own basis onto a fixed ring, because it displays ORIENTATION, which is a property of the rotation
 // and not of the lens.
+//
+// Since task F.1.4 the axis LINES are part of the model too: which positive axis draws a line, where it
+// starts and ends, how thick and how opaque it is, and the far-to-near order in which lines and balls paint.
 
 #include <aero/core/math.hpp>
 #include <aero/editor/axis_palette.hpp>
@@ -46,6 +49,13 @@ inline constexpr float VIEW_AXIS_MARGIN_POINTS = 23.0F;
 inline constexpr float VIEW_AXIS_HOVER_GROWTH = 1.25F;       // DRAW only -- never the hit radius (D10)
 inline constexpr float VIEW_AXIS_BACK_ALPHA = 0.55F;         // the back hemisphere's alpha multiplier
 inline constexpr float VIEW_AXIS_MIN_IMAGE_POINTS = 140.0F;  // below this, in EITHER axis, the widget hides (D16)
+
+// task F.1.4: a positive axis's line at rest, dp at uiScale 1 (a hovered ball's line is HOVER_GROWTH times
+// this). A TUNING value, retuned with no test edit: no case reads its magnitude, only its ratios.
+inline constexpr float VIEW_AXIS_LINE_THICKNESS_POINTS = 2.0F;
+// One line per positive axis, and the paint steps are the six balls plus those lines.
+inline constexpr std::size_t VIEW_AXIS_MAX_LINES = VIEW_AXIS_COUNT / 2;
+inline constexpr std::size_t VIEW_AXIS_MAX_PAINT_STEPS = VIEW_AXIS_COUNT + VIEW_AXIS_MAX_LINES;
 
 // The widget's half-extent: the ring plus one ball radius. The box is 2x this on each side.
 inline constexpr float VIEW_AXIS_HALF_EXTENT_POINTS = VIEW_AXIS_RING_RADIUS_POINTS + VIEW_AXIS_BALL_RADIUS_POINTS;
@@ -91,6 +101,49 @@ void viewAxisRect(Vec2 imageOriginPoints, Vec2 imageSizePoints, float uiScale, V
 // non-finite point, for an invisible layout, and for a point inside the rect but on no target. The
 // radii are scaled by the LAYOUT's own `uiScale` (task E.6.1, decision D-6).
 [[nodiscard]] ViewAxisPick viewAxisPickAt(const ViewAxisLayout& layout, Vec2 mousePoints) noexcept;
+
+// ---- the axis lines (task F.1.4) ----------------------------------------------------------------
+
+// One positive axis's line, in SCREEN points: it starts on the badge's edge and ends on the ball's DRAWN edge
+// (the grown radius while the ball is hovered), along the ray from the widget centre to the ball. `drawn` is
+// false -- and every other field defaulted -- for a negative axis, a hidden layout, an index past the six balls,
+// and a ball too near the badge to leave a visible line.
+struct ViewAxisLine {
+    Vec2 startPoints{};
+    Vec2 endPoints{};
+    float thicknessPoints = 0.0F;
+    float alpha = 0.0F;
+    bool drawn = false;
+    bool operator==(const ViewAxisLine&) const noexcept = default;
+};
+
+// One draw call of the widget: a ball (`line` false) or that ball's line (`line` true). `ball` indexes
+// ViewAxisLayout::balls.
+struct ViewAxisPaintStep {
+    std::uint8_t ball = 0;
+    bool line = false;
+    bool operator==(const ViewAxisPaintStep&) const noexcept = default;
+};
+
+// The widget's draw calls in painting order. `count` is 0 for a hidden layout, otherwise six plus one per line.
+struct ViewAxisPaintOrder {
+    std::array<ViewAxisPaintStep, VIEW_AXIS_MAX_PAINT_STEPS> steps{};
+    std::size_t count = 0;
+    bool operator==(const ViewAxisPaintOrder&) const noexcept = default;
+};
+
+// True when `hover` is on that axis's ball (the panel's `hot`, given one definition).
+[[nodiscard]] bool viewAxisBallHot(const ViewAxisPick& hover, ViewAxis axis) noexcept;
+// A ball's alpha, and its line's: VIEW_AXIS_BACK_ALPHA on the far side (depth > 0), 1 otherwise.
+[[nodiscard]] float viewAxisBallAlpha(const ViewAxisBall& ball) noexcept;
+// A ball's DRAWN radius at the layout's own scale; never the hit radius.
+[[nodiscard]] float viewAxisBallDrawRadius(const ViewAxisLayout& layout, bool hot) noexcept;
+// TOTAL. The line of `layout.balls[ballIndex]` with `hover` as the pointer's pick.
+[[nodiscard]] ViewAxisLine viewAxisLine(const ViewAxisLayout& layout, std::size_t ballIndex,
+                                        const ViewAxisPick& hover) noexcept;
+// FAR -> NEAR in the layout's drawOrder, each drawn line immediately BEFORE its own ball, so a line passes behind
+// every nearer ball and over every farther one. TOTAL; `count` is 0 for a hidden layout.
+[[nodiscard]] ViewAxisPaintOrder viewAxisPaintOrder(const ViewAxisLayout& layout, const ViewAxisPick& hover) noexcept;
 
 // ---- the canonical poses ------------------------------------------------------------------------
 

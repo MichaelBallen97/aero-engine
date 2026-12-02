@@ -184,6 +184,58 @@ ViewAxisPick viewAxisPickAt(const ViewAxisLayout& layout, Vec2 mousePoints) noex
     return ViewAxisPick{};  // inside the rect but on no target: chrome, and not a click on anything
 }
 
+// ---- task F.1.4: the axis lines ----
+
+bool viewAxisBallHot(const ViewAxisPick& hover, ViewAxis axis) noexcept {
+    return hover.kind == ViewAxisHit::Axis && hover.axis == axis;
+}
+
+float viewAxisBallAlpha(const ViewAxisBall& ball) noexcept { return (ball.depth > 0.0F) ? VIEW_AXIS_BACK_ALPHA : 1.0F; }
+
+float viewAxisBallDrawRadius(const ViewAxisLayout& layout, bool hot) noexcept {
+    return VIEW_AXIS_BALL_RADIUS_POINTS * layout.uiScale * (hot ? VIEW_AXIS_HOVER_GROWTH : 1.0F);
+}
+
+ViewAxisLine viewAxisLine(const ViewAxisLayout& layout, std::size_t ballIndex, const ViewAxisPick& hover) noexcept {
+    if (!layout.visible || ballIndex >= VIEW_AXIS_COUNT) {
+        return ViewAxisLine{};
+    }
+    const ViewAxisBall& ball = layout.balls[ballIndex];
+    if (!ball.positive) {
+        return ViewAxisLine{};  // a negative axis draws no line
+    }
+    const bool hot = viewAxisBallHot(hover, ball.axis);
+    const float ballRadius = viewAxisBallDrawRadius(layout, hot);               // the DRAWN edge, grown while hovered
+    const float badgeRadius = VIEW_AXIS_CENTER_RADIUS_POINTS * layout.uiScale;  // the badge hides the centre
+    const float distance = length(ball.offsetPoints);
+    if (!(distance > badgeRadius + ballRadius)) {  // strict; the negated `>` sends a NaN distance to the refusal
+        return ViewAxisLine{};
+    }
+    const Vec2 direction{ball.offsetPoints.x / distance, ball.offsetPoints.y / distance};
+    const Vec2 c = layout.centerPoints;
+    const float endReach = distance - ballRadius;
+    return ViewAxisLine{
+        .startPoints = Vec2{c.x + (direction.x * badgeRadius), c.y + (direction.y * badgeRadius)},
+        .endPoints = Vec2{c.x + (direction.x * endReach), c.y + (direction.y * endReach)},
+        .thicknessPoints = VIEW_AXIS_LINE_THICKNESS_POINTS * layout.uiScale * (hot ? VIEW_AXIS_HOVER_GROWTH : 1.0F),
+        .alpha = viewAxisBallAlpha(ball),
+        .drawn = true};
+}
+
+ViewAxisPaintOrder viewAxisPaintOrder(const ViewAxisLayout& layout, const ViewAxisPick& hover) noexcept {
+    ViewAxisPaintOrder order{};
+    if (!layout.visible) {
+        return order;
+    }
+    for (const std::uint8_t index : layout.drawOrder) {  // FAR -> NEAR
+        if (viewAxisLine(layout, index, hover).drawn) {
+            order.steps[order.count++] = ViewAxisPaintStep{.ball = index, .line = true};
+        }
+        order.steps[order.count++] = ViewAxisPaintStep{.ball = index, .line = false};
+    }
+    return order;
+}
+
 char viewAxisLabel(ViewAxis axis) noexcept {
     switch (axis) {  // NO default: -- total, so a seventh enumerator is a -Wswitch error
         case ViewAxis::PosX:
