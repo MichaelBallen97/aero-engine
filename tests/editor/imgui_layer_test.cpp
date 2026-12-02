@@ -96,7 +96,9 @@
 #include <SDL3/SDL_events.h>      // task 4.7.1 (I409): the mouse events the ImGui backend reads
 #include <SDL3/SDL_filesystem.h>  // task 2.3.3 I5: SDL_GetBasePath(), matching imgui_layer.cpp:38
 #include <SDL3/SDL_joystick.h>    // task 4.7.1 (I403): a virtual pad the Context's own subsystem sees
+#include <SDL3/SDL_keycode.h>     // task F.1.3 (I443): SDLK_DELETE, SDLK_BACKSPACE, SDLK_D, SDL_KMOD_*
 #include <SDL3/SDL_mouse.h>       // task 4.7.1 (I409): SDL_BUTTON_LEFT
+#include <SDL3/SDL_scancode.h>    // task F.1.3 (I443): the scancode the game feed reads
 #include <SDL3/SDL_video.h>       // task 4.7.1 (I409, I410): the window's id, via SDL_GetWindows
 #include <doctest/doctest.h>
 
@@ -35820,4 +35822,196 @@ TEST_CASE(
     CHECK(i442After(hierarchy, pushDuplicate, 0U) == "rangeAnchor = selection.primary();");
     CHECK(i442After(hierarchy, pushDuplicate, 1U) == "revealTarget = rangeAnchor;");
     CHECK(i442After(hierarchy, pushDuplicate, 2U) == "searchText.clear();");
+}
+
+// ---- task F.1.3 (I443-I451): keys pressed through pushed SDL events -----------------------------------------------
+namespace {
+
+// Both fields are needed: the ImGui backend maps `key.key`, the platform's game feed maps `key.scancode`.
+struct F13Key {
+    SDL_Keycode key;
+    SDL_Scancode scancode;
+};
+
+constexpr F13Key F13_DELETE{SDLK_DELETE, SDL_SCANCODE_DELETE};
+constexpr F13Key F13_BACKSPACE{SDLK_BACKSPACE, SDL_SCANCODE_BACKSPACE};
+constexpr F13Key F13_D{SDLK_D, SDL_SCANCODE_D};
+
+// The only window the case owns, or 0 when there is not exactly one (callers REQUIRE it non-zero).
+[[nodiscard]] SDL_WindowID f13EditorWindowId() {
+    int windowCount = 0;
+    SDL_Window** const windows = SDL_GetWindows(&windowCount);
+    if (windows == nullptr) {
+        return 0U;
+    }
+    const SDL_WindowID id = windowCount == 1 ? SDL_GetWindowID(windows[0]) : 0U;
+    SDL_free(std::bit_cast<void*>(windows));  // SDL owns the list; the bit_cast spells the pointer-to-pointer step
+    return id;
+}
+
+// ImGui swaps Cmd and Ctrl on macOS, so Cmd+D is ImGuiMod_Ctrl | ImGuiKey_D there.
+[[nodiscard]] SDL_Keymod f13CommandMod() {
+    return engine::editor::currentHostOs() == engine::editor::HostOs::MacOs ? static_cast<SDL_Keymod>(SDL_KMOD_GUI)
+                                                                            : static_cast<SDL_Keymod>(SDL_KMOD_CTRL);
+}
+
+// Down and up go in SEPARATE ticks: ImGui's input trickling defers a second change of one key to the next frame.
+void f13KeyDown(engine::editor::EditorApp& app, SDL_WindowID window, F13Key key, SDL_Keymod mod) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_KEY_DOWN;
+    e.key.windowID = window;
+    e.key.key = key.key;
+    e.key.scancode = key.scancode;
+    e.key.mod = mod;
+    e.key.down = true;
+    e.key.repeat = false;
+    REQUIRE(SDL_PushEvent(&e));
+    REQUIRE(app.tick());
+}
+
+// mod = 0 also releases every modifier: the backend re-sends all four from `key.mod`.
+void f13KeyUp(engine::editor::EditorApp& app, SDL_WindowID window, F13Key key) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_KEY_UP;
+    e.key.windowID = window;
+    e.key.key = key.key;
+    e.key.scancode = key.scancode;
+    e.key.mod = 0;
+    e.key.down = false;
+    e.key.repeat = false;
+    REQUIRE(SDL_PushEvent(&e));
+    REQUIRE(app.tick());
+}
+
+void f13Press(engine::editor::EditorApp& app, SDL_WindowID window, F13Key key, SDL_Keymod mod) {
+    f13KeyDown(app, window, key, mod);
+    f13KeyUp(app, window, key);
+}
+
+// A Shortcut route is granted one frame after it is first submitted, so a press on the frame the keyboard lands
+// does nothing: settle two ticks after any change of focus or gate.
+void f13Focus(engine::editor::EditorApp& app, std::string_view panelId) {
+    app.requestPanelFocus(panelId);
+    playWaitForKeyboard(app, panelId);
+    e62Ticks(app, 2);
+}
+
+// Installed AFTER EditorApp::create (the Console's sink is installed by create); counts the WARN records a failing
+// redo logs.
+class F13WarnCapture {
+public:
+    F13WarnCapture() {
+        engine::setLogCallback([this](const engine::LogRecord& record) {
+            if (record.level != engine::LogLevel::Warn ||
+                record.message.find("could not be applied") == std::string_view::npos) {
+                return;
+            }
+            const std::lock_guard<std::mutex> lock{mutex};
+            ++warned;
+        });
+    }
+    F13WarnCapture(const F13WarnCapture&) = delete;
+    F13WarnCapture& operator=(const F13WarnCapture&) = delete;
+    F13WarnCapture(F13WarnCapture&&) = delete;
+    F13WarnCapture& operator=(F13WarnCapture&&) = delete;
+    ~F13WarnCapture() { engine::setLogCallback({}); }
+
+    [[nodiscard]] std::size_t count() const {
+        const std::lock_guard<std::mutex> lock{mutex};
+        return warned;
+    }
+
+private:
+    mutable std::mutex mutex;
+    std::size_t warned = 0;
+};
+
+}  // namespace
+
+TEST_CASE("editor: pushed key events drive the Hierarchy's Delete, Backspace and Cmd/Ctrl+D (task F.1.3, I443)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "pushed keys i443", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    REQUIRE(app.has_value());
+    auto* const hierarchy = dynamic_cast<engine::editor::HierarchyPanel*>(app->panels().find("Hierarchy"));
+    REQUIRE(hierarchy != nullptr);
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    app->requestCreateEntity(engine::editor::CreateKind::Sphere);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    const engine::Entity sphere = e62EntityNamed(app->world(), "Sphere");
+    REQUIRE(cube.valid());
+    REQUIRE(sphere.valid());
+    app->selection().set(cube);
+    f13Focus(*app, "Hierarchy");
+    REQUIRE(hierarchy->drawRecord().shortcutsLive);
+
+    // The history is read as appliedCount(): after an Undo the redo branch is still held, and the next push
+    // replaces it, so count() would not move.
+    // (1) Delete removes the selection as one entry; Undo brings it back, named and selected.
+    std::size_t entries = app->commands().appliedCount();
+    std::size_t entities = app->world().entityCount();
+    f13Press(*app, windowId, F13_DELETE, 0);
+    CHECK_FALSE(app->world().alive(cube));
+    CHECK(app->world().alive(sphere));
+    CHECK(app->commands().appliedCount() == entries + 1U);
+    CHECK(app->commands().undoLabel() == engine::editor::DELETE_ENTITIES_COMMAND_LABEL);
+    CHECK(app->world().entityCount() == entities - 1U);
+    app->requestUndo();
+    REQUIRE(app->tick());
+    REQUIRE(app->world().alive(cube));
+    CHECK(app->world().name(cube) == "Cube");
+    CHECK(app->selection().contains(cube));
+    CHECK(app->world().entityCount() == entities);
+
+    // (2) Backspace does the same.
+    entries = app->commands().appliedCount();
+    f13Press(*app, windowId, F13_BACKSPACE, 0);
+    CHECK_FALSE(app->world().alive(cube));
+    CHECK(app->commands().appliedCount() == entries + 1U);
+    CHECK(app->commands().undoLabel() == engine::editor::DELETE_ENTITIES_COMMAND_LABEL);
+    app->requestUndo();
+    REQUIRE(app->tick());
+    REQUIRE(app->world().alive(cube));
+    CHECK(app->selection().contains(cube));
+
+    // (3) Cmd/Ctrl+D duplicates: one more entry, one more entity, the selection one copy named Cube.
+    entries = app->commands().appliedCount();
+    entities = app->world().entityCount();
+    f13Press(*app, windowId, F13_D, f13CommandMod());
+    CHECK(app->commands().appliedCount() == entries + 1U);
+    CHECK(app->commands().undoLabel() == engine::editor::DUPLICATE_ENTITIES_COMMAND_LABEL);
+    CHECK(app->world().entityCount() == entities + 1U);
+    REQUIRE(app->selection().entities().size() == 1U);
+    CHECK(app->selection().primary() != cube);
+    CHECK(app->world().name(app->selection().primary()) == "Cube");
+
+    // (4) Nothing selected: Delete changes nothing and logs no "could not be applied" WARN.
+    app->selection().clear();
+    e62Ticks(*app, 2);
+    entries = app->commands().appliedCount();
+    entities = app->world().entityCount();
+    {
+        const F13WarnCapture capture;
+        f13Press(*app, windowId, F13_DELETE, 0);
+        e62Ticks(*app, 2);
+        CHECK(app->commands().appliedCount() == entries);
+        CHECK(app->world().entityCount() == entities);
+        CHECK(capture.count() == 0U);
+    }
+    app->requestQuit();
+    CHECK(app->tick() == false);
 }
