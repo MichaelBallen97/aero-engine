@@ -82,6 +82,8 @@ validation pass exists for any task in any phase.** N-E = not executable, N-R = 
 | 4.4.5 Small TypeScript game | #140 | `655f014` | **10 / 10**, nothing failed, none NOT EXECUTABLE (the editor GUI driven on macOS, Release, a signed throwaway `.app` on the built-in Retina panel: every movement key and both clamps, a tap and a held Space, three hits, Stop's 0 px restore, a saved `BULLET_SPEED` reaching the running game in about 3.1 s with the score carried on, the scripted run's name equal to the C++ game's `--scripted` line, the prefab's drop, VS Code's completion and diagnostics, the cooker's bytecode); one event in row 2 not reproduced (`docs/08`). Two code-review rounds (round 1: two should-fix, the scripted run's integers blind to a broken hit test, expiry or cooldown, and no Z movement pinned, plus two minor; round 2: one comment-only minor; all closed); a 70-row sabotage matrix whose eight holes, all predicted, closed with SX15–SX18 and re-ran red, and whose type-only seed is red through the new `typescript.sample`; CI green on the first push (`43687898349`, 6 / 6) and on `main`'s push run (`43694530594`, 6 / 6) |
 | F.1.1 Per-triangle picking | #142 (after #141, the kubazip overlay) | `4be43b1` (#141: `56b4f75`) | **8 / 8** executable rows, none NOT EXECUTABLE (macOS, Release at `1f3390a` on two 1× displays: the cube behind the oars' box, the hull and the oar, empty air inside the boxes, a single-sided Plane from both sides, Double sided applied both ways, a material drop on the cube, a skinned figure, twenty clicks on `Boat.fbx`; row 1 witnesses sabotage seed S66) |
 | F.1.2 Whole-model selection, with a second click for the part | #143 | `961894f` | **12 / 12** executable rows, none NOT EXECUTABLE (macOS, Release at `48fdb52` on two 1× displays: the whole-boat click and F, a second click on the hull and on the oars, the cube, Cmd- and Shift-clicks on the model and on its parts, a light nested under the boat, the Hierarchy's scroll and kept search, a material drop on the oars, the three local models with the frame cost, a model under an organising entity; rows 5 and 10 witness sabotage seeds S33 and S32) |
+| F.1.3 Delete from the viewport and the Edit menu | #144 | `73201b2` | **14 / 14** executable rows with F.1.4, one page for both; row 15 (a 2× display) NOT EXECUTABLE (macOS, Release at `1eb29bd` as a signed throwaway `.app` on two 1× displays: Delete, Backspace and a held Cmd+D in the viewport, each undone by one Cmd+Z, the kept search, the whole boat deleted and restored at once, the Edit menu's order, hints and enabled states, and the keys inert in Play, in the view popover, while flying, mid gizmo drag and with the Inspector focused; row 5 witnesses sabotage seeds S33 and S49) |
+| F.1.4 View-axis widget arrows | #144 | `73201b2` | **14 / 14**: the same page, PR and merge as F.1.3 (rows 1–10 are F.1.3's, rows 11–15 this task's: each line in its ball's colour, 2 px wide, dimming with its ball, painted behind nearer balls, growing ×1.25 on hover and following the snaps; row 15 NOT EXECUTABLE; rows 11–13 witness S78–S81) |
 
 **E.3.2 landed before E.3.1** — legal, disjointly id-reserved; the reservation is discharged and the
 numbering is contiguous.
@@ -23140,3 +23142,157 @@ PK46, SQ24, I442.
 **Build & dependency impact:** no new target, dependency or file; `ctest -N` unchanged at 234 (221 shader-tools-OFF,
 107 reflect-tools-OFF), and no guard figure moves. doctest 2064 / 2699 / 447 / 52 / 77 / 14 / 28 (`aero_tests` +9,
 shell +8, ImGui +4); reflect-tools-OFF `aero_tests` 2032, shader-tools-OFF 1924.
+
+### F.1.3 + F.1.4 — Delete from the viewport and the Edit menu and View-axis widget arrows — a selection is deleted or duplicated with a key wherever the Viewport holds the keyboard, or from the Edit menu, and the view-axis widget draws a line to each positive axis's ball; Story 1's second task and Story 2's second
+
+**What shipped** (PR #144, merge `73201b2`, ten commits `07de32e..1eb29bd`). One unit (D1): one spec, plan, branch,
+PR and validation page, F.1.3's four steps before F.1.4's two.
+- **One push path for Delete and Duplicate** (`editor/include/aero/editor/edit_actions.hpp`,
+  `editor/src/edit_actions.cpp`). `pushDeleteEntities(context, targets)` and `pushDuplicateEntities(context, sources)`
+  push the commands the Hierarchy pushed before, with the current selection as the one to restore, and return whether
+  an entry was recorded. Neither builds a command while the scene is locked (a game playing or paused) or the target
+  set is empty, so neither logs a WARN, records an entry or drops the redo branch then. The Hierarchy's `applyPending`
+  arms call them with their own targets (the context-menu row when it lies outside the selection, else the selection)
+  and keep their own aftermath: a Hierarchy Duplicate still moves the Shift anchor to the primary copy, reveals it and
+  clears the search (E.6.3 D6). The one change on the Hierarchy's side is A2's: a Delete with nothing selected no
+  longer logs `editor: command 'Delete Entity' could not be applied and was not recorded`.
+- **The Viewport's keys** (`viewport_panel`). Delete, Backspace and Cmd/Ctrl+D are `ImGui::Shortcut`s on the default
+  focus route, submitted in the Viewport window at a new step 3b above step 4's Unavailable return (A3). They act while
+  the Viewport holds the keyboard, never on hover (D2), and in a shader-tools-OFF build too (G1). The three calls are
+  written without a short-circuit, so one key's press never lapses another key's route (A6). They act only while
+  `viewportEditKeysLive(ViewportEditKeyState)` holds: no game playing or paused, no latched camera gesture (fly or
+  orbit), no gizmo drag (`ImGuizmo::IsUsing`), no text field wanting the keyboard. A Viewport Duplicate records the
+  primary copy, which is the last source's (A7), in F.1.2's `pendingReveal`, so the Hierarchy reveals it and keeps
+  its search (D3); a Viewport Delete reveals nothing. One panel holds the keyboard, so the Hierarchy and the Viewport
+  never both act on one press, and the `##viewoptions` popup, its own focus root, lies outside the route.
+- **Edit ▸ Duplicate and Edit ▸ Delete** (`shell_ui`, `editor_app`). The Edit menu reads Undo, Redo, a separator,
+  Duplicate (`chordHint` with Ctrl: `Cmd+D` on macOS, `Ctrl+D` elsewhere), Delete (`DELETE_KEY_HINT`, `"Del"`, in
+  `shortcut_hint.hpp`, which the Hierarchy's row menu now reads too, A1), a separator, Project Settings…. An item
+  records an `EditAction`, and `applyEditRequests` applies it right after `applyHistoryRequests`, before the panels
+  draw, through the shared path on the scene's entity selection, never on an asset. Both items are enabled by
+  `selectionEditEnabled(editEnabled, hasSelection)`. The click-equivalent `EditorApp::requestEditAction` is copied
+  into the next tick's `ShellUiState` and applied only while the items are enabled and `ImGui::GetTopMostPopupModal()`
+  is null; otherwise it is dropped, never deferred, and a refusal while a game plays or is paused counts in
+  `playLockRefusalCount()`. An Edit Duplicate reveals the copy through the same channel, and a viewport reveal recorded
+  in the same tick replaces it (I457). `I399`'s set of command-pushing files gains `edit_actions.cpp`, which reads
+  `sceneLocked(`.
+- **The view-axis widget's lines** (`view_axis_gizmo.hpp` / `.cpp`, `viewport_panel`, `viewport_hud`).
+  `viewAxisLine(layout, ballIndex, hot)` gives a positive axis whose ball clears the badge (strictly: no line while the
+  ball lies within the badge's radius plus its own) one line from the badge's edge to the ball's drawn edge, along the
+  ray from the centre, at the ball's alpha (`VIEW_AXIS_BACK_ALPHA`, 0.55, on the far side),
+  `VIEW_AXIS_LINE_THICKNESS_POINTS` (2) thick, and `VIEW_AXIS_HOVER_GROWTH` (1.25) times that while its ball is
+  hovered, ending at the grown edge (D4). Every length and thickness scales with the layout's `uiScale`. The line
+  starts at the badge's edge because the badge's fill (alpha 230) would show spokes through it.
+  `viewAxisPaintOrder(layout, hover)` lists the widget's draw calls far to near, each line immediately before its own
+  ball: six balls plus one step per line, none for a hidden layout. `drawViewAxisGizmo` paints that order in each
+  ball's colour and records each step and line in the HUD record, which `beginViewportHudRecordFrame` zeroes on every
+  frame it opens (`VO15`). The negative balls, the badge, the divider circle and every click target are unchanged.
+  F.1.4 takes E.1.3's unowned "stems from the widget centre to the front balls".
+- **Tests.** `edit_actions_test.cpp` (new: EA1–EA7), `view_axis_gizmo_test.cpp` (VA20–VA27), `viewport_hud_test.cpp`
+  (VO15) and `imgui_layer_test.cpp` (I442–I458; I399 edited). I443 is the repository's first case to press a key:
+  `f13KeyDown` / `f13KeyUp` push `SDL_EVENT_KEY_DOWN` / `SDL_EVENT_KEY_UP` to the editor's window, proved on the
+  Hierarchy's Delete before any Viewport key existed.
+
+**Code-review rounds.** Round 1 (`8545883..9286dd9`): one should-fix, nothing blocking or minor. I451's "behind a
+modal" arm raised the containment modal, which `modalInputActive` (`scene_session.cpp:35`) already reads, so the edit
+gate refused the request before the drain's own `noModal` term was consulted: with that term deleted, I451 stayed
+green. The term matters for the Assets panel's "Delete asset?" `BeginPopupModal` (`asset_browser_panel.cpp:1482`),
+which `modalInputActive` does not see. Fixed in `d76503e`: a fourth arm behind that modal, red with the term deleted.
+Round 2 (`9286dd9..d76503e`): approved, no new finding. Left to CI as not verifiable on this Mac: I443–I448 and
+I456–I458 on Windows and Linux, the Linux clang-tidy lane, and MSVC.
+
+**The sabotage matrix.** 82 seeds at `d76503e`, all on `macos-debug`: 76 on binaries (38 shell, 38 ImGui) and 6
+witnessed by validation rows (S33 and S49, row 5; S78, row 11; S79, row 12; S80 and S81, row 13). The first run: 71
+red, 5 holes, none invalid, the holes exactly the five predicted at design. S7 and S8 made Delete's and Duplicate's
+Undo restore the targets instead of the selection, which EA1 and EA2 could not see because their targets were the
+selection. S40 counted the Edit refusal while playing only, and no case paused first. S44 moved the Edit copy's reveal
+after the viewport click's, and no case had both in one tick. S77 drew every line at rest, and no case hovered a ball.
+Closed by EA7 (`b0c6e84`: targets outside the selection, the selection restored by one Undo), I456, I457 and I458
+(`1eb29bd`); each row re-ran red. Final: 76 red and 6 witnessed by validation, no hole open.
+
+**Traps found, each measured.**
+- **A hover needs a held button.** With the window focused and no button down, the SDL3 backend overwrites the mouse
+  position with the host cursor on every `NewFrame`, so a pushed bare motion never reaches ImGui. A hover case pushes
+  its move with `SDL_BUTTON_X1` held in the same batch: the fourth button starts no camera gesture and clicks nothing
+  of the widget's (I448, I458).
+- **A `Shortcut` route is granted the frame after it is first submitted** (A6, `imgui.cpp:10435`, `:10445`): a key
+  pressed on the first frame a gate opens or a panel gains the keyboard does nothing, so every key case settles two
+  ticks after a focus or gate change. The Hierarchy's `Shortcut(Delete) || Shortcut(Backspace)` short-circuits, so
+  Backspace's route lapses for one frame after a Delete there; the first real press after a gate opens is lost the
+  same way (G3).
+- **A key's down and up go in separate ticks**: ImGui's input trickling defers a second change of one key to the next
+  frame.
+- **`CommandStack::count()` counts the redo branch too** (`command_stack.hpp:148`), so an Undo leaves it unchanged;
+  history after an Undo is read with `appliedCount()`.
+- **An empty Delete or Duplicate is not silent** (A2): `CommandStack::push` logs a WARN when a command's first redo
+  fails (`command_stack.cpp:54-56`), and both commands fail it on an empty set.
+- **A modal arm must use a modal the edit gate cannot see** to isolate the drain's modal term (round 1's finding).
+- **`e62App`'s Welcome modal covers the viewport image**, so I448 runs in `openPlayApp` (a TypeScript project) and
+  presses at 20% of the image's width, clear of the gizmo at the centre; I454 and I458 run at 1280 × 800, which keeps
+  the image above `VIEW_AXIS_MIN_IMAGE_POINTS` under Play's toolbar.
+
+**Where the implementation departed from the plan.** Step 1 wrote EA1–EA4 together with the header they test: before
+it existed they could only fail to compile. Step 4's cases were written before the first build, and step 5's named
+symbols that did not exist yet, so neither was seen red first; step 5's five hand-seeded defects each reddened their
+case (VA20, VA21, VA22, VA23, VA25). History counts after an Undo read `appliedCount()` from step 2 on (I443, I444,
+I445, I450). I449 checks `.gesture = gesture.gesture` inside the `viewportEditKeysLive` statement only, since the same
+text appears at `viewport_panel.cpp:796`. I452 pins the tick-level `pendingEditAction.reset();` by its exact text with
+a file count of 2, because the Play-refusal block resets it too. `9286dd9` declares VA21's index with `auto`, as
+clang-tidy requires, in a commit of its own.
+
+**The plan's corrections to the spec (A1–A10).** Delete's hint is the Hierarchy row menu's literal `Del`, now one
+constant (A1). The Hierarchy's empty-selection Delete logged a WARN, which the shared path removes (A2). A binding
+after the Viewport's step 4 never runs in a shader-tools-OFF build, so the keys sit above it (A3). "No `#if` in a test
+file" governs the new cases, which take their reduced-configuration arm by a runtime predicate (A4). Play's "no
+lines" is read through the panel's drawn layout, since neither the HUD nor the widget runs in Play and the record
+keeps the last Edit frame (A5). A `Shortcut` fires one frame after its route is first submitted (A6). The primary copy
+is the last source's (A7). A click on the viewport image hands the Viewport the keyboard, which only a manual row
+proves (A8). I126 pins one `context.commands.push(` in `viewport_panel.cpp`, so the keys call the shared path and I126
+stands unedited (A9). Every other spec fact held at `8545883` (A10).
+
+**What was deliberately left out, and which task holds each.**
+- Asset deletion or duplication from the viewport or the Edit menu: the Edit items act on entities only. The asset
+  browser's F2 and Del remain the unowned handoff in `docs/08`.
+- Cut, Copy, Paste, Select All and Rename in the Edit menu, and a key-binding registry or rebinding UI: an unowned
+  handoff in `docs/08` (new) for the menu items; the registry was already one.
+- A global Cmd/Ctrl+D (G10): Edit ▸ Duplicate's hint holds where the Hierarchy or the Viewport holds the keyboard,
+  not in the Inspector or Assets, because a `RouteGlobal` chord would duplicate the scene's selection while the Assets
+  panel holds the keyboard, where the hint would suggest an asset is meant.
+- A hover-routed Delete, and any edit while a game plays: D2 and the scene lock.
+- Lines for the negative axes, a view cube, drag-to-orbit and numpad view keys: E.1.3's unowned rows, unchanged.
+- A selection holding only dead handles (G6) still reaches a command and WARNs, as the Hierarchy's did; every command
+  and `ParkedScene::restore` prune the selection, and nothing creates such a selection. An unowned handoff in
+  `docs/08` (new).
+- Accepted and recorded, not filed: the keys stay live in a shader-tools-OFF viewport (G1); the first press after a
+  gate opens is lost to the route lag, as the Hierarchy's has been since E.6.3 (G3); the popover, a real click, a real
+  gizmo drag and key repeat have only manual witnesses, rows 3, 7 and 9 among them (G4).
+
+**The sentences that govern new work** (in `.claude/rules/editor.md`'s new "Selection keys and the Edit menu (task
+F.1.3)" section and its view-axis widget bullet, and in `.claude/rules/tests.md`).
+- A selection key (Delete, Backspace, Cmd/Ctrl+D) routes by keyboard focus in every panel that binds it: an
+  `ImGui::Shortcut` on the default route, never a hover test and never `RouteGlobal`, so one press reaches one panel.
+- Delete and Duplicate have one push path, `edit_actions`: I442 confines every `DeleteEntitiesCommand` and
+  `DuplicateEntitiesCommand` construction to `edit_actions.cpp` and names its callers, and a new command-pushing file
+  is an I399 edit that reads the scene lock.
+- The widget's lines are the model's: `drawViewAxisGizmo` paints `viewAxisPaintOrder` and draws each line from
+  `viewAxisLine`, never from geometry of its own (I453, I455).
+- A case presses a key with `f13KeyDown` / `f13KeyUp`, settles two ticks after a focus or gate change, and holds
+  `SDL_BUTTON_X1` to hover; history after an Undo is read with `appliedCount()`.
+
+**Validation and sabotage status.** macOS **14 / 14** executable rows (2026-12-03, Release at `1eb29bd` as a signed
+throwaway `.app`, two 1× displays), row 15 NOT EXECUTABLE: it needs a 2× display, and its View-axis-off and Play
+clauses ran and held (no widget pixels, each restored by the toggle or by Stop). Windows and Linux unrun. Rows 1–10
+are F.1.3's and rows 11–15 F.1.4's. Measured: a line 2.0 px wide at rest (row 11) and 1.96 → 2.45 px under a hovered
+ball (row 13); a far line and its ball both at (80, 119, 170) (row 12). Seen beside the rows, not failures: row 9's
+text said "one `Move` entry", but the gizmo's entry is labelled `Transform` (`TRANSFORM_COMMAND_LABEL`, untouched
+here), and it was one entry; the first viewport click after launch selected nothing, the activation click F.1.1
+recorded. Sabotage: as above.
+
+**Case ids claimed:** EA1–EA7, VA20–VA27, VO15, I442–I458 (I399 edited): 33 new doctest cases. Next free: EA8, VA28,
+VO16, I459.
+
+**Build & dependency impact:** no new target or dependency. The three new C-family files (`edit_actions.hpp`,
+`edit_actions.cpp`, `edit_actions_test.cpp`) move the math guard 688 → 691 and, with `edit_actions.cpp`,
+project-no-delete's Check B 120 → 121; no other guard moves. `ctest -N` unchanged at 234 (221 shader-tools-OFF, 107
+reflect-tools-OFF). doctest 2064 / 2715 / 464 / 52 / 77 / 14 / 28 (shell +16, ImGui +17); reflect-tools-OFF
+`aero_tests` 2032, shader-tools-OFF 1924.

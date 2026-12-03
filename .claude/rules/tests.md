@@ -134,12 +134,23 @@ window under the mouse and no button down (pinned `imgui_impl_sdl3.cpp:778`). A 
 `SDL_EVENT_MOUSE_MOTION` and `SDL_EVENT_MOUSE_BUTTON_DOWN` to the editor's window in the same tick, so a button is down
 when the next `NewFrame` runs, then moves and releases with more pushed events (`I409`, `I410`). The window is found
 through `SDL_GetWindows`: the editor renames it, so a title lookup finds nothing. A real cursor moved during a local run
-mixes its own motion in. No case pushes a key this way yet, and ImGuizmo exports no getter for `mbEnable`, so `I118` and
-`I115` are source-text pins that say so in their own comments. `I142` exercises `BeginPopupContextItem`'s own
+mixes its own motion in. **A HOVER needs a held button too (F.1.3)**: with the window focused and no button down, the
+backend overwrites a pushed position with the host cursor on every `NewFrame`, so a hover case pushes its move with
+`SDL_BUTTON_X1` held in the same batch, a button that starts no camera gesture and clicks no widget (`I448`, `I458`).
+**A key is pressed the same way since F.1.3**: `f13KeyDown` / `f13KeyUp` push `SDL_EVENT_KEY_DOWN` /
+`SDL_EVENT_KEY_UP` with the editor window's id and both `key` and `scancode` (`I443`). Down and up go in SEPARATE
+ticks, since ImGui's input trickling defers a second change of one key to the next frame, and a case settles two
+ticks after any focus or gate change before it presses, since a `Shortcut` route is granted only the frame after it
+is first submitted (`imgui.cpp:10435`, `:10445`). ImGuizmo exports no getter for `mbEnable`, so `I118` and `I115` are
+source-text pins that say so in their own comments. `I142` exercises `BeginPopupContextItem`'s own
 `IM_ASSERT(id != 0)` on both call sites every frame — real cover — **but the popup never OPENS**, so `EndPopup`, both
 `BeginDisabled` pairs, `MenuItem`, `Separator` and the whole of `resetField` execute nowhere in CI, and a press where a
 popup would open is read through its effects instead (`I409`: the undo stack and the entity count unchanged). **Every
 future context menu inherits this hole, and a manual validation pass is its only behavioural witness.**
+
+**HISTORY AFTER AN UNDO IS READ WITH `appliedCount()` (F.1.3).** `CommandStack::count()` holds the undo branch and the
+redo branch together (`command_stack.hpp:148`), so an Undo leaves it unchanged; a case asserting that one Undo took
+one entry back reads `appliedCount()` before and after (`I443`, `I444`, `I445`, `I450`).
 
 **ENTT'S `each` WALKS IN REVERSE CREATION ORDER (E.2.2).** A truncation test seeding nine entities and
 expecting the first eight **by creation order** reads the wrong ones: collect the World's own walk into a

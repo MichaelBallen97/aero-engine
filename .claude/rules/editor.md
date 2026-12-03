@@ -471,6 +471,29 @@ a **human mouse/keyboard pass** recorded per OS in `editor/VALIDATION.md`.
 - **Skinned meshes are picked in the bind pose**, which is what the viewport draws today; the posed pick is an
   unowned handoff in `docs/08`.
 
+## Selection keys and the Edit menu (task F.1.3)
+
+- **A selection key routes by keyboard focus in every panel that binds it.** Delete, Backspace and Cmd/Ctrl+D act on
+  the scene's selection where the panel binding them holds the keyboard: an `ImGui::Shortcut` on the default (focused)
+  route, submitted inside that panel's window, never a hover test and never `ImGuiInputFlags_RouteGlobal`. One press
+  then reaches one panel (`I446`), and a popup, its own focus root (`imgui.cpp:7943`), takes the keys from the panel
+  under it. Each panel gates its own: the Hierarchy's latch beside its search field (`I339`, below), the Viewport's
+  `viewportEditKeysLive` (no game playing or paused, no latched camera gesture, no gizmo drag, no text field wanting
+  the keyboard; `EA5`, `I449`). Write a panel's `Shortcut` calls without a short-circuit: a route not submitted on a
+  frame lapses, and a route is granted only the frame after it is submitted (`imgui.cpp:10435`, `:10445`).
+- **Delete and Duplicate have one push path**, `pushDeleteEntities` and `pushDuplicateEntities` in `edit_actions`,
+  which refuse a locked scene and an empty target set before any command exists. `I442` confines every
+  `DeleteEntitiesCommand` and `DuplicateEntitiesCommand` construction to `edit_actions.cpp` and names the callers
+  (`hierarchy_panel.cpp`, `shell_ui.cpp`, `viewport_panel.cpp`): a new caller updates `I442`, and a new file that pushes
+  commands joins `I399`'s exact set and reads the scene lock. Each caller keeps its own aftermath: the Hierarchy's
+  Duplicate reveals the copy and clears the search; the Viewport's and the menu's reveal it and keep the search.
+- **Edit ▸ Duplicate and Edit ▸ Delete act on the scene's entity selection whichever panel holds the keyboard, never
+  on an asset**, through `applyEditRequests`, right after `applyHistoryRequests` and before the panels draw (`I452`).
+  Both items read one predicate, `selectionEditEnabled`; the request seam `requestEditAction` obeys it and
+  `ImGui::GetTopMostPopupModal()`, so a refused request is dropped, never deferred, and a refusal while a game plays or
+  is paused counts in `playLockRefusalCount()` (`I451`, `I456`). Delete's hint is `DELETE_KEY_HINT` (`"Del"`), shared
+  with the Hierarchy's row menu; Duplicate's is `chordHint(host, {.ctrl = true}, "D")`.
+
 ## The asset-reference field (task E.3.3)
 
 **A FIELD HAS EXACTLY ONE ASSIGNMENT SURFACE AND IT IS `drawAssetReferenceField`'s.** A panel that wants
@@ -909,6 +932,12 @@ state.
   NOMINAL extent: the stroke's nominal outer edge is the box's edge at and below scale 1, and 0.5 x (s - 1) points
   past it above (the `ruleHeight()` stroke is s points); at EVERY scale the AA fringe (up to one point,
   `imgui_draw.cpp:887`) lies past that -- neither claimed nor kept clear, as every `roleOutline`'s is.
+- **THE VIEW-AXIS WIDGET'S LINES ARE THE MODEL'S (F.1.4)** -- `drawViewAxisGizmo` paints `viewAxisPaintOrder` (far to
+  near, each line immediately before its own ball) and draws each line from `viewAxisLine`, never from geometry of its
+  own, and records each step and line in the HUD record (`I453`, `I455`, `VO15`). A line belongs to a positive axis
+  whose ball clears the badge, runs from the badge's edge to the ball's drawn edge in the ball's colour and alpha, and
+  grows with its hovered ball (`VA20`-`VA27`, `I458`). Its colour is the axis identity colour, which must not move
+  (`docs/08`).
 - **A request seam obeys its control** (the shell chrome's rule, again): the Hierarchy's search query, search-field
   focus and rename request (F2's gate, the `shortcutsLive` verdict), the Inspector's component menu and card header
   toggle, the Assets navigation, the Viewport's stats toggle and the Console's log scroll are each drained on ONE line

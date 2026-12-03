@@ -175,6 +175,16 @@ Subtasks:
 - Viewport binding for Delete and Backspace, gated like the tool keys: not while flying, not during a gizmo drag, not while a text field holds the keyboard (the Hierarchy's own latch for a selection shortcut beside a text field, `I339`)
 - Edit ▸ Delete and Edit ▸ Duplicate, enabled only with a selection, each a single shared action with the Hierarchy's
 - Locked in Play like every scene edit (4.7.1's scene lock); the key reaches the game's input instead
+**Outcome:** Delete and Backspace delete the selection, and Cmd/Ctrl+D duplicates it, while the Viewport holds the
+keyboard: `ImGui::Shortcut`s on the focus route, as the Hierarchy's are, so one press reaches one panel, never on
+hover. They are off in Play and Paused, during a camera gesture, a gizmo drag and text input (`viewportEditKeysLive`),
+and they work in a shader-tools-OFF viewport too. The Edit menu reads Undo, Redo, Duplicate (`Cmd+D`; `Ctrl+D` on
+Windows and Linux), Delete (`Del`) and Project Settings…; its two new items act on the scene's entity selection
+whichever panel holds the keyboard, enabled only with a selection in an unlocked scene. Every Delete and Duplicate,
+the Hierarchy's included, goes through one push path (`edit_actions`: `pushDeleteEntities`, `pushDuplicateEntities`)
+that pushes the Hierarchy's own commands, one undo step each, and refuses a locked scene and an empty selection before
+it builds a command. A Duplicate from the Viewport or the menu selects the copy and reveals it in the Hierarchy with
+the search kept. Tests press keys through pushed SDL key events (`I443`).
 
 ### F.1.4 View-axis widget arrows · P0 · S · depends: E.1.3
 _(Measured: `drawViewAxisGizmo` draws a divider circle, six balls and the centre badge; the only `AddLine` in
@@ -187,6 +197,11 @@ Subtasks:
 - Axis lines in `viewAxisLayout`'s pure model, so their order and endpoints are testable without ImGui
 - Draw order: far to near with the balls; the line ends at the ball's edge, not its centre
 - Hover, the 0.55 far-side alpha and the snap animation apply to a ball's line as to the ball
+**Outcome:** each positive axis whose ball clears the centre badge draws a line from the badge's edge to the ball's
+edge, in the axis colour at the ball's alpha (dimmed on the far side), 2 points thick at rest and 1.25× while its ball
+is hovered, ending at the grown edge. Each line paints immediately before its own ball, far to near, so a far axis
+passes behind a near ball, and the lines follow the snap. The model is pure (`viewAxisLine`, `viewAxisPaintOrder`)
+and the widget paints it; the negative balls, the badge, the divider circle and every click target are unchanged.
 
 ### F.1.5 Camera frustum and preview · P0 · L · depends: E.1.1, E.2.3, 4.7.1
 _(Measured: a Camera draws an icon and **no gizmo** (`viewport_gizmos.cpp`, "a Camera draws its icon and NO gizmo"),

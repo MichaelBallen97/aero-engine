@@ -75,7 +75,7 @@ Decisions deliberately deferred until there is data or the relevant phase arrive
 Work a task found, measured or declined that no task in `docs/tasks/` owns yet. The list moved here from
 `CLAUDE.md`'s state block on 2026-10-26, where a pointer to this section remains.
 
-**ONE HUNDRED AND ONE UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
+**ONE HUNDRED AND THREE UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
 "NINE" over a list that already held thirteen, because two "smaller" items, the exposure clause and
 `FillMode::Line` were never counted. Handoffs recorded in their own paragraphs in `CLAUDE.md`'s state block (fact
 4's four permitted cases, the inspector-row gap, the closed `File` section, E.1.1's fired thick-line handoff) are
@@ -89,7 +89,9 @@ not repeated here.
   (`imgui_widgets.cpp:5656-5660`): `WantTextInput` is set only while a field is ACTIVE, and Enter or Escape leaves
   the field holding `NavId` — the opening through which a Backspace after Enter deleted the Hierarchy's selection
   (the code-review round's finding 20). The gate that holds is the Hierarchy's latch (`.claude/rules/editor.md`, "A
-  SELECTION SHORTCUT BESIDE A TEXT FIELD…", `I339`).
+  SELECTION SHORTCUT BESIDE A TEXT FIELD…", `I339`). Since F.1.3 a case can press a key (`I443`,
+  `.claude/rules/tests.md`), and its Edit ▸ Delete and Edit ▸ Duplicate act on entities only, so neither binding is
+  claimed.
 - **Richer undo labels** (`Move Cube` rather than `Transform`, the mock's wording) — E.6.2 shows the existing labels
   verbatim by decision; a label is the command layer's, and nothing owns renaming them.
 - **Spot and point shadows** — the shadow pass is directional-only (3.6.2); Phase E's non-goals name
@@ -340,6 +342,16 @@ not repeated here.
   query shows the flat match list the reveal waits, and it lands on its entity when the query is cleared, whatever is
   selected by then. Clearing `revealTarget` on the Hierarchy's own Select, Toggle and Range arms would fix both, and
   changes 2.2.1's and E.5.2's behaviour. No task owns it.
+- **The Edit menu's Cut, Copy, Paste, Select All and Rename** (F.1.3, its spec's non-goals) — the Edit menu holds
+  Undo, Redo, Duplicate, Delete and Project Settings…; there is no entity clipboard, no select-all and no rename item
+  (the Hierarchy's F2 renames). F.1.3's request seam (`requestEditAction`, `EditAction`) and its one predicate,
+  `selectionEditEnabled`, are where such items would join. No task owns them.
+- **A selection holding only dead handles still reaches a command and WARNs** (F.1.3, its plan's G6) — the shared
+  push path (`pushDeleteEntities`, `pushDuplicateEntities`) refuses an empty target set before it builds a command,
+  but a non-empty set of destroyed entities still builds one whose redo fails, so `CommandStack::push` logs `could not
+  be applied and was not recorded`, as the Hierarchy's empty Delete did before F.1.3. Every command and
+  `ParkedScene::restore` prune the selection, and nothing creates such a selection today; pruning the targets in the
+  shared path would close it. No task owns it.
 
 ---
 
@@ -541,6 +553,17 @@ material drop on the oars, the three local models (a local asset each) with the 
 organising entity. Rows 5 and 10 are the only witnesses of sabotage seeds S33 (the click's modifiers swapped) and
 S32 (the drop's accept-time peek promoted). PR #143's CI run (`46627313111`, 6 / 6 green on its second attempt; the first lost its macOS job, which no hosted runner acquired) is PK38–PK45's, SQ15–SQ23's and
 I438–I441's first run on MSVC, libstdc++, D3D12 and Vulkan.
+
+**F.1.3 + F.1.4 OWE A WINDOWS PAGE AND A LINUX PAGE.** No manual pass has run off macOS, and all fifteen of the
+page's rows are owed by hand on both, with Ctrl for Cmd: Delete, Backspace and a held Ctrl+D on a viewport selection,
+each undone by one Ctrl+Z; the Hierarchy's search kept after a Duplicate; the whole boat deleted and restored at once;
+the Edit menu's order, hints and enabled states; the keys inert in Play, in the view popover, while flying, mid gizmo
+drag and with the Inspector focused; and the widget's lines, their colours, width, far-side dimming, paint order,
+hover growth and snaps. Row 15 (a 2× display) is NOT EXECUTABLE on this Mac's two 1× displays too. Rows 5, 11, 12 and
+13 are the only witnesses of sabotage seeds S33 and S49 (Edit ▸ Delete recording a Duplicate, its hint spelled
+`Delete`), S78 (a zero-length line), S79 (a far line at full alpha while its ball dims) and S80 and S81 (a line's
+drawn thickness ignoring hover and scale, a hovered ball that no longer grows). PR #144's CI run (`47095774574`, 6 / 6 green on its first attempt) is the first run on MSVC, libstdc++, D3D12 and Vulkan of
+EA1–EA7, VA20–VA27, VO15 and I442–I458, among them the first pushed key presses (I443–I448, I456–I458).
 
 **METHOD TRAPS FOR DRIVING THE EDITOR, ALL MEASURED.** A pending TCC prompt stalls the editor to ~0.2% CPU
 with a window that **NEVER RENDERS** (a black capture); the prompts **CASCADE**, one per bundle identity, and
