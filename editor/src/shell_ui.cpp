@@ -4,6 +4,7 @@
 #include "shell_ui.hpp"
 
 #include <aero/editor/command_stack.hpp>
+#include <aero/editor/edit_actions.hpp>
 #include <aero/editor/panel.hpp>
 #include <aero/editor/project_settings.hpp>
 #include <aero/editor/scene_session.hpp>
@@ -20,6 +21,7 @@
 #include <cstddef>
 #include <imgui.h>
 #include <imgui_internal.h>  // DockBuilder* (2.1.1 precedent)
+#include <optional>
 #include <string>
 #include <utility>  // code-review BLOCKING-1: std::move(state.focusPanelId)
 
@@ -64,6 +66,7 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
     // would change the scene or the document takes it. Quit keeps `fileEnabled`: it is never refused, it only
     // stops the game first (EditorApp), so while a game plays it records a guarded-quit request instead.
     const bool editEnabled = fileEnabled && !sceneLocked(state.playMode);
+    const bool canEditSelection = selectionEditEnabled(editEnabled, !context.selection.empty());
     if (fileEnabled && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Q, FILE_SHORTCUT_FLAGS)) {
         if (sceneLocked(state.playMode)) {
             state.guardedQuitRequested = true;
@@ -128,6 +131,13 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
         fileMenu.flow.requested = FileAction::SaveSceneAs;
     }
 
+    // task F.1.3: the Edit items' request seam. It sits before the menu bar's early return and outside
+    // BeginMenu("Edit"), which no test can open, and it obeys its items' predicate and an open modal, so a request
+    // does only what a click on an enabled item could do this frame and is dropped otherwise.
+    const bool noModal = ImGui::GetTopMostPopupModal() == nullptr;
+    if (state.editActionRequest.has_value() && canEditSelection && noModal) {
+        state.editAction = state.editActionRequest;
+    }
     if (!ImGui::BeginMainMenuBar()) {
         return;  // F7: End only when Begin returned true
     }
@@ -227,6 +237,15 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
         const std::string redoHint = chordHint(host, {.ctrl = true, .shift = true}, "Z");
         if (ImGui::MenuItem(redoText.c_str(), redoHint.c_str(), false, editEnabled && commands.canRedo())) {
             state.redoRequested = true;
+        }
+        ImGui::Separator();
+        // task F.1.3: these two act on the scene's selection whichever panel holds the keyboard (this menu's Undo
+        // and Redo are scene history too), and never on an asset.
+        if (ImGui::MenuItem("Duplicate", chordHint(host, {.ctrl = true}, "D").c_str(), false, canEditSelection)) {
+            state.editAction = EditAction::Duplicate;
+        }
+        if (ImGui::MenuItem("Delete", DELETE_KEY_HINT, false, canEditSelection)) {
+            state.editAction = EditAction::Delete;
         }
         ImGui::Separator();
         // task 2.6.2 (D13): the View toggle can SHOW a hidden panel but cannot REACH a visible one
@@ -516,6 +535,25 @@ void applyHistoryRequests(PanelContext& context, ShellUiState& state) {
     }
 }
 
+// task F.1.3: Edit > Duplicate and Edit > Delete, applied in Undo's slot so this frame's panels draw the result. The
+// shared path refuses an empty selection and a locked scene itself, before any command exists.
+void applyEditRequests(PanelContext& context, ShellUiState& state) {
+    const std::optional<EditAction> action = std::exchange(state.editAction, std::nullopt);
+    if (!action.has_value()) {
+        return;
+    }
+    switch (*action) {  // no default: a third EditAction must be a -Wswitch error
+        case EditAction::Delete:
+            pushDeleteEntities(context, context.selection.entities());
+            break;
+        case EditAction::Duplicate:
+            if (pushDuplicateEntities(context, context.selection.entities())) {
+                state.editReveal = context.selection.primary();
+            }
+            break;
+    }
+}
+
 // The balanced-End core (E1). Hidden panels `continue` before Begin, so they never call End either;
 // a visible panel's End() is unconditional — Begin's return value only gates onDraw().
 void drawPanels(PanelRegistry& panels, PanelContext& context) {
@@ -766,6 +804,7 @@ void drawShellUi(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
         applyFileRequests(cmd, context.commands, fileMenu.session, fileMenu.flow, fileMenu.dialogs, fileMenu.project);
     }
     applyHistoryRequests(context, state);  // task 2.4.1, D19/AC-21
+    applyEditRequests(context, state);     // task F.1.3: after the undo, before the panels draw
     // ---- task E.3.2: THE editor's ONE focus slot. -------------------------------------------------
     // Both paths resolve here, in this order, and ImGui::SetWindowFocus is called AT MOST ONCE per
     // frame from this block. Its SIDE EFFECTS are not idempotent: FocusWindow closes every popup above

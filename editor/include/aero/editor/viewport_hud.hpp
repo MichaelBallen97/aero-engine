@@ -2,9 +2,10 @@
 // Aero Engine -- the Viewport's HUD as VALUES (task E.6.3, spec D9). PUBLIC and PURE: no ImGui, no GPU, so tier 0 walks
 // the layout, its drop order, the press claim, the draw-call sum, the count abbreviation and every text (VO1-VO14) that
 // viewport_panel.cpp only measures and draws. The record at the bottom is what the panel DREW.
-#include <aero/core/math.hpp>             // Vec2
-#include <aero/editor/editor_camera.hpp>  // ProjectionMode
-#include <aero/editor/status_bar.hpp>     // FrameTimeReadout, frameReadoutText
+#include <aero/core/math.hpp>               // Vec2
+#include <aero/editor/editor_camera.hpp>    // ProjectionMode
+#include <aero/editor/status_bar.hpp>       // FrameTimeReadout, frameReadoutText
+#include <aero/editor/view_axis_gizmo.hpp>  // ViewAxisPaintOrder, ViewAxisLine, VIEW_AXIS_MAX_LINES
 
 #include <array>
 #include <cstddef>
@@ -136,13 +137,20 @@ struct ViewportHudRecord {
     Vec2 viewAxisCornerMax{};
     Vec2 viewAxisCircleCenter{};
     float viewAxisCircleRadius = 0.0F;  // as handed to the circle's draw call
+    // What the widget PAINTED this frame, appended at each draw call in the order made -- never copied from the model,
+    // so a loop that painted in another order records that order. `viewAxisLines` holds each line exactly as handed
+    // to AddLine. Zeroed by beginViewportHudRecordFrame and filled only on a frame the widget draws.
+    ViewAxisPaintOrder viewAxisPainted{};
+    std::array<ViewAxisLine, VIEW_AXIS_MAX_LINES> viewAxisLines{};
+    std::size_t viewAxisLineCount = 0;
     // The View popover's window rect (GetWindowPos, + GetWindowSize) on a frame it is SHOWN. Zero while it is closed
     // and on an opening's appearing frame, which ImGui hides and auto-fits from zero content (imgui.cpp:8098-8107).
     Vec2 viewOptionsMin{};
     Vec2 viewOptionsMax{};
 };
 // Opens one recorded frame: + 1 frame, the per-frame lists and texts cleared (capacity kept), every rect hidden, and
-// every view-axis widget and View popover field zeroed (each is re-filled only on a frame it draws).
+// every view-axis widget field (rects, circle, painted steps and lines) and View popover field zeroed (each is
+// re-filled only on a frame it draws).
 void beginViewportHudRecordFrame(ViewportHudRecord& record) noexcept;
 
 }  // namespace engine::editor

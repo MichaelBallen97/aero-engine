@@ -110,6 +110,7 @@ add_library(aero_editor_core STATIC
     src/scene_snapshot.cpp      # task 2.4.2 -- SubtreeSnapshot/ComponentSnapshot (entt-free, ImGui-free)
     src/component_commands.cpp  # task 2.4.2 -- SetField/Add/RemoveComponent, wrapping component_ops
     src/entity_commands.cpp     # task 2.4.2 -- the five structural commands, wrapping entity_ops
+    src/edit_actions.cpp        # task F.1.3 -- the ONE push path for Delete and Duplicate; ImGui-free
     src/scene_session.cpp       # task 2.5.1 -- the document model, the pure guard and THE scene swap
     src/text_file.cpp           # task 2.5.1 / 2.6.1 D12 -- ALL <filesystem>/<fstream> for the editor's TEXT files
     src/project.cpp             # task 2.6.1 -- the project format's pure half (ImGui/SDL/<filesystem>-free)

@@ -10,6 +10,7 @@
 #include <aero/editor/axis_palette.hpp>
 #include <aero/editor/editor_camera.hpp>
 #include <aero/editor/view_axis_gizmo.hpp>
+#include <aero/editor/viewport_hud.hpp>
 
 #include <doctest/doctest.h>
 
@@ -19,25 +20,41 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 #include <vector>
 
 using engine::Vec2;
 using engine::Vec3;
+using engine::editor::applyViewPose;
 using engine::editor::EditorCamera;
+using engine::editor::ProjectionMode;
+using engine::editor::VIEW_AXIS_BACK_ALPHA;
 using engine::editor::VIEW_AXIS_BALL_RADIUS_POINTS;
 using engine::editor::VIEW_AXIS_CENTER_RADIUS_POINTS;
 using engine::editor::VIEW_AXIS_COUNT;
 using engine::editor::VIEW_AXIS_HALF_EXTENT_POINTS;
+using engine::editor::VIEW_AXIS_HOVER_GROWTH;
 using engine::editor::VIEW_AXIS_MARGIN_POINTS;
+using engine::editor::VIEW_AXIS_MAX_LINES;
+using engine::editor::VIEW_AXIS_MAX_PAINT_STEPS;
 using engine::editor::VIEW_AXIS_MIN_IMAGE_POINTS;
 using engine::editor::VIEW_AXIS_RING_RADIUS_POINTS;
 using engine::editor::ViewAxis;
 using engine::editor::ViewAxisBall;
+using engine::editor::viewAxisBallAlpha;
+using engine::editor::viewAxisBallDrawRadius;
+using engine::editor::viewAxisBallHot;
+using engine::editor::viewAxisCircleRect;
 using engine::editor::ViewAxisHit;
 using engine::editor::viewAxisIsPositive;
 using engine::editor::viewAxisLabel;
 using engine::editor::ViewAxisLayout;
 using engine::editor::viewAxisLayout;
+using engine::editor::ViewAxisLine;
+using engine::editor::viewAxisLine;
+using engine::editor::ViewAxisPaintOrder;
+using engine::editor::viewAxisPaintOrder;
+using engine::editor::ViewAxisPaintStep;
 using engine::editor::viewAxisPaletteKey;
 using engine::editor::ViewAxisPick;
 using engine::editor::viewAxisPickAt;
@@ -76,6 +93,41 @@ constexpr std::array<ViewAxis, 6> ALL_AXES{ViewAxis::PosX, ViewAxis::NegX, ViewA
 [[nodiscard]] const ViewAxisBall& ballFor(const ViewAxisLayout& layout, ViewAxis axis) {
     return layout.balls[static_cast<std::size_t>(axis)];
 }
+
+// task F.1.4: the pose set the line cases walk -- the default camera, three off-lattice poses, the six canonical
+// poses (which reach both poles) and the default pose through the orthographic lens.
+struct NamedPose {
+    const char* name;
+    EditorCamera camera;
+};
+
+[[nodiscard]] std::vector<NamedPose> linePoses() {
+    std::vector<NamedPose> poses;
+    poses.push_back({"default", EditorCamera{}});
+    poses.push_back({"off-lattice A", cameraAt(0.37F, -0.41F)});
+    poses.push_back({"off-lattice B", cameraAt(2.6F, 0.9F)});
+    poses.push_back({"off-lattice C", cameraAt(-1.2F, -1.3F)});
+    for (const ViewAxis axis : ALL_AXES) {
+        EditorCamera camera;
+        applyViewPose(camera, viewAxisPose(axis, 0.3F));
+        poses.push_back({"canonical", camera});
+    }
+    EditorCamera ortho;
+    ortho.setProjectionMode(ProjectionMode::Orthographic);
+    poses.push_back({"orthographic default", ortho});
+    return poses;
+}
+
+// No hover, then each positive ball hovered.
+[[nodiscard]] std::vector<ViewAxisPick> lineHovers() {
+    return {ViewAxisPick{}, ViewAxisPick{.kind = ViewAxisHit::Axis, .axis = ViewAxis::PosX},
+            ViewAxisPick{.kind = ViewAxisHit::Axis, .axis = ViewAxis::PosY},
+            ViewAxisPick{.kind = ViewAxisHit::Axis, .axis = ViewAxis::PosZ}};
+}
+
+constexpr float LINE_EPS = 1.0e-3F;
+
+[[nodiscard]] float cross2(Vec2 a, Vec2 b) { return (a.x * b.y) - (a.y * b.x); }
 
 }  // namespace
 
@@ -888,5 +940,354 @@ TEST_CASE("editor view-axis gizmo: a second request RETARGETS from the live pose
         CHECK_FALSE(anim.active());
         CHECK(end.pitch == second.pitch);
         CHECK(std::abs(engine::editor::shortestAngleDelta(end.yaw, second.yaw)) < 1.0e-6F);
+    }
+}
+
+// ---- task F.1.4: the axis lines ---------------------------------------------------------------------------------
+
+TEST_CASE("editor view-axis gizmo: a line runs from the badge's edge to the ball's drawn edge, along the ray (VA20)") {
+    std::size_t drawnAtDefault = 0;
+    for (const NamedPose& pose : linePoses()) {
+        CAPTURE(pose.name);
+        const ViewAxisLayout layout = viewAxisLayout(pose.camera, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        REQUIRE(layout.visible);
+        for (std::size_t i = 0; i < VIEW_AXIS_COUNT; ++i) {
+            const ViewAxisLine line = viewAxisLine(layout, i, ViewAxisPick{});
+            if (!line.drawn) {
+                continue;
+            }
+            const ViewAxisBall& ball = layout.balls[i];
+            CAPTURE(i);
+            CHECK(ball.positive);
+            const Vec2 ballCentre = layout.centerPoints + ball.offsetPoints;
+            const Vec2 fromStart = line.startPoints - layout.centerPoints;
+            const Vec2 fromEnd = line.endPoints - layout.centerPoints;
+            CHECK(engine::length(fromStart) == doctest::Approx(VIEW_AXIS_CENTER_RADIUS_POINTS).epsilon(LINE_EPS));
+            CHECK(engine::length(line.endPoints - ballCentre) ==
+                  doctest::Approx(VIEW_AXIS_BALL_RADIUS_POINTS).epsilon(LINE_EPS));
+            const Vec2 direction = engine::normalizeOrZero(ball.offsetPoints);
+            CHECK(std::abs(cross2(direction, fromStart)) < LINE_EPS);
+            CHECK(std::abs(cross2(direction, fromEnd)) < LINE_EPS);
+            CHECK(engine::dot(direction, fromStart) > 0.0F);
+            CHECK(engine::dot(direction, fromEnd) > 0.0F);
+            // Outward, in order: badge edge, then the ball's near edge, then the ball's centre.
+            CHECK(engine::length(fromStart) < engine::length(fromEnd));
+            CHECK(engine::length(fromEnd) < engine::length(ball.offsetPoints));
+            if (std::string_view{pose.name} == "default") {
+                ++drawnAtDefault;
+            }
+        }
+    }
+    CHECK(drawnAtDefault >= 1U);  // anti-vacuity: the default pose draws something
+}
+
+TEST_CASE("editor view-axis gizmo: a line draws exactly when its ball clears the badge, strictly (VA21)") {
+    SUBCASE("the threshold over the pose set, with each positive ball hovered") {
+        for (const NamedPose& pose : linePoses()) {
+            CAPTURE(pose.name);
+            const ViewAxisLayout layout = viewAxisLayout(pose.camera, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+            for (const ViewAxisPick& hover : lineHovers()) {
+                for (std::size_t i = 0; i < VIEW_AXIS_COUNT; ++i) {
+                    const ViewAxisBall& ball = layout.balls[i];
+                    const bool hot = hover.kind == ViewAxisHit::Axis && hover.axis == ball.axis;
+                    const float drawnRadius = VIEW_AXIS_BALL_RADIUS_POINTS * (hot ? VIEW_AXIS_HOVER_GROWTH : 1.0F);
+                    const bool expected = ball.positive && engine::length(ball.offsetPoints) >
+                                                               VIEW_AXIS_CENTER_RADIUS_POINTS + drawnRadius;
+                    CAPTURE(i);
+                    CAPTURE(hot);
+                    CHECK(viewAxisLine(layout, i, hover).drawn == expected);
+                }
+            }
+        }
+    }
+    SUBCASE("the axis the eye looks down draws none, and a negative ball never draws") {
+        for (const ViewAxis looked : ALL_AXES) {
+            EditorCamera camera;
+            applyViewPose(camera, viewAxisPose(looked, 0.3F));
+            const ViewAxisLayout layout = viewAxisLayout(camera, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+            REQUIRE(engine::length(ballFor(layout, looked).offsetPoints) < 1.0e-3F);
+            CHECK_FALSE(viewAxisLine(layout, static_cast<std::size_t>(looked), ViewAxisPick{}).drawn);
+        }
+        const ViewAxisLayout layout = viewAxisLayout(EditorCamera{}, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        for (const ViewAxis axis : {ViewAxis::NegX, ViewAxis::NegY, ViewAxis::NegZ}) {
+            const ViewAxisPick onIt{.kind = ViewAxisHit::Axis, .axis = axis};
+            CHECK_FALSE(viewAxisLine(layout, static_cast<std::size_t>(axis), ViewAxisPick{}).drawn);
+            CHECK_FALSE(viewAxisLine(layout, static_cast<std::size_t>(axis), onIt).drawn);
+        }
+    }
+    SUBCASE("a ball exactly one step past the threshold draws, exactly at it does not, at rest and hovered") {
+        ViewAxisLayout layout = viewAxisLayout(EditorCamera{}, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        REQUIRE(layout.visible);
+        const auto posX = static_cast<std::size_t>(ViewAxis::PosX);
+        const ViewAxisPick hot{.kind = ViewAxisHit::Axis, .axis = ViewAxis::PosX};
+        for (const bool hovered : {false, true}) {
+            CAPTURE(hovered);
+            const float radius = viewAxisBallDrawRadius(layout, hovered);
+            const float edge = VIEW_AXIS_CENTER_RADIUS_POINTS + radius;
+            const ViewAxisPick hover = hovered ? hot : ViewAxisPick{};
+            layout.balls[posX].offsetPoints = Vec2{edge, 0.0F};
+            CHECK_FALSE(viewAxisLine(layout, posX, hover).drawn);
+            layout.balls[posX].offsetPoints = Vec2{std::nextafter(edge, 1000.0F), 0.0F};
+            CHECK(viewAxisLine(layout, posX, hover).drawn);
+        }
+        // The hovered ball's reach is the GROWN radius's: a ball that clears the badge at rest but not grown.
+        const float restEdge = VIEW_AXIS_CENTER_RADIUS_POINTS + viewAxisBallDrawRadius(layout, false);
+        layout.balls[posX].offsetPoints = Vec2{restEdge + 0.25F, 0.0F};
+        CHECK(viewAxisLine(layout, posX, ViewAxisPick{}).drawn);
+        CHECK_FALSE(viewAxisLine(layout, posX, hot).drawn);
+        layout.balls[posX].offsetPoints = Vec2{NAN_F, 0.0F};
+        CHECK_FALSE(viewAxisLine(layout, posX, ViewAxisPick{}).drawn);
+    }
+    SUBCASE("orthographic draws the same lines as perspective at the same pose") {
+        EditorCamera ortho;
+        ortho.setProjectionMode(ProjectionMode::Orthographic);
+        const ViewAxisLayout perspective = viewAxisLayout(EditorCamera{}, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        const ViewAxisLayout lens = viewAxisLayout(ortho, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        for (const ViewAxisPick& hover : lineHovers()) {
+            for (std::size_t i = 0; i < VIEW_AXIS_COUNT; ++i) {
+                CHECK((viewAxisLine(perspective, i, hover) == viewAxisLine(lens, i, hover)));
+            }
+        }
+    }
+}
+
+TEST_CASE("editor view-axis gizmo: a hovered ball's line is thicker and ends at the grown ball's edge (VA22)") {
+    std::size_t compared = 0;
+    for (const NamedPose& pose : linePoses()) {
+        CAPTURE(pose.name);
+        const ViewAxisLayout layout = viewAxisLayout(pose.camera, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        for (const ViewAxisPick& hover : lineHovers()) {
+            for (std::size_t i = 0; i < VIEW_AXIS_COUNT; ++i) {
+                const ViewAxisBall& ball = layout.balls[i];
+                const ViewAxisLine rest = viewAxisLine(layout, i, ViewAxisPick{});
+                const ViewAxisLine live = viewAxisLine(layout, i, hover);
+                CAPTURE(i);
+                if (!(hover.kind == ViewAxisHit::Axis && hover.axis == ball.axis)) {
+                    CHECK((live == rest));  // a hover elsewhere leaves the line alone
+                    continue;
+                }
+                if (!live.drawn) {
+                    continue;  // grown past its reach: nothing to compare
+                }
+                REQUIRE(rest.drawn);  // clearing the grown ball implies clearing the rest one
+                ++compared;
+                CHECK(live.thicknessPoints == doctest::Approx(rest.thicknessPoints * VIEW_AXIS_HOVER_GROWTH));
+                CHECK((live.startPoints == rest.startPoints));
+                const Vec2 ballCentre = layout.centerPoints + ball.offsetPoints;
+                CHECK(engine::length(live.endPoints - ballCentre) ==
+                      doctest::Approx(VIEW_AXIS_BALL_RADIUS_POINTS * VIEW_AXIS_HOVER_GROWTH).epsilon(LINE_EPS));
+                CHECK(engine::length(rest.endPoints - ballCentre) ==
+                      doctest::Approx(VIEW_AXIS_BALL_RADIUS_POINTS).epsilon(LINE_EPS));
+            }
+        }
+    }
+    CHECK(compared >= 1U);  // anti-vacuity
+
+    SUBCASE("the centre's hover leaves every line equal to its rest line") {
+        const ViewAxisLayout layout = viewAxisLayout(EditorCamera{}, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        const ViewAxisPick centre{.kind = ViewAxisHit::Center};
+        for (std::size_t i = 0; i < VIEW_AXIS_COUNT; ++i) {
+            CHECK((viewAxisLine(layout, i, centre) == viewAxisLine(layout, i, ViewAxisPick{})));
+        }
+    }
+    SUBCASE("viewAxisBallHot's table over the three hit kinds") {
+        for (const ViewAxis axis : ALL_AXES) {
+            CHECK_FALSE(viewAxisBallHot(ViewAxisPick{}, axis));
+            CHECK_FALSE(viewAxisBallHot(ViewAxisPick{.kind = ViewAxisHit::Center, .axis = axis}, axis));
+            for (const ViewAxis other : ALL_AXES) {
+                CHECK(viewAxisBallHot(ViewAxisPick{.kind = ViewAxisHit::Axis, .axis = other}, axis) == (other == axis));
+            }
+        }
+    }
+    SUBCASE("a hovered ball draws at the growth factor times its rest radius") {
+        const ViewAxisLayout layout = viewAxisLayout(EditorCamera{}, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        CHECK(viewAxisBallDrawRadius(layout, true) ==
+              doctest::Approx(viewAxisBallDrawRadius(layout, false) * VIEW_AXIS_HOVER_GROWTH));
+        CHECK(viewAxisBallDrawRadius(layout, false) == doctest::Approx(VIEW_AXIS_BALL_RADIUS_POINTS));
+    }
+}
+
+TEST_CASE("editor view-axis gizmo: a line has its ball's alpha, dimmed on the far side only (VA23)") {
+    std::size_t backLines = 0;
+    std::size_t frontLines = 0;
+    for (const NamedPose& pose : linePoses()) {
+        CAPTURE(pose.name);
+        const ViewAxisLayout layout = viewAxisLayout(pose.camera, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        for (const ViewAxisPick& hover : lineHovers()) {
+            for (std::size_t i = 0; i < VIEW_AXIS_COUNT; ++i) {
+                const ViewAxisLine line = viewAxisLine(layout, i, hover);
+                if (!line.drawn) {
+                    continue;
+                }
+                CAPTURE(i);
+                CHECK(line.alpha == viewAxisBallAlpha(layout.balls[i]));
+                const bool far = layout.balls[i].depth > 0.0F;
+                CHECK(line.alpha == (far ? VIEW_AXIS_BACK_ALPHA : 1.0F));
+                (far ? backLines : frontLines) += 1U;
+            }
+        }
+    }
+    CHECK(backLines >= 1U);  // anti-vacuity: both hemispheres are exercised
+    CHECK(frontLines >= 1U);
+
+    SUBCASE("the hemisphere's sign, at its three signs") {
+        ViewAxisBall ball{};
+        ball.depth = 0.0F;
+        CHECK(viewAxisBallAlpha(ball) == 1.0F);  // exactly on the plane is the front's
+        ball.depth = 0.25F;
+        CHECK(viewAxisBallAlpha(ball) == VIEW_AXIS_BACK_ALPHA);
+        ball.depth = -0.25F;
+        CHECK(viewAxisBallAlpha(ball) == 1.0F);
+    }
+}
+
+TEST_CASE("editor view-axis gizmo: every line length and thickness scales with the layout's scale (VA24)") {
+    for (const NamedPose& pose : linePoses()) {
+        CAPTURE(pose.name);
+        const ViewAxisLayout one = viewAxisLayout(pose.camera, IMAGE_ORIGIN, IMAGE_SIZE, 1.0F);
+        const ViewAxisLayout two = viewAxisLayout(pose.camera, IMAGE_ORIGIN, IMAGE_SIZE, 2.0F);
+        REQUIRE(one.visible);
+        REQUIRE(two.visible);
+        for (const ViewAxisPick& hover : lineHovers()) {
+            for (std::size_t i = 0; i < VIEW_AXIS_COUNT; ++i) {
+                const ViewAxisLine a = viewAxisLine(one, i, hover);
+                const ViewAxisLine b = viewAxisLine(two, i, hover);
+                CAPTURE(i);
+                REQUIRE(a.drawn == b.drawn);
+                if (!a.drawn) {
+                    continue;
+                }
+                const Vec2 startA = a.startPoints - one.centerPoints;
+                const Vec2 startB = b.startPoints - two.centerPoints;
+                const Vec2 endA = a.endPoints - one.centerPoints;
+                const Vec2 endB = b.endPoints - two.centerPoints;
+                CHECK(std::abs(startB.x - (2.0F * startA.x)) < LINE_EPS);
+                CHECK(std::abs(startB.y - (2.0F * startA.y)) < LINE_EPS);
+                CHECK(std::abs(endB.x - (2.0F * endA.x)) < LINE_EPS);
+                CHECK(std::abs(endB.y - (2.0F * endA.y)) < LINE_EPS);
+                CHECK(b.thicknessPoints == doctest::Approx(2.0F * a.thicknessPoints));
+                CHECK(b.alpha == a.alpha);
+            }
+        }
+    }
+}
+
+TEST_CASE("editor view-axis gizmo: each line paints immediately before its own ball, far to near (VA25)") {
+    for (const NamedPose& pose : linePoses()) {
+        CAPTURE(pose.name);
+        const ViewAxisLayout layout = viewAxisLayout(pose.camera, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        for (const ViewAxisPick& hover : lineHovers()) {
+            const ViewAxisPaintOrder order = viewAxisPaintOrder(layout, hover);
+            std::size_t lines = 0;
+            for (std::size_t i = 0; i < VIEW_AXIS_COUNT; ++i) {
+                lines += viewAxisLine(layout, i, hover).drawn ? 1U : 0U;
+            }
+            REQUIRE(order.count == VIEW_AXIS_COUNT + lines);
+            REQUIRE(order.count <= VIEW_AXIS_MAX_PAINT_STEPS);
+            REQUIRE(lines <= VIEW_AXIS_MAX_LINES);
+
+            std::size_t ballsSeen = 0;
+            std::size_t lineSteps = 0;
+            for (std::size_t k = 0; k < order.count; ++k) {
+                const ViewAxisPaintStep step = order.steps[k];
+                CAPTURE(k);
+                if (step.line) {
+                    ++lineSteps;
+                    CHECK(viewAxisLine(layout, step.ball, hover).drawn);
+                    // Immediately before its own ball: the next ball step is this ball's, and it is the next step.
+                    REQUIRE(ballsSeen < VIEW_AXIS_COUNT);
+                    CHECK(layout.drawOrder[ballsSeen] == step.ball);
+                    REQUIRE(k + 1U < order.count);
+                    CHECK((order.steps[k + 1U] == ViewAxisPaintStep{.ball = step.ball, .line = false}));
+                } else {
+                    REQUIRE(ballsSeen < VIEW_AXIS_COUNT);
+                    CHECK(step.ball == layout.drawOrder[ballsSeen]);  // the balls keep their far-to-near order
+                    ++ballsSeen;
+                }
+            }
+            CHECK(ballsSeen == VIEW_AXIS_COUNT);
+            CHECK(lineSteps == lines);
+        }
+    }
+}
+
+TEST_CASE("editor view-axis gizmo: a hidden widget draws no line and has no paint steps (VA26)") {
+    const EditorCamera camera = cameraAt(engine::radians(30.0F), engine::radians(-20.0F));
+    const auto requireNothing = [](const ViewAxisLayout& layout) {
+        for (std::size_t i = 0; i <= VIEW_AXIS_COUNT + 1U; ++i) {
+            CAPTURE(i);
+            CHECK((viewAxisLine(layout, i, ViewAxisPick{}) == ViewAxisLine{}));
+            CHECK((viewAxisLine(layout, i, ViewAxisPick{.kind = ViewAxisHit::Axis, .axis = ViewAxis::PosX}) ==
+                   ViewAxisLine{}));
+        }
+        const ViewAxisPaintOrder order = viewAxisPaintOrder(layout, ViewAxisPick{});
+        CHECK(order.count == 0U);
+        CHECK((order == ViewAxisPaintOrder{}));
+    };
+
+    SUBCASE("a default layout") { requireNothing(ViewAxisLayout{}); }
+    SUBCASE("the hidden layouts the visibility predicate builds") {
+        const std::array<Vec2, 4> sizes{Vec2::zero(), Vec2{NAN_F, NAN_F},
+                                        Vec2{VIEW_AXIS_MIN_IMAGE_POINTS - 1.0F, IMAGE_SIZE.y},
+                                        Vec2{IMAGE_SIZE.x, VIEW_AXIS_MIN_IMAGE_POINTS - 1.0F}};
+        for (const Vec2 size : sizes) {
+            requireNothing(viewAxisLayout(camera, IMAGE_ORIGIN, size, UI_1X));
+        }
+        for (const float scale : {NAN_F, 0.0F, -1.0F, std::numeric_limits<float>::infinity()}) {
+            requireNothing(viewAxisLayout(camera, IMAGE_ORIGIN, IMAGE_SIZE, scale));
+        }
+        EditorCamera poisoned;
+        poisoned.setYaw(NAN_F);
+        REQUIRE_FALSE(std::isfinite(poisoned.yaw()));
+        requireNothing(viewAxisLayout(poisoned, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X));
+    }
+    SUBCASE("a laid-out widget marked hidden") {
+        ViewAxisLayout layout = viewAxisLayout(EditorCamera{}, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        REQUIRE(viewAxisPaintOrder(layout, ViewAxisPick{}).count > 0U);  // anti-vacuity: it paints while visible
+        layout.visible = false;
+        requireNothing(layout);
+    }
+    SUBCASE("an index past the six balls on a visible layout") {
+        const ViewAxisLayout layout = viewAxisLayout(EditorCamera{}, IMAGE_ORIGIN, IMAGE_SIZE, UI_1X);
+        REQUIRE(layout.visible);
+        CHECK((viewAxisLine(layout, VIEW_AXIS_COUNT, ViewAxisPick{}) == ViewAxisLine{}));
+        CHECK((viewAxisLine(layout, std::numeric_limits<std::size_t>::max(), ViewAxisPick{}) == ViewAxisLine{}));
+    }
+}
+
+TEST_CASE("editor view-axis gizmo: every line lies inside the claimed circle square and the clip square (VA27)") {
+    for (const NamedPose& pose : linePoses()) {
+        CAPTURE(pose.name);
+        for (const float scale : {1.0F, 2.0F}) {
+            CAPTURE(scale);
+            const ViewAxisLayout layout = viewAxisLayout(pose.camera, IMAGE_ORIGIN, IMAGE_SIZE, scale);
+            REQUIRE(layout.visible);
+            Vec2 circleMin{};
+            Vec2 circleMax{};
+            viewAxisCircleRect(IMAGE_ORIGIN, IMAGE_SIZE, scale, circleMin, circleMax);
+            const float clipHalf = (VIEW_AXIS_HALF_EXTENT_POINTS + VIEW_AXIS_BALL_RADIUS_POINTS) * scale;
+            const Vec2 clipMin{layout.centerPoints.x - clipHalf, layout.centerPoints.y - clipHalf};
+            const Vec2 clipMax{layout.centerPoints.x + clipHalf, layout.centerPoints.y + clipHalf};
+            for (const ViewAxisPick& hover : lineHovers()) {
+                for (std::size_t i = 0; i < VIEW_AXIS_COUNT; ++i) {
+                    const ViewAxisLine line = viewAxisLine(layout, i, hover);
+                    if (!line.drawn) {
+                        continue;
+                    }
+                    CAPTURE(i);
+                    const float half = line.thicknessPoints * 0.5F;
+                    for (const Vec2 end : {line.startPoints, line.endPoints}) {
+                        CHECK(end.x - half >= circleMin.x);
+                        CHECK(end.y - half >= circleMin.y);
+                        CHECK(end.x + half <= circleMax.x);
+                        CHECK(end.y + half <= circleMax.y);
+                        CHECK(end.x - half >= clipMin.x);
+                        CHECK(end.y - half >= clipMin.y);
+                        CHECK(end.x + half <= clipMax.x);
+                        CHECK(end.y + half <= clipMax.y);
+                    }
+                }
+            }
+        }
     }
 }

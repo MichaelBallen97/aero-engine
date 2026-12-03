@@ -1457,6 +1457,11 @@ bool EditorApp::tick() {
         undoRequested = false;
         redoRequested = false;
     }
+    // task F.1.3: the Edit items' seam, refused and counted like the history requests above (4.7.1 D4).
+    if (playSessionValue.active() && pendingEditAction.has_value()) {
+        ++playLockRefusals;
+        pendingEditAction.reset();
+    }
     layer.beginFrame();
     ShellUiState ui{.applyDefaultLayout = applyDefaultLayout,
                     .placeUnplacedPanels = placeUnplacedPanels,
@@ -1481,7 +1486,8 @@ bool EditorApp::tick() {
                     // task 4.7.1: the mode, the project's availability and a COPY of the pending control.
                     .playMode = playSessionValue.mode(),
                     .playAvailability = playAvailability(project.isOpen(), project.manifest().language),
-                    .playControlRequest = pendingPlayControl};
+                    .playControlRequest = pendingPlayControl,
+                    .editActionRequest = pendingEditAction};
     // Consumed: a request never survives the tick that carried it. Unlike applyDefaultLayout below,
     // these are NOT read back out of `ui` -- drawShellUi clears them as it applies them, and reading
     // them back would re-arm the request every frame (task 2.4.1).
@@ -1496,6 +1502,7 @@ bool EditorApp::tick() {
     pendingToolbarSnapStep.reset();
     pendingToolbarUndo = false;
     pendingPlayControl.reset();
+    pendingEditAction.reset();
     // rebuilt per frame (D7); deltaSeconds is this frame's SPIKE-CLAMPED delta (task 2.3.1);
     // commandStack is the editor's ONE undo history (task 2.4.1 D7); rootOrder is the editor's ONE
     // display order among root entities (task 2.4.2 D10); project is the open project (task 2.6.2
@@ -1536,6 +1543,11 @@ bool EditorApp::tick() {
     pendingNewProjectAnswer = NewProjectAnswer::None;  // task E.6.4 (D27): a request dies with the tick that carried it
     pendingPlayRecoveryAnswer = PlayRecoveryAnswer::None;  // task 4.7.3: the same
     drawShellUi(registry, panelContext, ui, fileMenu);     // menu bar -> dockspace -> panels
+    // task F.1.3 (D3): Edit > Duplicate's primary copy, revealed with the search kept. First, because the drain ran
+    // before the panels drew: a viewport reveal from the same frame, written later, replaces it.
+    if (hierarchyPanel != nullptr && ui.editReveal.valid()) {
+        hierarchyPanel->revealPicked(ui.editReveal);
+    }
     // task F.1.2 (D5): a viewport click's reveal, taken in the tick that recorded it -- as its own statement, before it
     // is inspected (F9) -- so it never crosses a tick (the member is [stop:frame]).
     Entity viewportReveal{};
