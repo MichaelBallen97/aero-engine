@@ -1881,6 +1881,9 @@ void ViewportPanel::renderScene(World& world) {
     const bool requested = std::exchange(renderRequested, false);
     // task F.1.5: drained here too, above the guard chain, so a return from it drops a stale inset request.
     const bool previewRequested = std::exchange(cameraPreviewRequestedValue, false);
+    if (!previewRequested) {
+        cameraPreviewWarnedFault = CameraFault::None;  // an inset that was not drawn ends the refusal episode
+    }
     // The `!target`/`!sceneRenderer` half is defensive, same reasoning as onDraw's step 4 — it is
     // what lets both accesses below be CHECKED optional accesses.
     if (!requested || status != Status::Ready || !target || !sceneRenderer || !post || !debugDrawer ||
@@ -2028,6 +2031,17 @@ void ViewportPanel::renderCameraPreview(World& world) {
     std::optional<scene_render::ResolvedCameraView> resolved;
     if (camera != nullptr && post) {
         resolved = scene_render::resolveCameraView(world, primary, *camera, post->sceneDrawExtent());
+    }
+    // One WARN per refusal episode: drawing the camera again, or the inset going away, ends it (A missing Camera
+    // logs nothing: the inset is not laid out on the next frame).
+    if (resolved) {
+        if (resolved->fault == CameraFault::None) {
+            cameraPreviewWarnedFault = CameraFault::None;
+        } else if (resolved->fault != cameraPreviewWarnedFault) {
+            AERO_LOG_WARN("editor: the camera preview cannot draw \"{}\" ({}); it shows the empty frame",
+                          world.name(primary), cameraFaultLabel(resolved->fault));
+            cameraPreviewWarnedFault = resolved->fault;
+        }
     }
     // A missing Camera and a refused one both render the empty frame, so the texture ImGui recorded is always defined.
     const render::CameraView* const view =

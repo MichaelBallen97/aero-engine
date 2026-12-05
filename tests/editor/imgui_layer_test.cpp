@@ -37696,3 +37696,163 @@ TEST_CASE("editor: the inset renders where the order of renderScene allows (task
         CHECK(line.find("#if") == std::string::npos);
     }
 }
+
+// ---- task F.1.5 (I467-I468): a camera that cannot be drawn -------------------------------------------------------
+
+namespace {
+
+// Every record at Warn or above whose text contains `needle`, from any thread, copied under a lock. Installed AFTER the
+// app is created: the Console's own sink is installed by create(), and this one replaces it for the case's duration.
+class F15LogCapture {
+public:
+    explicit F15LogCapture(std::string needleIn) : needle(std::move(needleIn)) {
+        engine::setLogCallback([this](const engine::LogRecord& record) {
+            if (record.level < engine::LogLevel::Warn || record.message.find(needle) == std::string_view::npos) {
+                return;
+            }
+            const std::lock_guard<std::mutex> lock{mutex};
+            lines.emplace_back(record.message);
+        });
+    }
+    F15LogCapture(const F15LogCapture&) = delete;
+    F15LogCapture& operator=(const F15LogCapture&) = delete;
+    F15LogCapture(F15LogCapture&&) = delete;
+    F15LogCapture& operator=(F15LogCapture&&) = delete;
+    ~F15LogCapture() { engine::setLogCallback({}); }
+
+    [[nodiscard]] std::vector<std::string> all() const {
+        const std::lock_guard<std::mutex> lock{mutex};
+        return lines;
+    }
+
+private:
+    std::string needle;
+    mutable std::mutex mutex;
+    std::vector<std::string> lines;
+};
+
+// True when every RGBA8 texel of `rows` equals the first one: the empty frame is one colour.
+[[nodiscard]] bool f15Uniform(const std::vector<std::uint8_t>& rows) {
+    if (rows.size() < 4U || rows.size() % 4U != 0U) {
+        return false;
+    }
+    for (std::size_t i = 4U; i < rows.size(); ++i) {
+        if (rows[i] != rows[i % 4U]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("editor: a Camera that cannot be drawn shows the empty frame and logs once per episode (task F.1.5, I467)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i467")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    viewport.requestGridEnabled(false);  // the grid pushes lines too, and this case counts lines
+    const engine::Entity mainCamera = f15MainCamera(app);
+    engine::Camera* const camera = app.world().get<engine::Camera>(mainCamera);
+    REQUIRE(camera != nullptr);
+    const float goodNear = camera->nearPlane;
+    app.selection().set(mainCamera);
+    e62Ticks(app, 3);
+    REQUIRE(viewport.debugDraw()->lastFrameLines() == engine::render::CAMERA_FRUSTUM_LINES);  // ANTI-VACUITY
+    REQUIRE(viewport.cameraPreviewLastView().has_value());
+
+    const F15LogCapture capture{"camera preview cannot draw"};
+    camera->nearPlane = 0.0F;
+    for (int tick = 0; tick < 3; ++tick) {
+        CAPTURE(tick);
+        const std::uint64_t before = viewport.cameraPreviewRenderCount();
+        REQUIRE(app.tick());
+        CHECK(viewport.debugDraw()->lastFrameLines() == 0U);  // no frustum for a refused camera; the icon stays
+        CHECK(viewport.hudRecord().cameraPreviewDrawn);
+        CHECK(viewport.cameraPreviewRenderCount() == before + 1U);
+        CHECK_FALSE(viewport.cameraPreviewLastView().has_value());
+        const engine::render::RenderTarget* const preview = viewport.cameraPreviewOutputTarget();
+        REQUIRE(preview != nullptr);
+        CHECK(f15Uniform(f15Readback(*rig.device, *preview)));  // the empty frame, not the last picture
+    }
+    {
+        const std::vector<std::string> lines = capture.all();
+        REQUIRE(lines.size() == 1U);
+        CHECK(lines[0].find("near plane") != std::string::npos);
+        CHECK(lines[0].find("Main Camera") != std::string::npos);
+    }
+
+    camera->nearPlane = goodNear;
+    REQUIRE(app.tick());
+    CHECK(viewport.debugDraw()->lastFrameLines() == engine::render::CAMERA_FRUSTUM_LINES);
+    CHECK(viewport.cameraPreviewLastView().has_value());
+    CHECK(capture.all().size() == 1U);
+
+    camera->nearPlane = 0.0F;  // a second episode logs again
+    e62Ticks(app, 3);
+    CHECK(capture.all().size() == 2U);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: Play shows the empty frame for a Camera that cannot be drawn, logging once (task F.1.5, I468)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i468")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    const engine::Entity mainCamera = f15MainCamera(app);
+    engine::Camera* const camera = app.world().get<engine::Camera>(mainCamera);
+    REQUIRE(camera != nullptr);
+    camera->nearPlane = 0.0F;
+    app.selection().set(mainCamera);
+    e62Ticks(app, 3);
+    const engine::render::PostProcess* const post = viewport.postProcess();
+    REQUIRE(post != nullptr);
+    const engine::rhi::Extent2D editExtent = post->sceneDrawExtent();
+    REQUIRE(editExtent.width > 0U);
+    viewport.setCameraPreviewTestOverrides({.extent = editExtent});
+    e62Ticks(app, 2);
+    const engine::render::RenderTarget* const preview = viewport.cameraPreviewOutputTarget();
+    const engine::render::RenderTarget* const output = viewport.outputTarget();
+    REQUIRE(preview != nullptr);
+    REQUIRE(output != nullptr);
+    REQUIRE((preview->drawExtent() == output->drawExtent()));
+    const std::vector<std::uint8_t> empty = f15Readback(*rig.device, *preview);
+    REQUIRE(f15Uniform(empty));
+
+    const F15LogCapture capture{"SceneRenderer: the Camera cannot be drawn (near plane)"};
+    const auto play = [&]() {
+        app.requestPlayControl(engine::editor::PlayControl::Play);
+        e62Ticks(app, 3);
+        REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Playing));
+        REQUIRE((post->sceneDrawExtent() == editExtent));  // Play and Edit draw the same extent
+        CHECK((viewport.lastRenderCamera() == engine::editor::ViewportRenderCamera::Scene));
+        CHECK(f15Readback(*rig.device, *output) == empty);  // not the editor camera's picture
+    };
+    play();
+    CHECK(capture.all().size() == 1U);
+
+    app.requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(app, 3);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Edit));
+    const engine::Camera* const restored = app.world().get<engine::Camera>(f15MainCamera(app));
+    REQUIRE(restored != nullptr);
+    CHECK(restored->nearPlane == 0.0F);  // the scene restored exactly
+
+    play();
+    CHECK(capture.all().size() == 1U);  // the latch is the renderer's, for its lifetime
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}

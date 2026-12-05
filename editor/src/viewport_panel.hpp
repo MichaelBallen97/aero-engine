@@ -22,6 +22,7 @@
 #include <aero/render/post_process.hpp>       // task 3.6.3: the owned HDR target + the fullscreen resolve
 #include <aero/render/render_target.hpp>
 #include <aero/render/selection_outline.hpp>  // task E.1.4: the composite + SelectionOutlineParams
+#include <aero/scene/camera.hpp>              // task F.1.5: CameraFault, for the inset's warned-fault member
 #include <aero/scene_render/scene_renderer.hpp>
 
 #include "camera_preview.hpp"  // task F.1.5: the inset's chain, a member below
@@ -500,9 +501,10 @@ private:
     // make "both set" representable and would need a documented precedence.
     std::optional<bool> pendingViewOptionsOpen;
     Status status = Status::Uninitialized;
-    const char* unavailableReason = nullptr;   // string literal; shown in-panel when Unavailable
-    bool renderRequested = false;              // set by onDraw, consumed by renderScene
-    bool cameraPreviewRequestedValue = false;  // task F.1.5: drawHud -> renderScene, one tick
+    const char* unavailableReason = nullptr;                   // string literal; shown in-panel when Unavailable
+    bool renderRequested = false;                              // set by onDraw, consumed by renderScene
+    bool cameraPreviewRequestedValue = false;                  // task F.1.5: drawHud -> renderScene, one tick
+    CameraFault cameraPreviewWarnedFault = CameraFault::None;  // the refusal the inset last logged; None ends it
     CameraPreviewTestOverrides cameraPreviewOverrides{};
 
     EditorCamera editorCamera;     // WRITTEN in onDraw, and by frameCreatedEntity from EditorApp's reconcile
