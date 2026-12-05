@@ -37992,3 +37992,38 @@ TEST_CASE("editor: the panel's frustum is drawn at the main view's width over he
     app.requestQuit();
     CHECK(app.tick() == false);
 }
+
+TEST_CASE("editor: the inset's rect has the main view's width over height (task F.1.5, I471)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i471")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    app.selection().set(f15MainCamera(app));
+    e62Ticks(app, 3);
+    REQUIRE(viewport.hudRecord().cameraPreviewDrawn);
+    const engine::render::PostProcess* const post = viewport.postProcess();
+    REQUIRE(post != nullptr);
+    const engine::rhi::Extent2D extent = post->sceneDrawExtent();
+    REQUIRE(extent.height > 0U);
+    // Both sides are the main view's, read off the target and off the rect drawn, and not off the number the panel
+    // handed the layout. An asymmetric sample: at 1 the inverse ratio would be the right one.
+    const float mainAspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+    REQUIRE(mainAspect > 1.2F);
+
+    const engine::editor::ViewportHudRecord& record = viewport.hudRecord();
+    const float width = record.cameraPreviewMax.x - record.cameraPreviewMin.x;
+    const float height = record.cameraPreviewMax.y - record.cameraPreviewMin.y;
+    REQUIRE(width > 0.0F);
+    REQUIRE(height > 0.0F);
+    const float insetAspect = width / height;
+    INFO("main " << mainAspect << ", inset " << insetAspect);
+    CHECK(std::abs(insetAspect - mainAspect) <= 0.02F * mainAspect);  // 2 percent; the inverse ratio is off by a factor of mainAspect squared
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
