@@ -37920,3 +37920,75 @@ TEST_CASE("editor: the inset resolves through the viewport's tonemap, as Play do
     app.requestQuit();
     CHECK(app.tick() == false);
 }
+
+TEST_CASE("editor: the panel's frustum is drawn at the main view's width over height (task F.1.5, I470)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera frustum i470")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    viewport.requestGridEnabled(false);  // the grid pushes lines too, and this case counts lines
+    const engine::Entity mainCamera = f15MainCamera(app);
+    const engine::Camera* const camera = app.world().get<engine::Camera>(mainCamera);
+    REQUIRE(camera != nullptr);
+    app.selection().set(mainCamera);
+    e62Ticks(app, 3);
+    const engine::render::PostProcess* const post = viewport.postProcess();
+    const engine::render::RenderTarget* const output = viewport.outputTarget();
+    REQUIRE(post != nullptr);
+    REQUIRE(output != nullptr);
+    REQUIRE(viewport.debugDraw()->lastFrameLines() == engine::render::CAMERA_FRUSTUM_LINES);
+    const engine::rhi::Extent2D extent = post->sceneDrawExtent();
+    REQUIRE(extent.height > 0U);
+    // The drawn extent's own width over height, off the target and not off the panel's call. An asymmetric sample:
+    // at 1 a frustum at the wrong aspect would be the right one.
+    const float mainAspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+    REQUIRE(mainAspect > 1.2F);
+
+    // The expected frustum, built here from the Camera and the drawn extent, in the tint the panel gives the primary.
+    const engine::editor::ViewportGizmoParams defaults{};
+    engine::render::LightGizmoStyle style = defaults.gizmoStyle;
+    style.color = defaults.tints.primarySelected;
+    const engine::Mat4 model = engine::worldMatrix(app.world(), mainCamera);
+    const auto frame = [&](float extraAspect) {
+        if (extraAspect > 0.0F) {
+            const std::uint32_t pushed = engine::render::emitCameraFrustumGizmo(viewport.debugDraw()->batch(),
+                                                                                {.cameraWorld = model,
+                                                                                 .fovYRadians = camera->fovYRadians,
+                                                                                 .aspect = extraAspect,
+                                                                                 .nearPlane = camera->nearPlane,
+                                                                                 .farPlane = camera->farPlane,
+                                                                                 .style = style});
+            REQUIRE(pushed == engine::render::CAMERA_FRUSTUM_LINES);
+        }
+        REQUIRE(app.tick());
+        REQUIRE(viewport.debugDraw()->lastFrameLines() ==
+                (extraAspect > 0.0F ? 2U : 1U) * engine::render::CAMERA_FRUSTUM_LINES);
+        return f15Readback(*rig.device, *output);
+    };
+    const auto differing = [](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        REQUIRE(a.size() == b.size());
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            count += a[i] != b[i] ? 1U : 0U;
+        }
+        return count;
+    };
+
+    const std::vector<std::uint8_t> alone = frame(0.0F);
+    REQUIRE((frame(0.0F) == alone));  // the picture is steady, so a difference below is the pushed frustum's
+    // The same frustum drawn again can only overpaint its own pixels; one at another aspect paints new ones. So the
+    // frustum the panel drew is the one at `mainAspect` when overpainting it moves fewer pixels than overpainting the
+    // one at aspect 1.
+    const std::size_t overRight = differing(alone, frame(mainAspect));
+    const std::size_t overWrong = differing(alone, frame(1.0F));
+    CHECK(overWrong > 0U);  // ANTI-VACUITY: a frustum at the wrong aspect does paint pixels of its own
+    CHECK(overRight < overWrong);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
