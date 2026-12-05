@@ -38056,3 +38056,29 @@ TEST_CASE("editor: Play with a Camera that can be drawn logs no refusal (task F.
     app.requestQuit();
     CHECK(app.tick() == false);
 }
+
+TEST_CASE("editor: the inset is a one-dp outline over its image, with no caption (task F.1.5, I473)") {
+    // A SOURCE-TEXT PIN, because no tier here can see it: this target is ImGui-free at source and the window's own
+    // pixels are never read back, so the outline's colour, weight and place reach no accessor (the I118 / I115
+    // precedent). The picture it pins is the spec's: a 1-dp divider outline round the inset's own rect, over it.
+    const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    REQUIRE_FALSE(code.empty());
+    const std::size_t blockAt = soleLineContaining(code, "if (hud.cameraPreview.shown) {");
+    const std::size_t imageAt = soleLineContaining(code, "list->AddImage(previewTexId, previewMin, previewMax,");
+    const std::size_t statsAt = soleLineContaining(code, "if (hud.stats.shown) {");
+    REQUIRE(blockAt < imageAt);
+    REQUIRE(imageAt < statsAt);
+    const std::size_t outlineAt = nextCodeLine(code, imageAt + 1U);
+    REQUIRE(outlineAt < statsAt);
+    // The next thing recorded after the image is the outline: so it paints over the image, never under it, on the
+    // image's own corners, in the divider colour, square, one rule's weight.
+    CHECK(code[outlineAt].find("roleOutline(list, previewMin, previewMax, ChromeRole::Divider, 0.0F, ruleHeight());") !=
+          std::string::npos);
+    std::size_t outlines = 0;
+    for (std::size_t i = blockAt; i < statsAt; ++i) {
+        outlines += code[i].find("roleOutline(") != std::string::npos ? 1U : 0U;
+        CHECK(code[i].find("AddText") == std::string::npos);  // no caption
+        CHECK(code[i].find("ImGui::Text") == std::string::npos);
+    }
+    CHECK(outlines == 1U);
+}
