@@ -698,9 +698,9 @@ TEST_CASE("theme: every pair the chrome draws meets its role's floor (task E.6.2
 }
 
 TEST_CASE("theme: the panel metrics and colours, as measured (task E.6.3, TH14)") {
-    // 32 floats + four Srgb8 (4 bytes each, alignment 1): 32 x 4 + 4 x 4 = 144, alignment 4 on every target. A member
+    // 34 floats + four Srgb8 (4 bytes each, alignment 1): 34 x 4 + 4 x 4 = 152, alignment 4 on every target. A member
     // added or removed moves the size, and this case restates every value beside it.
-    static_assert(sizeof(ed::ThemePanels) == 144U);
+    static_assert(sizeof(ed::ThemePanels) == 152U);
     static_assert(alignof(ed::ThemePanels) == 4U);
     const ed::ThemePanels& p = ed::EDITOR_THEME.panels;
     CHECK(p.cardPaddingX == 12.0F);
@@ -735,6 +735,8 @@ TEST_CASE("theme: the panel metrics and colours, as measured (task E.6.3, TH14)"
     CHECK(p.hatchStripeWidth == 10.0F);
     CHECK(p.viewAxisCircleGap == 5.0F);
     CHECK(p.consoleColumnGap == 16.0F);
+    CHECK(p.cameraPreviewMinWidth == 160.0F);  // task F.1.5, D1
+    CHECK(p.cameraPreviewMaxWidth == 320.0F);
     checkSrgb8(p.consoleWarnRowTint, {35U, 35U, 35U, 255U});
     checkSrgb8(p.consoleErrorRowTint, {38U, 33U, 37U, 255U});
     checkSrgb8(p.hatchStripe, {37U, 41U, 46U, 255U});

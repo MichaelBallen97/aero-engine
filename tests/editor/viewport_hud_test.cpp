@@ -447,3 +447,254 @@ TEST_CASE("viewport hud: the record's painted widget lines are zeroed on every f
     CHECK(drawn.viewAxisLineCount == 0U);
     CHECK((drawn.viewAxisLines[0] == ed::ViewAxisLine{}));
 }
+
+namespace {
+
+// The camera inset's inputs: the file's inputs() with the inset wanted at `aspect`.
+[[nodiscard]] ed::ViewportHudInputs insetInputs(float aspect) {
+    ed::ViewportHudInputs in = inputs();
+    in.cameraPreview = true;
+    in.cameraPreviewAspect = aspect;
+    return in;
+}
+
+}  // namespace
+
+TEST_CASE("viewport hud: the camera inset sits on the bottom edge, left of the widget's box (task F.1.5, VO16)") {
+    // 800 x 600 at scale 1: area (51, 105)-(823, 677); the circle box (733, 587)-(819, 673) (centre 776 x 630, +- 43).
+    Vec2 boxMin{};
+    Vec2 boxMax{};
+    ed::viewAxisCircleRect(IMAGE_MIN, Vec2{800.0F, 600.0F}, 1.0F, boxMin, boxMax);
+    REQUIRE((boxMin == Vec2{733.0F, 587.0F}));  // ANTI-VACUITY: the literals below are derived from this box
+    REQUIRE((boxMax == Vec2{819.0F, 673.0F}));
+
+    const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, insetInputs(2.0F), 1.0F);
+    CHECK((l.cameraPreview.min == Vec2{525.0F, 577.0F}));  // 200 x 100: a quarter of 800, at aspect 2
+    CHECK((l.cameraPreview.max == Vec2{725.0F, 677.0F}));  // 8 left of the box, on the area's bottom edge
+    CHECK(l.cameraPreview.shown);
+    CHECK(l.chip.shown);
+    CHECK(l.hints[0].shown);
+    CHECK(l.hints[1].shown);
+    CHECK(l.stats.shown);
+
+    ed::ViewportHudInputs off = insetInputs(2.0F);
+    off.cameraPreview = false;
+    const ed::ViewportHudLayout hidden = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, off, 1.0F);
+    CHECK((hidden.cameraPreview.min == l.cameraPreview.min));  // the geometry is computed whatever the flag says
+    CHECK((hidden.cameraPreview.max == l.cameraPreview.max));
+    CHECK_FALSE(hidden.cameraPreview.shown);
+}
+
+TEST_CASE("viewport hud: the inset's width is a quarter of the image, clamped, times the scale (task F.1.5, VO17)") {
+    struct Row {
+        float imageWidth;
+        float imageHeight;
+        float width;
+        float height;
+    };
+    // Aspect 2 throughout: the height is half the width.
+    const std::initializer_list<Row> rows{
+        Row{400.0F, 600.0F, 160.0F, 80.0F},    // the floor
+        Row{800.0F, 600.0F, 200.0F, 100.0F},   // a quarter
+        Row{1600.0F, 900.0F, 320.0F, 160.0F},  // the ceiling
+    };
+    for (const Row& row : rows) {
+        CAPTURE(row.imageWidth);
+        const Vec2 max = imageMaxOf(row.imageWidth, row.imageHeight);
+        const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, max, insetInputs(2.0F), 1.0F);
+        CHECK(l.cameraPreview.max.x - l.cameraPreview.min.x == row.width);
+        CHECK(l.cameraPreview.max.y - l.cameraPreview.min.y == row.height);
+        CHECK(l.cameraPreview.max.y == max.y - 14.0F);
+        CHECK(l.cameraPreview.shown);
+    }
+
+    // Scale 2: the floor doubled (a quarter of 800 is 200, under 2 x 160), and 16 left of the scaled box.
+    Vec2 boxMin{};
+    Vec2 boxMax{};
+    ed::viewAxisCircleRect(IMAGE_MIN, Vec2{800.0F, 600.0F}, 2.0F, boxMin, boxMax);
+    REQUIRE(boxMax.x > boxMin.x);  // ANTI-VACUITY: the widget is visible at scale 2
+    const ed::ViewportHudLayout two = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, insetInputs(2.0F), 2.0F);
+    CHECK(two.cameraPreview.max.x - two.cameraPreview.min.x == 320.0F);
+    CHECK(two.cameraPreview.max.y - two.cameraPreview.min.y == 160.0F);
+    CHECK(two.cameraPreview.max.x == boxMin.x - 16.0F);
+    CHECK(two.cameraPreview.max.y == IMAGE_MAX.y - 28.0F);
+    CHECK(two.cameraPreview.shown);
+
+    // Aspect 0.5: taller than wide, 200 x 400.
+    const ed::ViewportHudLayout tall = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, insetInputs(0.5F), 1.0F);
+    CHECK(tall.cameraPreview.max.x - tall.cameraPreview.min.x == 200.0F);
+    CHECK(tall.cameraPreview.max.y - tall.cameraPreview.min.y == 400.0F);
+}
+
+TEST_CASE(
+    "viewport hud: with no widget the inset takes its corner, never the degenerate box's edge (task F.1.5, VO18)") {
+    ed::ViewportHudInputs noWidget = insetInputs(2.0F);
+    noWidget.viewAxisVisible = false;
+    const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, noWidget, 1.0F);
+    CHECK((l.cameraPreview.min == Vec2{623.0F, 577.0F}));
+    CHECK((l.cameraPreview.max == Vec2{823.0F, 677.0F}));
+    CHECK(l.cameraPreview.shown);
+
+    // A 900 x 130 image is under 140 points tall: the widget is hidden by size, whatever the input says.
+    Vec2 boxMin{1.0F, 1.0F};
+    Vec2 boxMax{2.0F, 2.0F};
+    const Vec2 max = imageMaxOf(900.0F, 130.0F);
+    ed::viewAxisCircleRect(IMAGE_MIN, Vec2{900.0F, 130.0F}, 1.0F, boxMin, boxMax);
+    REQUIRE((boxMax == Vec2{}));  // ANTI-VACUITY: the box is degenerate here
+    const ed::ViewportHudLayout small = ed::viewportHudLayout(IMAGE_MIN, max, insetInputs(4.0F), 1.0F);
+    CHECK(small.cameraPreview.max.x == 37.0F + 900.0F - 14.0F);
+    CHECK(small.cameraPreview.max.y == 91.0F + 130.0F - 14.0F);
+    CHECK(small.cameraPreview.max.x - small.cameraPreview.min.x == 225.0F);
+    CHECK(small.cameraPreview.shown);
+}
+
+TEST_CASE(
+    "viewport hud: the inset yields only to the chip, and the hints, fly chip and stats yield to it (task F.1.5, "
+    "VO19)") {
+    // (a) 400 x 200, aspect 1: the 160 x 160 inset reaches the chip's corner and is hidden; the chip stays.
+    {
+        const ed::ViewportHudLayout l =
+            ed::viewportHudLayout(IMAGE_MIN, imageMaxOf(400.0F, 200.0F), insetInputs(1.0F), 1.0F);
+        CHECK(overlap(l.cameraPreview, l.chip));  // ANTI-VACUITY: it is the chip that hides it
+        CHECK(l.chip.shown);
+        CHECK_FALSE(l.cameraPreview.shown);
+    }
+    // (b) 440 x 400, aspect 2: the inset (205, 397)-(365, 477) reaches the second hint but not the first.
+    {
+        const ed::ViewportHudLayout l =
+            ed::viewportHudLayout(IMAGE_MIN, imageMaxOf(440.0F, 400.0F), insetInputs(2.0F), 1.0F);
+        CHECK(overlap(l.cameraPreview, l.hints[1]));  // ANTI-VACUITY
+        CHECK_FALSE(overlap(l.cameraPreview, l.hints[0]));
+        CHECK(l.cameraPreview.shown);
+        CHECK(l.hints[0].shown);
+        CHECK_FALSE(l.hints[1].shown);
+        // Without the inset the second hint is shown.
+        ed::ViewportHudInputs off = insetInputs(2.0F);
+        off.cameraPreview = false;
+        CHECK(ed::viewportHudLayout(IMAGE_MIN, imageMaxOf(440.0F, 400.0F), off, 1.0F).hints[1].shown);
+    }
+    // (c) 800 x 480, aspect 0.5: the 200 x 400 inset reaches the stats card and wins.
+    {
+        const ed::ViewportHudLayout l =
+            ed::viewportHudLayout(IMAGE_MIN, imageMaxOf(800.0F, 480.0F), insetInputs(0.5F), 1.0F);
+        CHECK(overlap(l.cameraPreview, l.stats));  // ANTI-VACUITY
+        CHECK(l.cameraPreview.shown);
+        CHECK_FALSE(l.stats.shown);
+        ed::ViewportHudInputs off = insetInputs(0.5F);
+        off.cameraPreview = false;
+        CHECK(ed::viewportHudLayout(IMAGE_MIN, imageMaxOf(800.0F, 480.0F), off, 1.0F).stats.shown);
+    }
+    // (d) flying: a 200-wide fly chip at 440 x 400 reaches the inset and yields.
+    {
+        ed::ViewportHudInputs fly = insetInputs(2.0F);
+        fly.flying = true;
+        fly.flyChipSize = Vec2{200.0F, 24.0F};
+        const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, imageMaxOf(440.0F, 400.0F), fly, 1.0F);
+        CHECK(overlap(l.cameraPreview, l.flyChip));  // ANTI-VACUITY
+        CHECK(l.cameraPreview.shown);
+        CHECK_FALSE(l.flyChip.shown);
+        fly.cameraPreview = false;
+        CHECK(ed::viewportHudLayout(IMAGE_MIN, imageMaxOf(440.0F, 400.0F), fly, 1.0F).flyChip.shown);
+    }
+    // (e) the sweep: a shown inset is inside the area, misses the circle box and overlaps no other shown rect.
+    std::size_t shownCount = 0;
+    for (const float scale : {1.0F, 1.5F, 2.0F}) {
+        for (const float aspect : {0.5F, 1.0F, 16.0F / 9.0F, 3.0F}) {
+            for (float w = 200.0F; w <= 2000.0F; w += 150.0F) {
+                for (float h = 150.0F; h <= 1200.0F; h += 75.0F) {
+                    CAPTURE(scale);
+                    CAPTURE(aspect);
+                    CAPTURE(w);
+                    CAPTURE(h);
+                    const Vec2 max = imageMaxOf(w, h);
+                    const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, max, insetInputs(aspect), scale);
+                    if (!l.cameraPreview.shown) {
+                        continue;
+                    }
+                    ++shownCount;
+                    const float inset = 14.0F * scale;
+                    CHECK(l.cameraPreview.min.x >= IMAGE_MIN.x + inset);
+                    CHECK(l.cameraPreview.min.y >= IMAGE_MIN.y + inset);
+                    CHECK(l.cameraPreview.max.x <= max.x - inset);
+                    CHECK(l.cameraPreview.max.y <= max.y - inset);
+                    Vec2 boxMin{};
+                    Vec2 boxMax{};
+                    ed::viewAxisCircleRect(IMAGE_MIN, Vec2{w, h}, scale, boxMin, boxMax);
+                    if (boxMax.x > boxMin.x) {
+                        const ed::HudRect box{boxMin, boxMax, true};
+                        CHECK_FALSE(overlap(l.cameraPreview, box));
+                    }
+                    for (const ed::HudRect* other : {&l.chip, &l.stats, &l.hints[0], &l.hints[1], &l.flyChip}) {
+                        if (other->shown) {
+                            CHECK_FALSE(overlap(l.cameraPreview, *other));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK(shownCount > 100U);  // ANTI-VACUITY: the sweep reaches shown insets
+}
+
+TEST_CASE(
+    "viewport hud: hudOwnsPoint claims a shown inset, half-open, and a hidden one claims nothing (task F.1.5, VO20)") {
+    const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, insetInputs(2.0F), 1.0F);
+    REQUIRE(l.cameraPreview.shown);
+    const Vec2 centre{(l.cameraPreview.min.x + l.cameraPreview.max.x) * 0.5F,
+                      (l.cameraPreview.min.y + l.cameraPreview.max.y) * 0.5F};
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK(ed::hudOwnsPoint(l, centre));
+    CHECK(ed::hudOwnsPoint(l, l.cameraPreview.min));
+    CHECK_FALSE(ed::hudOwnsPoint(l, l.cameraPreview.max));
+    CHECK_FALSE(ed::hudOwnsPoint(l, Vec2{nan, centre.y}));
+
+    ed::ViewportHudInputs off = insetInputs(2.0F);
+    off.cameraPreview = false;
+    const ed::ViewportHudLayout hidden = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, off, 1.0F);
+    CHECK_FALSE(ed::hudOwnsPoint(hidden, centre));
+    CHECK_FALSE(ed::hudOwnsPoint(hidden, hidden.cameraPreview.min));
+}
+
+TEST_CASE("viewport hud: a bad aspect shows no inset and moves no other rect (task F.1.5, VO21)") {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const ed::ViewportHudLayout base = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, inputs(), 1.0F);
+    for (const float aspect : {nan, inf, 0.0F, -1.0F}) {
+        CAPTURE(aspect);
+        const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, insetInputs(aspect), 1.0F);
+        CHECK_FALSE(l.cameraPreview.shown);
+        CHECK(l.chip == base.chip);
+        CHECK(l.stats == base.stats);
+        CHECK(l.hints[0] == base.hints[0]);
+        CHECK(l.hints[1] == base.hints[1]);
+        CHECK(l.flyChip == base.flyChip);
+    }
+    // ANTI-VACUITY: a good aspect shows the inset on this very image.
+    CHECK(ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, insetInputs(2.0F), 1.0F).cameraPreview.shown);
+    // A non-finite image shows nothing at all, the inset included.
+    const ed::ViewportHudLayout none = ed::viewportHudLayout(IMAGE_MIN, Vec2{inf, 600.0F}, insetInputs(2.0F), 1.0F);
+    CHECK((none == ed::ViewportHudLayout{}));
+}
+
+TEST_CASE("viewport hud: the record's inset fields are zeroed on every frame it opens (task F.1.5, VO22)") {
+    const ed::ViewportHudRecord fresh{};
+    CHECK_FALSE(fresh.cameraPreviewDrawn);
+    CHECK((fresh.cameraPreviewMin == Vec2{}));
+    CHECK((fresh.cameraPreviewMax == Vec2{}));
+    CHECK((fresh.cameraPreviewUvMax == Vec2{}));
+
+    ed::ViewportHudRecord drawn;
+    drawn.cameraPreviewMin = Vec2{1.0F, 2.0F};
+    drawn.cameraPreviewMax = Vec2{3.0F, 4.0F};
+    drawn.cameraPreviewUvMax = Vec2{0.5F, 0.25F};
+    drawn.cameraPreviewDrawn = true;
+    drawn.layout.cameraPreview = ed::HudRect{Vec2{1.0F, 2.0F}, Vec2{3.0F, 4.0F}, true};
+    const std::uint64_t before = drawn.framesRecorded;
+    ed::beginViewportHudRecordFrame(drawn);
+    CHECK(drawn.framesRecorded == before + 1U);
+    CHECK_FALSE(drawn.cameraPreviewDrawn);
+    CHECK((drawn.cameraPreviewMin == Vec2{}));
+    CHECK((drawn.cameraPreviewMax == Vec2{}));
+    CHECK((drawn.cameraPreviewUvMax == Vec2{}));
+    CHECK((drawn.layout == ed::ViewportHudLayout{}));
+}
