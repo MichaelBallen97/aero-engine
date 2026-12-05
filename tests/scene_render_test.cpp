@@ -2,6 +2,7 @@
 // gated GPU draw-smoke section (tier-2, mirrors render_cube_test.cpp). aero_tests gains
 // aero::scene_render on its link line — the only link-line change (AC-9).
 
+#include <aero/core/log.hpp>
 #include <aero/core/math.hpp>
 #include <aero/render/render.hpp>
 #include <aero/scene/scene.hpp>
@@ -12,6 +13,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <vector>
 
 using engine::Camera;
@@ -36,6 +39,8 @@ using engine::render::PrimitiveId;
 using engine::render::RenderView;
 using engine::scene_render::buildRenderView;
 using engine::scene_render::RenderViewScratch;
+using engine::scene_render::resolveCameraView;
+using engine::scene_render::ResolvedCameraView;
 
 namespace {
 constexpr engine::rhi::Extent2D VIEWPORT{1920U, 1080U};
@@ -1479,3 +1484,169 @@ TEST_CASE("scene_render: the resolvers emit NO log record on any path (task E.2.
 }
 
 #endif  // AERO_SHADER_TOOLS_ENABLED
+
+// ---- task F.1.5: resolveCameraView, and Play's refusal of a Camera that cannot be drawn (CV1-CV7) ----
+
+namespace {
+constexpr engine::rhi::Extent2D CV_EXTENT{800U, 600U};
+
+// RAII like WarnCaptureScope, but it keeps every record whatever its level and is not inside the
+// AERO_SHADER_TOOLS_ENABLED section, so the cases below run in a shader-tools-OFF build too.
+struct CvLogCapture {
+    std::vector<std::string> messages;
+
+    CvLogCapture() {
+        engine::initLogging(engine::LogConfig{.level = engine::LogLevel::Trace, .console = false});
+        engine::setLogCallback([this](const engine::LogRecord& r) { messages.emplace_back(r.message); });
+    }
+    ~CvLogCapture() {
+        engine::setLogCallback({});
+        engine::initLogging();
+    }
+    CvLogCapture(const CvLogCapture&) = delete;
+    CvLogCapture& operator=(const CvLogCapture&) = delete;
+    CvLogCapture(CvLogCapture&&) = delete;
+    CvLogCapture& operator=(CvLogCapture&&) = delete;
+};
+
+[[nodiscard]] Entity cvAddCamera(World& w, const Transform& transform, const Camera& camera) {
+    const Entity e = w.create();
+    REQUIRE(w.add<Transform>(e, transform) != nullptr);
+    REQUIRE(w.add<Camera>(e, camera) != nullptr);
+    return e;
+}
+
+void cvAddScene(World& w) {
+    const Entity sun = w.create();
+    REQUIRE(w.add<Transform>(sun) != nullptr);
+    REQUIRE(w.add<DirectionalLight>(sun) != nullptr);
+    const Entity cube = w.create();
+    REQUIRE(w.add<Transform>(cube) != nullptr);
+    REQUIRE(w.add<MeshRenderer>(cube) != nullptr);
+}
+}  // namespace
+
+TEST_CASE("scene_render: resolveCameraView resolves the view, the projection and the eye (task F.1.5, CV1)") {
+    World w;
+    const Transform pose{Vec3{1.0F, 2.0F, 3.0F}, engine::fromAxisAngle(Vec3::unitY(), 0.7F), Vec3::one()};
+    const Camera camera{};
+    const Entity e = cvAddCamera(w, pose, camera);
+    const Mat4 world = engine::worldMatrix(w, e);
+
+    const ResolvedCameraView r = resolveCameraView(w, e, camera, CV_EXTENT);
+    CHECK((r.fault == engine::CameraFault::None));
+    CHECK(r.camera.view == engine::inverse(world));
+    CHECK(r.camera.proj == engine::projectionMatrix(camera, 800.0F / 600.0F));
+    CHECK(r.camera.eyePosition == engine::xyz(world.columns[3]));
+
+    const ResolvedCameraView flat = resolveCameraView(w, e, camera, engine::rhi::Extent2D{800U, 0U});
+    CHECK((flat.fault == engine::CameraFault::None));
+    CHECK(flat.camera.proj == engine::projectionMatrix(camera, 1.0F));
+}
+
+TEST_CASE("scene_render: a refused Camera leaves the light walk skipped and the instances set (task F.1.5, CV2)") {
+    World w;
+    RenderViewScratch scratch;
+    cvAddScene(w);
+    Camera bad{};
+    bad.nearPlane = 0.0F;
+    const Entity e = cvAddCamera(w, Transform{}, bad);
+
+    const RenderView refused = buildRenderView(w, scratch, CV_EXTENT);
+    CHECK_FALSE(refused.hasCamera);
+    CHECK(refused.cameraCount == 1);
+    CHECK(refused.directionalCount == 0);
+    CHECK(refused.instances.size() == 1);
+
+    REQUIRE(w.get<Camera>(e) != nullptr);
+    w.get<Camera>(e)->nearPlane = 0.1F;
+    const RenderView control = buildRenderView(w, scratch, CV_EXTENT);
+    CHECK(control.hasCamera);
+    CHECK(control.directionalCount == 1);
+}
+
+TEST_CASE("scene_render: a refused lowest Camera does not fall through to the next one (task F.1.5, CV3)") {
+    World w;
+    RenderViewScratch scratch;
+    cvAddScene(w);
+    Camera bad{};
+    bad.farPlane = bad.nearPlane;
+    static_cast<void>(cvAddCamera(w, Transform{}, bad));
+    static_cast<void>(cvAddCamera(w, Transform{Vec3{5.0F, 0.0F, 0.0F}, Quat::identity(), Vec3::one()}, Camera{}));
+
+    const RenderView view = buildRenderView(w, scratch, CV_EXTENT);
+    CHECK_FALSE(view.hasCamera);
+    CHECK(view.cameraCount == 2);
+}
+
+TEST_CASE("scene_render: Play's camera is the one resolveCameraView resolves (task F.1.5, CV4)") {
+    World w;
+    RenderViewScratch scratch;
+    const Entity parent = w.create();
+    REQUIRE(w.add<Transform>(parent, Transform{Vec3{4.0F, -2.0F, 7.0F}, engine::fromAxisAngle(Vec3::unitX(), 0.4F),
+                                               Vec3{2.0F, 2.0F, 2.0F}}) != nullptr);
+    Camera camera{};
+    camera.fovYRadians = 1.1F;
+    camera.nearPlane = 0.3F;
+    camera.farPlane = 55.0F;
+    const Entity child = cvAddCamera(w, Transform{Vec3{0.5F, 1.0F, 0.0F}, Quat::identity(), Vec3::one()}, camera);
+    REQUIRE(w.setParent(child, parent));
+
+    const RenderView view = buildRenderView(w, scratch, CV_EXTENT);
+    const ResolvedCameraView resolved = resolveCameraView(w, child, camera, CV_EXTENT);
+    REQUIRE(view.hasCamera);
+    REQUIRE((resolved.fault == engine::CameraFault::None));
+    CHECK(view.camera.view == resolved.camera.view);
+    CHECK(view.camera.proj == resolved.camera.proj);
+    CHECK(view.camera.eyePosition == resolved.camera.eyePosition);
+}
+
+TEST_CASE("scene_render: a zero-width extent refuses as Aspect where a zero height reads as 1 (task F.1.5, CV5)") {
+    World w;
+    RenderViewScratch scratch;
+    cvAddScene(w);
+    const Camera camera{};
+    const Entity e = cvAddCamera(w, Transform{}, camera);
+
+    const ResolvedCameraView r = resolveCameraView(w, e, camera, engine::rhi::Extent2D{0U, 600U});
+    CHECK((r.fault == engine::CameraFault::Aspect));
+    const RenderView view = buildRenderView(w, scratch, engine::rhi::Extent2D{0U, 600U});
+    CHECK_FALSE(view.hasCamera);
+}
+
+TEST_CASE("scene_render: a camera override still wins over a refused scene Camera (task F.1.5, CV6)") {
+    World w;
+    RenderViewScratch scratch;
+    cvAddScene(w);
+    Camera bad{};
+    bad.nearPlane = -1.0F;
+    static_cast<void>(cvAddCamera(w, Transform{}, bad));
+
+    engine::render::CameraView override{};
+    override.view = engine::inverse(engine::translation(Vec3{0.0F, 3.0F, 9.0F}));
+    override.proj = engine::projectionMatrix(Camera{}, 2.0F);
+    override.eyePosition = Vec3{0.0F, 3.0F, 9.0F};
+
+    const RenderView view = buildRenderView(w, scratch, CV_EXTENT, &override);
+    CHECK(view.hasCamera);
+    CHECK(view.camera.view == override.view);
+    CHECK(view.camera.proj == override.proj);
+    CHECK(view.camera.eyePosition == override.eyePosition);
+    CHECK(view.directionalCount == 1);
+}
+
+TEST_CASE("scene_render: the pure builders log nothing over a refused Camera (task F.1.5, CV7)") {
+    World w;
+    RenderViewScratch scratch;
+    cvAddScene(w);
+    Camera bad{};
+    bad.fovYRadians = 0.0F;
+    const Entity e = cvAddCamera(w, Transform{}, bad);
+
+    CvLogCapture capture;
+    const ResolvedCameraView r = resolveCameraView(w, e, bad, CV_EXTENT);
+    const RenderView view = buildRenderView(w, scratch, CV_EXTENT);
+    CHECK((r.fault == engine::CameraFault::FieldOfView));
+    CHECK_FALSE(view.hasCamera);
+    CHECK(capture.messages.empty());
+}

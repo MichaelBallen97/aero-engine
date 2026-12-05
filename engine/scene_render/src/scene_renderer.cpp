@@ -295,9 +295,28 @@ ResolvedEnvironment resolveEnvironment(World& world) {
     return resolved;
 }
 
-render::RenderView buildRenderView(World& world, RenderViewScratch& scratch, rhi::Extent2D viewport,
-                                   const render::CameraView* cameraOverride, const AssetBindingTable* bindings) {
+ResolvedCameraView resolveCameraView(const World& world, Entity cameraEntity, const Camera& camera,
+                                     rhi::Extent2D viewport) {
+    const float aspect =
+        viewport.height != 0 ? static_cast<float>(viewport.width) / static_cast<float>(viewport.height) : 1.0F;
+    const Mat4 camWorld = worldMatrix(world, cameraEntity);
+    const CameraCheck check = checkCamera(camera, camWorld, aspect);
+    if (check.fault != CameraFault::None) {
+        return {.camera = {}, .fault = check.fault};
+    }
+    return {.camera = {.view = check.view, .proj = check.proj, .eyePosition = translationOf(camWorld)},
+            .fault = CameraFault::None};
+}
+
+namespace {
+
+// buildRenderView's body. `faultOut` is None unless the lowest-index Camera was refused (task F.1.5); the public
+// overload drops it and SceneRenderer::render turns it into one latched WARN.
+render::RenderView buildRenderViewImpl(World& world, RenderViewScratch& scratch, rhi::Extent2D viewport,
+                                       const render::CameraView* cameraOverride, const AssetBindingTable* bindings,
+                                       CameraFault& faultOut) {
     AERO_PROFILE_ZONE;
+    faultOut = CameraFault::None;
     scratch.instances.clear();
     scratch.points.clear();
     scratch.spots.clear();  // task E.2.2
@@ -397,12 +416,19 @@ render::RenderView buildRenderView(World& world, RenderViewScratch& scratch, rhi
         view.spots = scratch.spots;  // task E.2.2: EMPTY -- the walk below has not run (INV-4)
         return view;
     } else {
-        const float aspect =
-            viewport.height != 0 ? static_cast<float>(viewport.width) / static_cast<float>(viewport.height) : 1.0F;
-        const Mat4 camWorld = worldMatrix(world, camEntity);
-        view.camera.view = inverse(camWorld);  // == viewMatrix(world, camEntity), computed once
-        view.camera.proj = projectionMatrix(*cam, aspect);
-        view.camera.eyePosition = translationOf(camWorld);
+        // task F.1.5: ONE resolution, shared with the editor's camera preview. A Camera checkCamera refuses
+        // returns exactly as the 0-camera arm does -- no camera, the instance spans set, the light walk
+        // skipped (INV-4) -- and the next Camera is not tried.
+        const ResolvedCameraView resolved = resolveCameraView(world, camEntity, *cam, viewport);
+        if (resolved.fault != CameraFault::None) {
+            faultOut = resolved.fault;
+            view.hasCamera = false;
+            view.instances = scratch.instances;
+            view.points = scratch.points;
+            view.spots = scratch.spots;
+            return view;
+        }
+        view.camera = resolved.camera;
         view.hasCamera = true;
     }
 
@@ -458,6 +484,14 @@ render::RenderView buildRenderView(World& world, RenderViewScratch& scratch, rhi
     view.points = scratch.points;
     view.spots = scratch.spots;  // task E.2.2
     return view;
+}
+
+}  // namespace
+
+render::RenderView buildRenderView(World& world, RenderViewScratch& scratch, rhi::Extent2D viewport,
+                                   const render::CameraView* cameraOverride, const AssetBindingTable* bindings) {
+    CameraFault dropped = CameraFault::None;
+    return buildRenderViewImpl(world, scratch, viewport, cameraOverride, bindings, dropped);
 }
 
 SelectionMaskSet buildSelectionMaskSet(World& world, std::span<const Entity> selected, Entity primary,
@@ -575,12 +609,21 @@ void SceneRenderer::render(World& world, render::Frame& frame, const render::Cam
     // task 3.6.2 (D5/AC-51): NOT const -- view.shadow is assigned from renderShadowMap below. That
     // is the ONE channel between the two ForwardRenderer calls, and it is why there is no renderer
     // member holding a light matrix.
-    render::RenderView view = buildRenderView(world, scratch, frame.extent(), cameraOverride, &bindingTable);
+    CameraFault cameraFault = CameraFault::None;
+    render::RenderView view =
+        buildRenderViewImpl(world, scratch, frame.extent(), cameraOverride, &bindingTable, cameraFault);
     if (cameraOverride == nullptr) {  // D3: an override suppresses the two CAMERA WARNs, nothing else
         if (view.cameraCount == 0) {
             warnOnce(noCameraWarned, "SceneRenderer: no Camera in world; nothing rendered");
         } else if (view.cameraCount > 1) {
             warnOnce(multiCameraWarned, "SceneRenderer: multiple Cameras; using lowest entity index");
+        }
+        // task F.1.5: the lowest Camera was refused. Format-first, like warnOnce: a two-string call would log
+        // the first string and drop the second.
+        if (cameraFault != CameraFault::None && !undrawableCameraWarned) {
+            AERO_LOG_WARN("SceneRenderer: the Camera cannot be drawn ({}); nothing rendered",
+                          cameraFaultLabel(cameraFault));
+            undrawableCameraWarned = true;
         }
     }
     if (view.directionalCount > 1) {
