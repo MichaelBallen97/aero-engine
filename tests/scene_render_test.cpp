@@ -974,7 +974,6 @@ TEST_CASE("scene_render: resolveEnvironment IS buildRenderView's environment (ta
 
 #if AERO_SHADER_TOOLS_ENABLED
 
-    #include <aero/core/log.hpp>
     #include <aero/core/vfs.hpp>
     #include <aero/platform/platform.hpp>
     #include <aero/rhi/rhi.hpp>
@@ -982,13 +981,11 @@ TEST_CASE("scene_render: resolveEnvironment IS buildRenderView's environment (ta
     #include "rhi_test_support.hpp"
 
     // <ostream> is load-bearing on MSVC for string_view/enum CHECKs (see render_cube_test.cpp's note).
-    // <algorithm> and <vector> are NOT repeated here: task E.2.2's tier-0 truncation case needs both
-    // unconditionally, so they are included at the top of the file.
+    // <algorithm>, <string>, <string_view> and <vector> are NOT repeated here: tier-0 cases (task E.2.2's truncation
+    // case, task F.1.5's CV cases) need them unconditionally, so they are included at the top of the file.
     #include <memory>
     #include <optional>
     #include <ostream>
-    #include <string>
-    #include <string_view>
     #include <utility>
 
 TEST_CASE("scene_render: GPU draw smoke — SceneRenderer draws a world for >=3 frames incl. a resize (AC-9)") {
@@ -1643,7 +1640,7 @@ TEST_CASE("scene_render: the pure builders log nothing over a refused Camera (ta
     bad.fovYRadians = 0.0F;
     const Entity e = cvAddCamera(w, Transform{}, bad);
 
-    CvLogCapture capture;
+    const CvLogCapture capture;
     const ResolvedCameraView r = resolveCameraView(w, e, bad, CV_EXTENT);
     const RenderView view = buildRenderView(w, scratch, CV_EXTENT);
     CHECK((r.fault == engine::CameraFault::FieldOfView));

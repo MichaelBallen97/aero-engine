@@ -37640,7 +37640,7 @@ TEST_CASE("editor: an edit to the Camera reaches the inset on the very next fram
     REQUIRE(viewport.cameraPreviewLastView().has_value());
     const engine::render::CameraView previous = *viewport.cameraPreviewLastView();
 
-    engine::Camera* const camera = app.world().get<engine::Camera>(mainCamera);
+    auto* const camera = app.world().get<engine::Camera>(mainCamera);
     REQUIRE(camera != nullptr);
     camera->fovYRadians = 1.0F;
     REQUIRE(app.tick());
@@ -37758,7 +37758,7 @@ TEST_CASE("editor: a Camera that cannot be drawn shows the empty frame and logs 
     }
     viewport.requestGridEnabled(false);  // the grid pushes lines too, and this case counts lines
     const engine::Entity mainCamera = f15MainCamera(app);
-    engine::Camera* const camera = app.world().get<engine::Camera>(mainCamera);
+    auto* const camera = app.world().get<engine::Camera>(mainCamera);
     REQUIRE(camera != nullptr);
     const float goodNear = camera->nearPlane;
     app.selection().set(mainCamera);
@@ -37812,7 +37812,7 @@ TEST_CASE("editor: Play shows the empty frame for a Camera that cannot be drawn,
         return;
     }
     const engine::Entity mainCamera = f15MainCamera(app);
-    engine::Camera* const camera = app.world().get<engine::Camera>(mainCamera);
+    auto* const camera = app.world().get<engine::Camera>(mainCamera);
     REQUIRE(camera != nullptr);
     camera->nearPlane = 0.0F;
     app.selection().set(mainCamera);
