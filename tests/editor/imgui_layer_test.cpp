@@ -38022,8 +38022,37 @@ TEST_CASE("editor: the inset's rect has the main view's width over height (task 
     REQUIRE(height > 0.0F);
     const float insetAspect = width / height;
     INFO("main " << mainAspect << ", inset " << insetAspect);
-    CHECK(std::abs(insetAspect - mainAspect) <= 0.02F * mainAspect);  // 2 percent; the inverse ratio is off by a factor of mainAspect squared
+    // 2 percent; the inverse ratio is off by a factor of mainAspect squared.
+    CHECK(std::abs(insetAspect - mainAspect) <= 0.02F * mainAspect);
 
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: Play with a Camera that can be drawn logs no refusal (task F.1.5, I472)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera play i472")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    const engine::Camera* const camera = app.world().get<engine::Camera>(f15MainCamera(app));
+    REQUIRE(camera != nullptr);
+    REQUIRE(camera->nearPlane > 0.0F);  // the Camera is the project's own, one the renderer accepts
+    e62Ticks(app, 3);
+
+    const F15LogCapture capture{"cannot be drawn"};
+    app.requestPlayControl(engine::editor::PlayControl::Play);
+    e62Ticks(app, 4);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Playing));
+    REQUIRE((viewport.lastRenderCamera() == engine::editor::ViewportRenderCamera::Scene));  // the Camera really drew
+    CHECK(capture.all().empty());
+
+    app.requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(app, 3);
     app.requestQuit();
     CHECK(app.tick() == false);
 }
