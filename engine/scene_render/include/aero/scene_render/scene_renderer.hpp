@@ -89,7 +89,7 @@ struct RenderViewScratch {
                                                  const render::CameraView* cameraOverride = nullptr,
                                                  const AssetBindingTable* bindings = nullptr);
 
-// task F.1.5: the lowest-index Camera, resolved. `fault` is checkCamera's, and `camera` is meaningful only when it
+// task F.1.5: a Camera, resolved. `fault` is checkCamera's, and `camera` is meaningful only when it
 // is CameraFault::None.
 struct ResolvedCameraView {
     render::CameraView camera{};
