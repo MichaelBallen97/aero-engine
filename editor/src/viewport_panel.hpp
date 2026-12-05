@@ -24,6 +24,8 @@
 #include <aero/render/selection_outline.hpp>  // task E.1.4: the composite + SelectionOutlineParams
 #include <aero/scene_render/scene_renderer.hpp>
 
+#include "camera_preview.hpp"  // task F.1.5: the inset's chain, a member below
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -39,6 +41,14 @@ namespace engine::editor {
 // task 4.7.1: which camera the LAST rendered frame drew through. Editor is every Edit frame, and a play frame whose
 // scene has no Camera; Scene is a play frame the scene's own lowest-index Camera drew.
 enum class ViewportRenderCamera : std::uint8_t { Editor = 0, Scene };
+
+// task F.1.5: the inset's two test-only overrides. At namespace scope, not nested: a nested struct's default member
+// initialisers are parsed only once the enclosing class is complete, so ViewportPanel's own `{}` member below could not
+// value-initialise it (Clang refuses it). No production path sets either.
+struct CameraPreviewTestOverrides {
+    std::optional<rhi::Extent2D> extent;  // replaces the inset's pixel size
+    bool skipRender = false;              // the inset is laid out and drawn, but renderCameraPreview is skipped
+};
 
 class ViewportPanel final : public Panel {
 public:
@@ -327,6 +337,22 @@ public:
     // What the last onDraw DREW: the image rect, every HUD rect, the chip, the stats rows, the counts, the widget.
     [[nodiscard]] const ViewportHudRecord& hudRecord() const noexcept { return hudRecordValue; }
 
+    // ---- task F.1.5: the camera inset's test seams --------------------------------------------------------------
+    // I460's lazy-creation and per-frame counts, I463's and I464's pixel reads, I465's projection read. The target is
+    // null until the first inset is drawn, and null again if the chain failed.
+    [[nodiscard]] std::uint64_t cameraPreviewRenderCount() const noexcept { return cameraPreview.renderCount(); }
+    [[nodiscard]] const render::RenderTarget* cameraPreviewOutputTarget() const noexcept {
+        return cameraPreview.outputTarget();
+    }
+    [[nodiscard]] std::optional<render::CameraView> cameraPreviewLastView() const noexcept {
+        return cameraPreview.lastView();
+    }
+    // `extent` replaces the inset's pixel size (I464's equal-extent comparison); `skipRender` keeps the inset laid out
+    // and drawn but skips renderCameraPreview (I463's A/B). Both persist until reset; nothing in production sets them.
+    void setCameraPreviewTestOverrides(const CameraPreviewTestOverrides& overrides) noexcept {
+        cameraPreviewOverrides = overrides;
+    }
+
     // What the LAST ImGuizmo::Manipulate call received, recorded from the very locals it is handed -- the
     // effect, never a request (D21). A Select frame calls nothing, so "no gizmo" is a zero DELTA of
     // manipulateCalls(), and an Unavailable panel never calls it at all. lastManipulateSnap() is nullopt when
@@ -383,6 +409,10 @@ private:
     // task E.6.3 (D9): lays the HUD out from the RECORDED image rect, latches it for the next frame's press claims,
     // draws the stats card and the hints / fly chip, and leaves the cursor at the view chip's laid-out min.
     void drawHud(const PanelContext& context, Vec2 imageMin, Vec2 imageMax, rhi::Extent2D extent);
+    // task F.1.5: renders the camera inset's frame, ahead of the main view's counters so every per-frame publication
+    // stays the main view's (C.4). Re-reads the primary's Camera: a Remove Component pushed later in the walk can take
+    // it away, and the texture ImGui recorded this frame must still be defined.
+    void renderCameraPreview(World& world);
 
     // task 3.1.5: the custom drop target's whole body, a member so the ImGui glue stays in one place.
     // PEEK -> classify -> only then accept, so an illegal drop draws no highlight rect.
@@ -395,6 +425,7 @@ private:
     // depth-off fullscreen triangle.
     std::optional<render::PostProcess> post;
     std::optional<render::RenderTarget> target;
+    CameraPreview cameraPreview{nullptr};  // task F.1.5: lazy; constructed in the constructor's list from the device
     std::optional<scene_render::SceneRenderer> sceneRenderer;
     // task E.2.3: the icon atlas, OWNED. 256x64 RGBA8Unorm, built once in ensureInitialized and handed
     // to debugDrawer->setBillboardTexture, which BORROWS both.
@@ -469,8 +500,10 @@ private:
     // make "both set" representable and would need a documented precedence.
     std::optional<bool> pendingViewOptionsOpen;
     Status status = Status::Uninitialized;
-    const char* unavailableReason = nullptr;  // string literal; shown in-panel when Unavailable
-    bool renderRequested = false;             // set by onDraw, consumed by renderScene
+    const char* unavailableReason = nullptr;   // string literal; shown in-panel when Unavailable
+    bool renderRequested = false;              // set by onDraw, consumed by renderScene
+    bool cameraPreviewRequestedValue = false;  // task F.1.5: drawHud -> renderScene, one tick
+    CameraPreviewTestOverrides cameraPreviewOverrides{};
 
     EditorCamera editorCamera;     // WRITTEN in onDraw, and by frameCreatedEntity from EditorApp's reconcile
                                    // block BEFORE the draw walk; NEVER in renderScene; READ in both (INV-3)

@@ -58,6 +58,8 @@ namespace engine::editor {
 namespace {
 
 constexpr std::uint32_t VIEWPORT_EXTENT_QUANTUM = 64;
+// task F.1.5 (INV-7): at an equal drawn extent the inset's chain and the viewport's allocate equal textures.
+static_assert(CAMERA_PREVIEW_EXTENT_QUANTUM == VIEWPORT_EXTENT_QUANTUM);
 // task E.6.1: the clear is EDITOR_THEME.clear.viewport, value unchanged; the clear's alpha-1 reason (E4) moved with it.
 
 // task E.1.2: the grid's look. The GREYS are file-local (they are chosen against the viewport's
@@ -293,7 +295,7 @@ constexpr GizmoStyle GIZMO_STYLE = defaultGizmoStyle();
 
 }  // namespace
 
-ViewportPanel::ViewportPanel(rhi::Device& deviceIn) noexcept : device(&deviceIn) {}
+ViewportPanel::ViewportPanel(rhi::Device& deviceIn) noexcept : device(&deviceIn), cameraPreview(&deviceIn) {}
 
 // task E.2.3: the panel's first user-declared destructor. See the header for why it suppresses
 // nothing and why the Device is guaranteed to outlive it.
@@ -1537,10 +1539,49 @@ void ViewportPanel::drawHud(const PanelContext& context, Vec2 imageMin, Vec2 ima
     in.flying = gesture.gesture == CameraGesture::Fly;
     in.viewAxisVisible = viewAxisEnabledValue;
     in.statsRows = statsRowsScratch.size();
+    // task F.1.5: the inset is wanted for a live Camera primary of the snapshot step 8e wrote, with Gizmos on and the
+    // chain not failed. drawHud runs in Edit only, so Play and Pause never reach it. The aspect is the main drawn
+    // extent's, in the Play arm's spelling, so the rect, the frustum and the preview share one.
+    const Entity primary = selectionPrimary;
+    in.cameraPreview = gizmosEnabledValue && context.world.alive(primary) &&
+                       context.world.get<Camera>(primary) != nullptr && !cameraPreview.failed();
+    in.cameraPreviewAspect =
+        extent.height != 0 ? static_cast<float>(extent.width) / static_cast<float>(extent.height) : 1.0F;
     latchedHudLayout = viewportHudLayout(imageMin, imageMax, in, s);
     const ViewportHudLayout& hud = latchedHudLayout;
     hudRecordValue.layout = hud;
     ImDrawList* const list = ImGui::GetWindowDrawList();
+
+    // task F.1.5: the camera inset. prepare() is THE RESIZE-BEFORE-READ POINT: the chain is created and resized
+    // here, then the handle is read, then ImGui records it -- so the id ImGui records is the id it binds at endFrame
+    // (I122(d)). A failed prepare draws nothing and requests nothing. The rect is the layout's, in points; the pixels
+    // are its size times the framebuffer scale, or the test override.
+    if (hud.cameraPreview.shown) {
+        const rhi::Extent2D previewPixels = cameraPreviewOverrides.extent.value_or(
+            rhi::Extent2D{toPixels(hud.cameraPreview.max.x - hud.cameraPreview.min.x, lastFramebufferScale),
+                          toPixels(hud.cameraPreview.max.y - hud.cameraPreview.min.y, lastFramebufferScale)});
+        if (post && cameraPreview.prepare(shaderVfs, previewPixels, *post)) {
+            void* const previewNative = cameraPreview.nativeColorTexture();
+            if (previewNative != nullptr) {
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+                const auto previewTexId = static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(previewNative));
+                const rhi::Extent2D previewDrawn = cameraPreview.drawExtent();
+                const rhi::Extent2D previewAllocated = cameraPreview.textureExtent();
+                const ImVec2 previewUv(
+                    static_cast<float>(previewDrawn.width) / static_cast<float>(previewAllocated.width),
+                    static_cast<float>(previewDrawn.height) / static_cast<float>(previewAllocated.height));
+                const ImVec2 previewMin(hud.cameraPreview.min.x, hud.cameraPreview.min.y);
+                const ImVec2 previewMax(hud.cameraPreview.max.x, hud.cameraPreview.max.y);
+                list->AddImage(previewTexId, previewMin, previewMax, ImVec2(0.0F, 0.0F), previewUv);
+                roleOutline(list, previewMin, previewMax, ChromeRole::Divider, 0.0F, ruleHeight());
+                hudRecordValue.cameraPreviewMin = hud.cameraPreview.min;
+                hudRecordValue.cameraPreviewMax = hud.cameraPreview.max;
+                hudRecordValue.cameraPreviewUvMax = Vec2{previewUv.x, previewUv.y};
+                hudRecordValue.cameraPreviewDrawn = true;
+                cameraPreviewRequestedValue = true;
+            }
+        }
+    }
 
     // The stats card: opaque `canvas` (legibility over geometry, D9), a `divider` outline, labels textLabel in
     // BodySmall, values `text` in MonoSmall right-aligned at width - statsPaddingX.
@@ -1838,11 +1879,19 @@ void ViewportPanel::renderScene(World& world) {
     // E2/S6: consumed UNCONDITIONALLY, before the status check -- dropping this makes a panel hidden
     // between two ticks render one stale frame.
     const bool requested = std::exchange(renderRequested, false);
+    // task F.1.5: drained here too, above the guard chain, so a return from it drops a stale inset request.
+    const bool previewRequested = std::exchange(cameraPreviewRequestedValue, false);
     // The `!target`/`!sceneRenderer` half is defensive, same reasoning as onDraw's step 4 — it is
     // what lets both accesses below be CHECKED optional accesses.
     if (!requested || status != Status::Ready || !target || !sceneRenderer || !post || !debugDrawer ||
         !selectionOutline) {
         return;
+    }
+    // task F.1.5: the inset renders FIRST. Every per-frame publication belongs to the frame's last SceneRenderer render
+    // -- lastFrame*, the mask's published frustum -- and the three lifetime counters below are read before the main
+    // view's passes, so rendering the inset before both leaves every one of them the main view's alone (I463).
+    if (previewRequested && !cameraPreviewOverrides.skipRender) {
+        renderCameraPreview(world);
     }
     // task E.6.3 (D9): the three LIFETIME counters before this frame's passes, so the frame's draws are deltas.
     const std::size_t skyBefore = sceneRenderer->skyPass().drawCount();
@@ -1971,6 +2020,21 @@ void ViewportPanel::renderScene(World& world) {
     selectionMaskSet = {};      // D12: never drawn twice, never drawn stale
     selectionSnapshot.clear();  // task E.2.3: markerScratch needs no clear here -- it is
     selectionPrimary = {};      // filled and consumed inside drawSelectionOverlay alone
+}
+
+void ViewportPanel::renderCameraPreview(World& world) {
+    const Entity primary = selectionPrimary;
+    const Camera* const camera = world.alive(primary) ? world.get<Camera>(primary) : nullptr;
+    std::optional<scene_render::ResolvedCameraView> resolved;
+    if (camera != nullptr && post) {
+        resolved = scene_render::resolveCameraView(world, primary, *camera, post->sceneDrawExtent());
+    }
+    // A missing Camera and a refused one both render the empty frame, so the texture ImGui recorded is always defined.
+    const render::CameraView* const view =
+        resolved && resolved->fault == CameraFault::None ? &resolved->camera : nullptr;
+    if (sceneRenderer) {
+        cameraPreview.render(world, *sceneRenderer, view, tonemapParamsValue);
+    }
 }
 
 // task E.1.4: the two colours are the ENGINE defaults, so the outline and the point marker cannot
