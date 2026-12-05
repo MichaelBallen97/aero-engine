@@ -8,8 +8,10 @@
 
 #include <aero/render/light_gizmo.hpp>
 
-#include <algorithm>  // std::clamp, std::max
-#include <cmath>      // std::isfinite, std::cos, std::sin
+#include <algorithm>  // std::clamp, std::max, std::min
+#include <array>
+#include <cmath>  // std::isfinite, std::cos, std::sin
+#include <cstddef>
 #include <cstdint>
 #include <utility>  // std::pair
 
@@ -124,6 +126,55 @@ std::uint32_t emitSpotLightGizmo(DebugDrawBatch& batch, const SpotGizmoParams& p
     for (std::uint32_t k = 0; k < LIGHT_GIZMO_SPOT_RIM_RAYS; ++k) {
         const Vec3 rim = circleVertex(basis, outerCenter, outerRadius, n, LIGHT_GIZMO_SPOT_RIM_RAYS, k);
         batch.line(params.apex, rim, params.style.color, params.style.depth);
+    }
+    return batch.lineCount() - before;
+}
+
+float cameraFrustumDrawDistance(float nearPlane, float farPlane) noexcept {
+    // The finiteness arm comes first: std::min(NaN, 10) is order-dependent, and a NaN far must not
+    // reach it.
+    if (!(std::isfinite(nearPlane) && std::isfinite(farPlane) && nearPlane > 0.0F)) {
+        return 0.0F;
+    }
+    return std::max(nearPlane, std::min(farPlane, CAMERA_FRUSTUM_MAX_DRAW_DISTANCE));
+}
+
+std::uint32_t emitCameraFrustumGizmo(DebugDrawBatch& batch, const CameraFrustumGizmoParams& params) {
+    const std::uint32_t before = batch.lineCount();
+    const float farDistance = cameraFrustumDrawDistance(params.nearPlane, params.farPlane);
+    if (farDistance <= 0.0F || !std::isfinite(params.fovYRadians) || !std::isfinite(params.aspect)) {
+        return 0U;  // TOTAL: nothing emitted, nothing rejected
+    }
+    // sin / cos and not std::tan: GZ2 bans std::tan from this translation unit.
+    const float half = 0.5F * params.fovYRadians;
+    const float t = std::sin(half) / std::cos(half);
+    // z * 4 + y * 2 + x, z = 0 at the near plane and 1 at the far, x / y = 0 for -, 1 for +.
+    std::array<Vec3, 8> corners{};
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        const float d = (i & 4U) != 0U ? farDistance : params.nearPlane;
+        const float sx = (i & 1U) != 0U ? 1.0F : -1.0F;
+        const float sy = (i & 2U) != 0U ? 1.0F : -1.0F;
+        corners[i] = transformPoint(params.cameraWorld, Vec3{sx * d * params.aspect * t, sy * d * t, -d});
+        if (!finite(corners[i])) {
+            return 0U;  // a camera pose or a tan that overflowed: nothing, and not a bad push either
+        }
+    }
+    constexpr std::array<std::array<std::size_t, 2>, CAMERA_FRUSTUM_LINES> EDGES{{
+        {0U, 1U},
+        {1U, 3U},
+        {3U, 2U},
+        {2U, 0U},  // the near rectangle
+        {4U, 5U},
+        {5U, 7U},
+        {7U, 6U},
+        {6U, 4U},  // the far rectangle
+        {0U, 4U},
+        {1U, 5U},
+        {2U, 6U},
+        {3U, 7U},  // the four joins
+    }};
+    for (const auto& edge : EDGES) {
+        batch.line(corners[edge[0]], corners[edge[1]], params.style.color, params.style.depth);
     }
     return batch.lineCount() - before;
 }

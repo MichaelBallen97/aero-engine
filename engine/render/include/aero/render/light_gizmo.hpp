@@ -142,4 +142,47 @@ struct SpotGizmoParams {
 //   range <= 0 / non-finite -> NOTHING
 [[nodiscard]] std::uint32_t emitSpotLightGizmo(DebugDrawBatch& batch, const SpotGizmoParams& params);
 
+// ---- the camera frustum (task F.1.5) ---------------------------------------------------------------
+// Twelve lines: the near rectangle AT the near plane, a far rectangle, and the four edges that join
+// them. The far rectangle is drawn at cameraFrustumDrawDistance, never at the camera's own far plane --
+// a far of 1000 would turn the picture into a spike across the scene -- so the gizmo says where the
+// camera looks and how wide, not how far it can see.
+//
+// THE CORNERS. With t = sin(fov/2) / cos(fov/2) (never std::tan: GZ2 bans it from this TU, and the
+// libm list above stays sqrt, sin, cos and isfinite), a corner at depth d is
+//     transformPoint(cameraWorld, {sx * d * aspect * t, sy * d * t, -d}),  sx, sy in {-1, +1}.
+// The camera looks down its own -Z, like every view in this engine. Corner index is z*4 + y*2 + x:
+// z is 0 at the near plane and 1 at the far, and x and y select - (0) or + (1), the order
+// render::frustumCornersWorld uses, so a reader of one reads the other.
+//
+// style.color and style.depth are read. style.segments and style.innerAlphaScale are NOT: a frustum
+// has no circle and no inner band.
+//
+// TOTAL, like the three light emitters: a non-finite input, a non-finite corner, or a near plane the
+// draw distance refuses (<= 0) emits NOTHING, returns 0 and adds no rejection to the batch.
+//
+// THE CALLER DECIDES DRAWABILITY. This emitter judges no Camera -- engine/render sits below
+// engine/scene, so it cannot see one. The editor gates the call on scene's checkCamera, which is also
+// what keeps the frustum and the preview agreeing about which cameras exist.
+inline constexpr std::uint32_t CAMERA_FRUSTUM_LINES = 12U;        // near 4 + far 4 + 4 joins
+inline constexpr float CAMERA_FRUSTUM_MAX_DRAW_DISTANCE = 10.0F;  // PointLight / SpotLight's default range
+
+struct CameraFrustumGizmoParams {
+    Mat4 cameraWorld{};
+    float fovYRadians = radians(60.0F);  // Camera{}'s values, so a default params draws Camera{}'s frustum
+    float aspect = 1.0F;
+    float nearPlane = 0.1F;
+    float farPlane = 100.0F;
+    LightGizmoStyle style{};  // reads color and depth; segments and innerAlphaScale are ignored
+    bool operator==(const CameraFrustumGizmoParams&) const = default;
+};
+
+// The depth the far rectangle is drawn at: max(near, min(far, CAMERA_FRUSTUM_MAX_DRAW_DISTANCE)). The
+// floor keeps the far rectangle from sitting in front of the near one when the near plane is past the
+// cap. 0 when near is not finite and positive or far is not finite.
+[[nodiscard]] float cameraFrustumDrawDistance(float nearPlane, float farPlane) noexcept;
+
+// Returns the number of LINES THE BATCH ACCEPTED (lineCount() after minus before), like its siblings.
+[[nodiscard]] std::uint32_t emitCameraFrustumGizmo(DebugDrawBatch& batch, const CameraFrustumGizmoParams& params);
+
 }  // namespace engine::render
