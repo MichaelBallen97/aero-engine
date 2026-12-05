@@ -65,6 +65,7 @@
 #include <aero/platform/platform.hpp>
 #include <aero/reflect/material_format.hpp>  // task 3.4.2: MaterialDocument, named directly (I84)
 #include <aero/render/debug_grid.hpp>        // task E.5.2 (I254): debugGridDepthNudge
+#include <aero/render/light_gizmo.hpp>       // task F.1.5 (I459): CAMERA_FRUSTUM_LINES
 #include <aero/render/mesh.hpp>              // task E.5.2 (I248, I249): PrimitiveId
 #include <aero/render/render_target.hpp>     // task E.4.5: the thumbnail target's extents (I237/I238)
 #include <aero/rhi/device.hpp>
@@ -37084,6 +37085,75 @@ TEST_CASE("editor: a hovered positive ball's line is drawn at the hovered ball's
     release.button.down = false;
     REQUIRE(SDL_PushEvent(&release));
     REQUIRE(app->tick());
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE("editor: a selected Camera draws its frustum, in Edit only and only with Gizmos on (task F.1.5, I459)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "camera frustum i459", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    if (viewport->debugDraw() == nullptr) {
+        // A run-time branch, never an #if: shader tools OFF leaves the viewport Unavailable, with no batch to read.
+        MESSAGE("shader tools OFF: the viewport is Unavailable and draws no frustum");
+        REQUIRE(app->tick());
+        return;
+    }
+    viewport->requestGridEnabled(false);  // the grid pushes lines too, and this case counts lines
+    engine::World& world = app->world();
+    const engine::Entity mainCamera = e62EntityNamed(world, "Main Camera");
+    const engine::Entity cube = e62EntityNamed(world, "Cube");
+    REQUIRE(mainCamera.valid());
+    REQUIRE(cube.valid());
+    const auto linesAfter = [&app, viewport]() {
+        e62Ticks(*app, 2);
+        return viewport->debugDraw()->lastFrameLines();
+    };
+
+    app->selection().set(mainCamera);
+    CHECK(linesAfter() == engine::render::CAMERA_FRUSTUM_LINES);
+
+    viewport->requestGizmosEnabled(false);
+    CHECK(linesAfter() == 0U);
+
+    viewport->requestGizmosEnabled(true);
+    app->selection().set(cube);
+    CHECK(linesAfter() == 0U);  // a Cube has no gizmo
+
+    const engine::Entity second = engine::editor::createEntity(world, {}, "Second Camera");
+    REQUIRE(second.valid());
+    REQUIRE(world.add<engine::Camera>(second, engine::Camera{}) != nullptr);
+    const std::array<engine::Entity, 2> both{mainCamera, second};
+    app->selection().setAll(both);
+    CHECK(linesAfter() == 2U * engine::render::CAMERA_FRUSTUM_LINES);
+
+    app->selection().set(mainCamera);
+    CHECK(linesAfter() == engine::render::CAMERA_FRUSTUM_LINES);  // ANTI-VACUITY: back to one before Play
+
+    app->requestPlayControl(engine::editor::PlayControl::Play);
+    e62Ticks(*app, 2);
+    REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Playing));
+    CHECK(linesAfter() == 0U);  // the game's picture carries no editor chrome
+
+    app->requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(*app, 2);
+    REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Edit));
+    app->selection().set(mainCamera);
+    CHECK(linesAfter() == engine::render::CAMERA_FRUSTUM_LINES);
 
     app->requestQuit();
     CHECK(app->tick() == false);

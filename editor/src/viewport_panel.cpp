@@ -1919,7 +1919,7 @@ void ViewportPanel::renderScene(World& world) {
                                   .primary = selectionPrimary,
                                   .activeDirectional = scene_render::activeDirectionalLight(world),
                                   .iconSizePixels = iconSizePixels},
-                                 gizmoScratch, debugDrawer->batch());
+                                 aspect, gizmoScratch, debugDrawer->batch());
         lastIconSizePixelsValue = iconSizePixels;
     }
     // task E.5.2: the grid's coplanar nudge, from the camera being RENDERED (the association flush itself

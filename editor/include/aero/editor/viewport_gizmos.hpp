@@ -96,17 +96,26 @@ struct ViewportGizmoScratch {
 // PURE apart from the batch it mutates. Pushes gizmo LINES first and icons (billboards) second, which
 // matches flush()'s own draw order and costs nothing either way -- the two live in separate budgets
 // and cannot compete.
+//
+// A selected entity with a Camera emits its frustum after any light gizmo, in the same tint, when
+// checkCamera(camera, worldMatrix, cameraAspect) accepts it. The arm keys on the component, not on the
+// icon kind, so a light that also carries a Camera draws both (task F.1.5). `cameraAspect` is the drawn
+// extent's width over its height -- the aspect the frame renders at, the frustum's horizontal extent and
+// checkCamera's aspect. It is NON-DEFAULTED: a default would let a call site silently draw no frustum.
 [[nodiscard]] ViewportGizmoCounts emitViewportGizmos(const World& world, const ViewportGizmoParams& params,
-                                                     ViewportGizmoScratch& scratch, render::DebugDrawBatch& batch);
+                                                     float cameraAspect, ViewportGizmoScratch& scratch,
+                                                     render::DebugDrawBatch& batch);
 
 // DERIVED, and it is what cashes in debug_grid.hpp's "with room left for E.2.3".
-// 2304 + 256*96 = 26 880 <= 32 768, with 5 888 spare.
+// 2304 + 256*(96 + 12) = 29 952 <= 32 768, with 2 816 spare. An entity that is both a light and a Camera
+// is the worst case: a sphere's 96 lines and a frustum's 12.
 //
 // IT HOLDS AT THE DEFAULT LightGizmoStyle, which is the only one anything in this tree constructs.
 // A caller that overrides `segments` scales every emitter with it and must re-derive its own bound;
 // LIGHT_GIZMO_MAX_LINES_PER_ENTITY's own comment states the general form.
-static_assert(render::DEBUG_GRID_MAX_LINES + (static_cast<std::uint32_t>(MAX_HIGHLIGHTED_ENTITIES) *
-                                              render::LIGHT_GIZMO_MAX_LINES_PER_ENTITY) <=
+static_assert(render::DEBUG_GRID_MAX_LINES +
+                      (static_cast<std::uint32_t>(MAX_HIGHLIGHTED_ENTITIES) *
+                       (render::LIGHT_GIZMO_MAX_LINES_PER_ENTITY + render::CAMERA_FRUSTUM_LINES)) <=
                   render::DebugDrawBudget{}.maxLines,
               "the grid and a fully selected scene's gizmos must both fit E.1.1's default line budget");
 
