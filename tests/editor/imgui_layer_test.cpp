@@ -37873,3 +37873,50 @@ TEST_CASE("editor: Play shows the empty frame for a Camera that cannot be drawn,
     app.requestQuit();
     CHECK(app.tick() == false);
 }
+
+TEST_CASE("editor: the inset resolves through the viewport's tonemap, as Play does (task F.1.5, I469)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i469")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    app.selection().set(f15MainCamera(app));
+    e62Ticks(app, 3);
+    const engine::render::PostProcess* const post = viewport.postProcess();
+    REQUIRE(post != nullptr);
+    const engine::rhi::Extent2D editExtent = post->sceneDrawExtent();
+    REQUIRE(editExtent.width > 0U);
+    viewport.setCameraPreviewTestOverrides({.extent = editExtent});
+    e62Ticks(app, 2);
+    const engine::render::RenderTarget* const preview = viewport.cameraPreviewOutputTarget();
+    const engine::render::RenderTarget* const output = viewport.outputTarget();
+    REQUIRE(preview != nullptr);
+    REQUIRE(output != nullptr);
+    REQUIRE((preview->drawExtent() == output->drawExtent()));
+    const std::vector<std::uint8_t> previewDefault = f15Readback(*rig.device, *preview);
+
+    // A tonemap off the default on both fields, so neither the curve nor the exposure can be the one dropped.
+    const engine::render::TonemapParams tuned{0.25F, engine::render::TonemapOperator::Reinhard};
+    REQUIRE_FALSE((tuned == viewport.tonemapParams()));
+    viewport.requestTonemapParams(tuned);
+    REQUIRE((viewport.tonemapParams() == tuned));  // the sanitizer kept it
+    e62Ticks(app, 2);
+    const std::vector<std::uint8_t> previewTuned = f15Readback(*rig.device, *preview);
+    CHECK_FALSE((previewTuned == previewDefault));  // ANTI-VACUITY: the tonemap moves the preview's picture
+
+    app.requestPlayControl(engine::editor::PlayControl::Play);
+    e62Ticks(app, 3);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Playing));
+    REQUIRE((post->sceneDrawExtent() == editExtent));
+    REQUIRE((viewport.lastRenderCamera() == engine::editor::ViewportRenderCamera::Scene));
+    CHECK((f15Readback(*rig.device, *output) == previewTuned));  // Play's picture, through the same tonemap
+
+    app.requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(app, 3);
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
