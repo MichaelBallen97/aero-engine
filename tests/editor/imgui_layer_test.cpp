@@ -37797,6 +37797,23 @@ TEST_CASE("editor: a Camera that cannot be drawn shows the empty frame and logs 
     e62Ticks(app, 3);
     CHECK(capture.all().size() == 2U);
 
+    // The inset going away ends the episode too: the camera stays refused throughout, so only the inset's absence can
+    // re-arm the WARN. Without the leave, more ticks log nothing.
+    e62Ticks(app, 2);
+    CHECK(capture.all().size() == 2U);
+    app.selection().set(e62EntityNamed(app.world(), "Cube"));
+    e62Ticks(app, 2);
+    CHECK_FALSE(viewport.hudRecord().cameraPreviewDrawn);  // ANTI-VACUITY: the inset really left
+    CHECK(capture.all().size() == 2U);                     // a Cube is no Camera: nothing to refuse
+    app.selection().set(mainCamera);
+    e62Ticks(app, 3);
+    CHECK(viewport.hudRecord().cameraPreviewDrawn);
+    {
+        const std::vector<std::string> lines = capture.all();
+        REQUIRE(lines.size() == 3U);
+        CHECK(lines[2].find("near plane") != std::string::npos);
+    }
+
     app.requestQuit();
     CHECK(app.tick() == false);
 }
