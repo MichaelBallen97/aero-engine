@@ -69,17 +69,33 @@ ViewportHudLayout viewportHudLayout(Vec2 imageMin, Vec2 imageMax, const Viewport
     out.chip = HudRect{areaMin, Vec2{areaMin.x + chip.x, areaMin.y + chip.y}, false};
     out.chip.shown = keep(out.chip);
 
+    // 1b. The camera inset (task F.1.5, D1): bottom edge, left of the widget's claimed square; after the chip,
+    //     before everything else.
+    const float imageWidth = imageMax.x - imageMin.x;  // finite and positive: `usable` above
+    const float insetWidth =
+        std::clamp(imageWidth * CAMERA_PREVIEW_WIDTH_FRACTION, EDITOR_THEME.panels.cameraPreviewMinWidth * s,
+                   EDITOR_THEME.panels.cameraPreviewMaxWidth * s);
+    const float aspect = inputs.cameraPreviewAspect;
+    const float insetHeight = (std::isfinite(aspect) && aspect > 0.0F) ? insetWidth / aspect : 0.0F;
+    const float insetRight = (axisMax.x > axisMin.x) ? axisMin.x - gap : areaMax.x;
+    out.cameraPreview =
+        HudRect{Vec2{insetRight - insetWidth, areaMax.y - insetHeight}, Vec2{insetRight, areaMax.y}, false};
+    out.cameraPreview.shown =
+        inputs.cameraPreview && keep(out.cameraPreview) && !overlapsShown(out.cameraPreview, out.chip);
+
     // 2. Bottom-left: the fly chip while flying, else the two hints, hudGap apart.
     if (inputs.flying) {
         const Vec2 fly = usableSize(inputs.flyChipSize);
         out.flyChip = HudRect{Vec2{areaMin.x, areaMax.y - fly.y}, Vec2{areaMin.x + fly.x, areaMax.y}, false};
-        out.flyChip.shown = keep(out.flyChip) && !overlapsShown(out.flyChip, out.chip);
+        out.flyChip.shown = keep(out.flyChip) && !overlapsShown(out.flyChip, out.chip) &&
+                            !overlapsShown(out.flyChip, out.cameraPreview);
     }
     float x = areaMin.x;
     for (std::size_t i = 0; i < out.hints.size(); ++i) {
         const Vec2 size = usableSize(inputs.hintSizes[i]);
         out.hints[i] = HudRect{Vec2{x, areaMax.y - size.y}, Vec2{x + size.x, areaMax.y}, false};
-        out.hints[i].shown = !inputs.flying && keep(out.hints[i]) && !overlapsShown(out.hints[i], out.chip);
+        out.hints[i].shown = !inputs.flying && keep(out.hints[i]) && !overlapsShown(out.hints[i], out.chip) &&
+                             !overlapsShown(out.hints[i], out.cameraPreview);
         x = out.hints[i].max.x + gap;
     }
 
@@ -90,13 +106,13 @@ ViewportHudLayout viewportHudLayout(Vec2 imageMin, Vec2 imageMax, const Viewport
     out.stats = HudRect{Vec2{areaMax.x - width, areaMin.y}, Vec2{areaMax.x, areaMin.y + height}, false};
     out.stats.shown = inputs.statsVisible && keep(out.stats) && !overlapsShown(out.stats, out.chip) &&
                       !overlapsShown(out.stats, out.flyChip) && !overlapsShown(out.stats, out.hints[0]) &&
-                      !overlapsShown(out.stats, out.hints[1]);
+                      !overlapsShown(out.stats, out.hints[1]) && !overlapsShown(out.stats, out.cameraPreview);
     return out;
 }
 
 bool hudOwnsPoint(const ViewportHudLayout& layout, Vec2 point) noexcept {
     return owns(layout.chip, point) || owns(layout.stats, point) || owns(layout.hints[0], point) ||
-           owns(layout.hints[1], point) || owns(layout.flyChip, point);
+           owns(layout.hints[1], point) || owns(layout.flyChip, point) || owns(layout.cameraPreview, point);
 }
 
 float viewAxisCircleRadius(float uiScale) noexcept {
@@ -215,6 +231,10 @@ void beginViewportHudRecordFrame(ViewportHudRecord& record) noexcept {
     record.viewAxisPainted = ViewAxisPaintOrder{};
     record.viewAxisLines = {};
     record.viewAxisLineCount = 0;
+    record.cameraPreviewMin = Vec2{};
+    record.cameraPreviewMax = Vec2{};
+    record.cameraPreviewUvMax = Vec2{};
+    record.cameraPreviewDrawn = false;  // drawHud re-fills these only on a frame it hands the inset to ImGui
     record.viewOptionsMin = Vec2{};
     record.viewOptionsMax = Vec2{};  // drawViewOptions re-fills these only on a frame the popover is shown
 }

@@ -45,6 +45,9 @@ using engine::World;
 namespace ed = engine::editor;
 namespace rd = engine::render;
 
+// The drawn extent's width over its height, as renderScene hands it on (task F.1.5).
+constexpr float GIZMO_ASPECT = 1.5F;
+
 constexpr std::string_view VIEWPORT_GIZMOS_SOURCE_PATH = AERO_EDITOR_SRC_DIR "/viewport_gizmos.cpp";
 constexpr std::string_view VIEWPORT_GIZMOS_HEADER_PATH =
     AERO_EDITOR_SRC_DIR "/../include/aero/editor/viewport_gizmos.hpp";
@@ -139,7 +142,7 @@ TEST_CASE("viewport gizmos: an empty world emits nothing at all (VG1)") {
     const World world;
     rd::DebugDrawBatch batch = roomyBatch();
     ed::ViewportGizmoScratch scratch;
-    const ed::ViewportGizmoCounts counts = ed::emitViewportGizmos(world, {}, scratch, batch);
+    const ed::ViewportGizmoCounts counts = ed::emitViewportGizmos(world, {}, GIZMO_ASPECT, scratch, batch);
     CHECK(counts == ed::ViewportGizmoCounts{});
     CHECK(batch.empty());
 }
@@ -159,7 +162,7 @@ TEST_CASE("viewport gizmos: one icon per icon-carrying entity, at the caller's s
     ed::ViewportGizmoScratch scratch;
     constexpr float SIZE_PIXELS = 33.0F;
     const ed::ViewportGizmoCounts counts =
-        ed::emitViewportGizmos(world, {.iconSizePixels = SIZE_PIXELS}, scratch, batch);
+        ed::emitViewportGizmos(world, {.iconSizePixels = SIZE_PIXELS}, GIZMO_ASPECT, scratch, batch);
 
     CHECK(counts.icons == 4U);
     CHECK(counts.iconsDropped == 0U);
@@ -189,7 +192,7 @@ TEST_CASE("viewport gizmos: nothing selected means zero gizmo lines (VG3)") {
 
     rd::DebugDrawBatch batch = roomyBatch();
     ed::ViewportGizmoScratch scratch;
-    const ed::ViewportGizmoCounts none = ed::emitViewportGizmos(world, {}, scratch, batch);
+    const ed::ViewportGizmoCounts none = ed::emitViewportGizmos(world, {}, GIZMO_ASPECT, scratch, batch);
     CHECK(none.gizmoLines == 0U);
     CHECK(none.gizmoEntities == 0U);
     CHECK(batch.lineCount() == 0U);
@@ -198,13 +201,13 @@ TEST_CASE("viewport gizmos: nothing selected means zero gizmo lines (VG3)") {
     rd::DebugDrawBatch selectedBatch = roomyBatch();
     const std::array<Entity, 1> selection{point};
     const ed::ViewportGizmoCounts some =
-        ed::emitViewportGizmos(world, {.selected = selection, .primary = point}, scratch, selectedBatch);
+        ed::emitViewportGizmos(world, {.selected = selection, .primary = point}, GIZMO_ASPECT, scratch, selectedBatch);
     CHECK(some.gizmoLines == 3U * rd::LIGHT_GIZMO_CIRCLE_SEGMENTS);
     CHECK(some.gizmoEntities == 1U);
     CHECK(selectedBatch.lineCount() == some.gizmoLines);
 }
 
-TEST_CASE("viewport gizmos: each light kind draws its own shape and a Camera draws none (VG4)") {
+TEST_CASE("viewport gizmos: each light kind draws its own shape and a selected Camera its frustum (VG4)") {
     World world;
     const Entity directional = seedLight(world, Vec3::zero());
     world.add<DirectionalLight>(directional, DirectionalLight{});
@@ -220,7 +223,7 @@ TEST_CASE("viewport gizmos: each light kind draws its own shape and a Camera dra
         rd::DebugDrawBatch batch = roomyBatch();
         const std::array<Entity, 1> selection{e};
         const ed::ViewportGizmoCounts counts =
-            ed::emitViewportGizmos(world, {.selected = selection, .primary = e}, scratch, batch);
+            ed::emitViewportGizmos(world, {.selected = selection, .primary = e}, GIZMO_ASPECT, scratch, batch);
         CHECK(batch.lineCount() == counts.gizmoLines);
         return counts;
     };
@@ -234,9 +237,10 @@ TEST_CASE("viewport gizmos: each light kind draws its own shape and a Camera dra
     const ed::ViewportGizmoCounts spotCounts = linesFor(spot);
     CHECK(spotCounts.gizmoLines == (2U * rd::LIGHT_GIZMO_CIRCLE_SEGMENTS) + rd::LIGHT_GIZMO_SPOT_RIM_RAYS);
 
+    // task F.1.5: a selected Camera draws its frustum, twelve lines, and still draws its icon.
     const ed::ViewportGizmoCounts cameraCounts = linesFor(camera);
-    CHECK(cameraCounts.gizmoLines == 0U);
-    CHECK(cameraCounts.gizmoEntities == 0U);
+    CHECK(cameraCounts.gizmoLines == rd::CAMERA_FRUSTUM_LINES);
+    CHECK(cameraCounts.gizmoEntities == 1U);
     CHECK(cameraCounts.icons == 4U);  // it still draws its icon, and so do the other three
 }
 
@@ -261,7 +265,7 @@ TEST_CASE("viewport gizmos: the four tints, read back off the batch and matched 
     const ed::ViewportGizmoTints tints{};
     const ed::ViewportGizmoParams params{
         .selected = selection, .primary = primary, .activeDirectional = active, .tints = tints};
-    (void)ed::emitViewportGizmos(world, params, scratch, batch);
+    (void)ed::emitViewportGizmos(world, params, GIZMO_ASPECT, scratch, batch);
 
     const rd::DebugBillboard* const pointIcon = iconFor(batch, ed::ViewportIconKind::PointLight);
     const rd::DebugBillboard* const spotIcon = iconFor(batch, ed::ViewportIconKind::SpotLight);
@@ -303,7 +307,8 @@ TEST_CASE("viewport gizmos: naming the other directional light SWAPS which one i
     // Read the tint back off the billboard whose CENTRE names the entity -- the two share a UV rect.
     const auto tintAt = [&world, &scratch, &tints](Entity active, Vec3 at) {
         rd::DebugDrawBatch batch = roomyBatch();
-        (void)ed::emitViewportGizmos(world, {.activeDirectional = active, .tints = tints}, scratch, batch);
+        (void)ed::emitViewportGizmos(world, {.activeDirectional = active, .tints = tints}, GIZMO_ASPECT, scratch,
+                                     batch);
         for (const rd::DebugBillboard& b : batch.billboards(rd::DebugDepth::Overlay)) {
             if (b.center == at) {
                 return rgbaOf(b.rgba);
@@ -327,7 +332,7 @@ TEST_CASE("viewport gizmos: an INVALID activeDirectional mutes nothing (VG7)") {
     rd::DebugDrawBatch batch = roomyBatch();
     ed::ViewportGizmoScratch scratch;
     const ed::ViewportGizmoTints tints{};
-    (void)ed::emitViewportGizmos(world, {.activeDirectional = Entity{}, .tints = tints}, scratch, batch);
+    (void)ed::emitViewportGizmos(world, {.activeDirectional = Entity{}, .tints = tints}, GIZMO_ASPECT, scratch, batch);
 
     std::size_t muted = 0;
     std::size_t bright = 0;
@@ -356,7 +361,7 @@ TEST_CASE("viewport gizmos: selection BEATS muting, in both selected roles (VG8)
         rd::DebugDrawBatch batch = roomyBatch();
         const ed::ViewportGizmoParams params{
             .selected = selection, .primary = primary, .activeDirectional = active, .tints = tints};
-        (void)ed::emitViewportGizmos(world, params, scratch, batch);
+        (void)ed::emitViewportGizmos(world, params, GIZMO_ASPECT, scratch, batch);
         for (const rd::DebugBillboard& b : batch.billboards(rd::DebugDepth::Overlay)) {
             if (b.center == Vec3{1.0F, 0.0F, 0.0F}) {
                 return rgbaOf(b.rgba);
@@ -388,7 +393,7 @@ TEST_CASE("viewport gizmos: entityCap truncates in SELECTION order and reports t
     ed::ViewportGizmoScratch scratch;
     constexpr std::uint32_t CAP = 4;
     const ed::ViewportGizmoCounts counts =
-        ed::emitViewportGizmos(world, {.selected = selection, .entityCap = CAP}, scratch, batch);
+        ed::emitViewportGizmos(world, {.selected = selection, .entityCap = CAP}, GIZMO_ASPECT, scratch, batch);
     CHECK(counts.gizmoEntities == CAP);
     CHECK(counts.skippedOverCap == 5U);
     CHECK(counts.gizmoLines == CAP * 3U * rd::LIGHT_GIZMO_CIRCLE_SEGMENTS);
@@ -418,7 +423,7 @@ TEST_CASE("viewport gizmos: a dead or null handle in the selection consumes no c
     ed::ViewportGizmoScratch scratch;
     const std::array<Entity, 3> selection{doomed, Entity{}, alive};
     const ed::ViewportGizmoCounts counts =
-        ed::emitViewportGizmos(world, {.selected = selection, .entityCap = 1U}, scratch, batch);
+        ed::emitViewportGizmos(world, {.selected = selection, .entityCap = 1U}, GIZMO_ASPECT, scratch, batch);
     // The dead and the null handle are skipped SILENTLY, so `alive` still fits under a cap of one.
     CHECK(counts.gizmoEntities == 1U);
     CHECK(counts.skippedOverCap == 0U);
@@ -436,7 +441,7 @@ TEST_CASE("viewport gizmos: a Transform-less light sits at the origin and aims d
     ed::ViewportGizmoScratch scratch;
     const std::array<Entity, 1> selection{spot};
     const ed::ViewportGizmoCounts counts =
-        ed::emitViewportGizmos(world, {.selected = selection, .primary = spot}, scratch, batch);
+        ed::emitViewportGizmos(world, {.selected = selection, .primary = spot}, GIZMO_ASPECT, scratch, batch);
 
     const rd::DebugBillboard* const icon = iconFor(batch, ed::ViewportIconKind::SpotLight);
     REQUIRE(icon != nullptr);
@@ -465,7 +470,7 @@ TEST_CASE("viewport gizmos: a full billboard budget is COUNTED, on both counters
 
     rd::DebugDrawBatch batch{rd::DebugDrawBudget{.maxBillboards = 2}};
     ed::ViewportGizmoScratch scratch;
-    const ed::ViewportGizmoCounts counts = ed::emitViewportGizmos(world, {}, scratch, batch);
+    const ed::ViewportGizmoCounts counts = ed::emitViewportGizmos(world, {}, GIZMO_ASPECT, scratch, batch);
     // READ BOTH NUMBERS -- the counts struct and the batch -- so a hand-maintained counter cannot
     // drift from the thing it claims to describe.
     CHECK(counts.icons == 2U);
@@ -527,16 +532,16 @@ TEST_CASE("viewport gizmos: emitViewportGizmos emits NO log record on any path (
     const std::array<Entity, 5> selection{directional, spot, point, camera, doomed};
     {
         rd::DebugDrawBatch batch = roomyBatch();
-        (void)ed::emitViewportGizmos(world, {.selected = selection, .primary = spot}, scratch, batch);
+        (void)ed::emitViewportGizmos(world, {.selected = selection, .primary = spot}, GIZMO_ASPECT, scratch, batch);
     }
     {
         rd::DebugDrawBatch tiny{rd::DebugDrawBudget{.maxLines = 1, .maxBillboards = 1}};
-        (void)ed::emitViewportGizmos(world, {.selected = selection, .entityCap = 1U}, scratch, tiny);
+        (void)ed::emitViewportGizmos(world, {.selected = selection, .entityCap = 1U}, GIZMO_ASPECT, scratch, tiny);
     }
     {
         const World empty;
         rd::DebugDrawBatch batch = roomyBatch();
-        (void)ed::emitViewportGizmos(empty, {}, scratch, batch);
+        (void)ed::emitViewportGizmos(empty, {}, GIZMO_ASPECT, scratch, batch);
     }
     scope.sink()->take(records);
     CHECK(records.empty());
@@ -574,18 +579,18 @@ TEST_CASE("viewport gizmos: the scratch is reused without growth and never leaks
     const ed::ViewportGizmoParams secondParams{.selected = selectSecond, .primary = second, .tints = tints};
 
     rd::DebugDrawBatch warm = roomyBatch();
-    (void)ed::emitViewportGizmos(world, firstParams, scratch, warm);
+    (void)ed::emitViewportGizmos(world, firstParams, GIZMO_ASPECT, scratch, warm);
     const std::size_t capacityAfterWarmUp = scratch.selectedIndices.capacity();
     for (int i = 0; i < 10; ++i) {
         rd::DebugDrawBatch batch = roomyBatch();
-        (void)ed::emitViewportGizmos(world, firstParams, scratch, batch);
+        (void)ed::emitViewportGizmos(world, firstParams, GIZMO_ASPECT, scratch, batch);
     }
     CHECK(scratch.selectedIndices.capacity() == capacityAfterWarmUp);
 
     // A STALE scratch must not leak into the next call: assert the TINTS, not merely the counts --
     // the membership set is exactly what decides which icon is amber.
     rd::DebugDrawBatch batch = roomyBatch();
-    (void)ed::emitViewportGizmos(world, secondParams, scratch, batch);
+    (void)ed::emitViewportGizmos(world, secondParams, GIZMO_ASPECT, scratch, batch);
     for (const rd::DebugBillboard& b : batch.billboards(rd::DebugDepth::Overlay)) {
         if (b.center == Vec3{-1.0F, 0.0F, 0.0F}) {
             CHECK(rgbaOf(b.rgba) == packedOf(tints.unselected));
@@ -620,7 +625,7 @@ TEST_CASE("viewport gizmos: a non-finite world origin draws nothing and is NOT a
     ed::ViewportGizmoScratch scratch;
     const std::array<Entity, 1> selection{broken};
     const ed::ViewportGizmoCounts counts =
-        ed::emitViewportGizmos(world, {.selected = selection, .primary = broken}, scratch, batch);
+        ed::emitViewportGizmos(world, {.selected = selection, .primary = broken}, GIZMO_ASPECT, scratch, batch);
 
     // THE ICON HALF: skipped, and counted NOWHERE -- neither as an icon nor as a drop.
     CHECK(iconFor(batch, ed::ViewportIconKind::PointLight) == nullptr);
@@ -642,4 +647,195 @@ TEST_CASE("viewport gizmos: a non-finite world origin draws nothing and is NOT a
     CHECK(icon->center == Vec3{2.0F, 0.0F, 0.0F});
     CHECK(counts.icons == 1U);
     CHECK(batch.billboardCount() == 1U);
+}
+
+namespace {
+
+// The eight corners of a Camera at translation (ox, 2, 3) with fov pi/2, near 1, far 4 at aspect 2: the near
+// rectangle at depth 1 with half extents (2, 1) and the far one at depth 4 with (8, 4). Compared to 1e-5
+// relative to the coordinate, because the emitter goes through sin / cos rather than tan.
+[[nodiscard]] std::array<Vec3, 8> cornersAt(float originX) {
+    std::array<Vec3, 8> out{};
+    for (std::size_t i = 0; i < 8U; ++i) {
+        const bool far = (i & 4U) != 0U;
+        const float sx = (i & 1U) != 0U ? 1.0F : -1.0F;
+        const float sy = (i & 2U) != 0U ? 1.0F : -1.0F;
+        out[i] = Vec3{originX + (sx * (far ? 8.0F : 2.0F)), 2.0F + (sy * (far ? 4.0F : 1.0F)), far ? -1.0F : 2.0F};
+    }
+    return out;
+}
+
+[[nodiscard]] bool nearCoord(float actual, float expected) {
+    return std::fabs(actual - expected) <= 1e-5F * std::max(1.0F, std::fabs(expected));
+}
+
+[[nodiscard]] bool isCorner(Vec3 point, const std::array<Vec3, 8>& corners) {
+    return std::any_of(corners.begin(), corners.end(), [point](Vec3 c) {
+        return nearCoord(point.x, c.x) && nearCoord(point.y, c.y) && nearCoord(point.z, c.z);
+    });
+}
+
+constexpr std::uint32_t FRUSTUM_FIXTURE_FAR = 4U;
+
+[[nodiscard]] Camera frustumFixtureCamera() {
+    return Camera{
+        .fovYRadians = engine::HALF_PI, .nearPlane = 1.0F, .farPlane = static_cast<float>(FRUSTUM_FIXTURE_FAR)};
+}
+
+}  // namespace
+
+TEST_CASE(
+    "viewport gizmos: a selected Camera's frustum takes its entity's tint, in Overlay, and only for the "
+    "selected (task F.1.5, VG18)") {
+    World world;
+    // 100 units apart, so a vertex names its own Camera by x: a default frustum reaches only 8.7 sideways.
+    const Entity a = seedLight(world, Vec3{0.0F, 0.0F, 0.0F});
+    world.add<Camera>(a, Camera{});
+    const Entity b = seedLight(world, Vec3{100.0F, 0.0F, 0.0F});
+    world.add<Camera>(b, Camera{});
+    const Entity c = seedLight(world, Vec3{200.0F, 0.0F, 0.0F});
+    world.add<Camera>(c, Camera{});
+
+    rd::DebugDrawBatch batch = roomyBatch();
+    ed::ViewportGizmoScratch scratch;
+    const ed::ViewportGizmoTints tints{};
+    const std::array<Entity, 2> selection{a, b};
+    const ed::ViewportGizmoCounts counts = ed::emitViewportGizmos(
+        world, {.selected = selection, .primary = a, .tints = tints}, GIZMO_ASPECT, scratch, batch);
+
+    CHECK(counts.gizmoLines == 2U * rd::CAMERA_FRUSTUM_LINES);
+    CHECK(counts.gizmoEntities == 2U);
+    CHECK(batch.lineCount() == 2U * rd::CAMERA_FRUSTUM_LINES);
+    CHECK(batch.lineCount(rd::DebugDepth::Overlay) == 2U * rd::CAMERA_FRUSTUM_LINES);
+    CHECK(batch.lineCount(rd::DebugDepth::Tested) == 0U);
+
+    std::size_t onA = 0;
+    std::size_t onB = 0;
+    std::size_t elsewhere = 0;
+    for (const rd::DebugLineVertex& v : batch.lineVertices(rd::DebugDepth::Overlay)) {
+        if (std::fabs(v.position.x) < 30.0F) {
+            ++onA;
+            CHECK(rgbaOf(v.rgba) == packedOf(tints.primarySelected));
+        } else if (std::fabs(v.position.x - 100.0F) < 30.0F) {
+            ++onB;
+            CHECK(rgbaOf(v.rgba) == packedOf(tints.secondarySelected));
+        } else {
+            ++elsewhere;  // the unselected third Camera would land here
+        }
+    }
+    CHECK(onA == 2U * rd::CAMERA_FRUSTUM_LINES);
+    CHECK(onB == 2U * rd::CAMERA_FRUSTUM_LINES);
+    CHECK(elsewhere == 0U);
+}
+
+TEST_CASE("viewport gizmos: the frustum follows the world pose and the caller's aspect (task F.1.5, VG19)") {
+    const auto emittedCorners = [](const World& world, Entity camera, float aspect) {
+        rd::DebugDrawBatch batch = roomyBatch();
+        ed::ViewportGizmoScratch scratch;
+        const std::array<Entity, 1> selection{camera};
+        const ed::ViewportGizmoCounts counts =
+            ed::emitViewportGizmos(world, {.selected = selection, .primary = camera}, aspect, scratch, batch);
+        REQUIRE(counts.gizmoLines == rd::CAMERA_FRUSTUM_LINES);
+        const std::span<const rd::DebugLineVertex> verts = batch.lineVertices(rd::DebugDepth::Overlay);
+        return std::vector<rd::DebugLineVertex>{verts.begin(), verts.end()};
+    };
+    const auto everyEndpointIsACorner = [](const std::vector<rd::DebugLineVertex>& verts,
+                                           const std::array<Vec3, 8>& corners) {
+        REQUIRE(verts.size() == 2U * rd::CAMERA_FRUSTUM_LINES);
+        for (const rd::DebugLineVertex& v : verts) {
+            CHECK(isCorner(v.position, corners));
+        }
+        // And every corner is used: three endpoints each (two rectangle edges and one join).
+        for (const Vec3 corner : corners) {
+            const auto uses = std::count_if(verts.begin(), verts.end(), [&corner](const rd::DebugLineVertex& v) {
+                return nearCoord(v.position.x, corner.x) && nearCoord(v.position.y, corner.y) &&
+                       nearCoord(v.position.z, corner.z);
+            });
+            CHECK(uses == 3);
+        }
+    };
+
+    SUBCASE("a root camera, at the aspect the caller passes") {
+        World world;
+        const Entity camera = seedLight(world, Vec3{1.0F, 2.0F, 3.0F});
+        world.add<Camera>(camera, frustumFixtureCamera());
+        everyEndpointIsACorner(emittedCorners(world, camera, 2.0F), cornersAt(1.0F));
+    }
+    SUBCASE("a parented camera sits at its WORLD pose, not its local one") {
+        World world;
+        const Entity parent = seedLight(world, Vec3{10.0F, 0.0F, 0.0F});
+        const Entity camera = seedLight(world, Vec3{1.0F, 2.0F, 3.0F});
+        REQUIRE(world.setParent(camera, parent));
+        world.add<Camera>(camera, frustumFixtureCamera());
+        everyEndpointIsACorner(emittedCorners(world, camera, 2.0F), cornersAt(11.0F));
+    }
+}
+
+TEST_CASE(
+    "viewport gizmos: a Camera that cannot be drawn emits no frustum, keeps its icon and logs nothing "
+    "(task F.1.5, VG20)") {
+    const LogFixture fixture;  // declared FIRST: destructs LAST, after the LogSinkScope
+    const ed::LogSinkScope scope;
+    std::vector<ed::LogEntry> records;
+
+    World world;
+    const Entity camera = seedLight(world, Vec3::zero());
+    world.add<Camera>(camera, Camera{});
+    ed::ViewportGizmoScratch scratch;
+    const std::array<Entity, 1> selection{camera};
+
+    float aspect = GIZMO_ASPECT;
+    SUBCASE("a near plane of zero") { world.get<Camera>(camera)->nearPlane = 0.0F; }
+    SUBCASE("an aspect of zero") { aspect = 0.0F; }
+
+    rd::DebugDrawBatch batch = roomyBatch();
+    const ed::ViewportGizmoCounts counts =
+        ed::emitViewportGizmos(world, {.selected = selection, .primary = camera}, aspect, scratch, batch);
+    CHECK(counts.gizmoLines == 0U);
+    CHECK(counts.gizmoEntities == 0U);
+    CHECK(counts.icons == 1U);  // the refusal never hides the icon
+    CHECK(batch.lineCount() == 0U);
+    CHECK(batch.rejectedLines() == 0U);
+    scope.sink()->take(records);
+    CHECK(records.empty());
+}
+
+TEST_CASE(
+    "viewport gizmos: a light that also carries a Camera draws both, within the line budget "
+    "(task F.1.5, VG21)") {
+    SUBCASE("one entity") {
+        World world;
+        const Entity e = seedLight(world, Vec3::zero());
+        world.add<PointLight>(e, PointLight{});
+        world.add<Camera>(e, Camera{});
+        rd::DebugDrawBatch batch = roomyBatch();
+        ed::ViewportGizmoScratch scratch;
+        const std::array<Entity, 1> selection{e};
+        const ed::ViewportGizmoCounts counts =
+            ed::emitViewportGizmos(world, {.selected = selection, .primary = e}, GIZMO_ASPECT, scratch, batch);
+        CHECK(counts.gizmoLines == (3U * rd::LIGHT_GIZMO_CIRCLE_SEGMENTS) + rd::CAMERA_FRUSTUM_LINES);
+        CHECK(counts.gizmoEntities == 1U);
+    }
+    SUBCASE("the cap's worth of such entities, after a full grid, drops nothing") {
+        World world;
+        std::vector<Entity> selection;
+        const auto cap = static_cast<std::uint32_t>(ed::MAX_HIGHLIGHTED_ENTITIES);
+        for (std::uint32_t i = 0; i < cap; ++i) {
+            const Entity e = seedLight(world, Vec3{static_cast<float>(i), 0.0F, 0.0F});
+            world.add<PointLight>(e, PointLight{});
+            world.add<Camera>(e, Camera{});
+            selection.push_back(e);
+        }
+        rd::DebugDrawBatch batch = roomyBatch();
+        for (std::uint32_t i = 0; i < rd::DEBUG_GRID_MAX_LINES; ++i) {
+            REQUIRE(
+                batch.line(Vec3::zero(), Vec3{1.0F, 0.0F, 0.0F}, Vec4{1.0F, 1.0F, 1.0F, 1.0F}, rd::DebugDepth::Tested));
+        }
+        ed::ViewportGizmoScratch scratch;
+        const ed::ViewportGizmoCounts counts = ed::emitViewportGizmos(
+            world, {.selected = selection, .primary = selection.front()}, GIZMO_ASPECT, scratch, batch);
+        CHECK(batch.droppedLines() == 0U);
+        CHECK(counts.gizmoLines == cap * ((3U * rd::LIGHT_GIZMO_CIRCLE_SEGMENTS) + rd::CAMERA_FRUSTUM_LINES));
+        CHECK(counts.gizmoEntities == cap);
+    }
 }

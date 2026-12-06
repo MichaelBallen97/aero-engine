@@ -26,6 +26,8 @@ struct HudRect {
 };
 // What the panel MEASURED, in points: the view chip, the stats card's content (its height is the layout's), the two
 // hint chips, the fly-speed chip; and what it knows.
+// T7: the camera inset's width is a quarter of the image's width (a power of two, so the product is exact).
+inline constexpr float CAMERA_PREVIEW_WIDTH_FRACTION = 0.25F;
 struct ViewportHudInputs {
     Vec2 chipSize{};
     Vec2 statsContentSize{};
@@ -35,26 +37,37 @@ struct ViewportHudInputs {
     bool flying = false;
     bool viewAxisVisible = true;
     std::size_t statsRows = 0;
+    bool cameraPreview = false;  // the inset is wanted: Gizmos on, Edit, a live Camera primary, the chain not failed
+    // The main drawn extent's width / height; not finite or not positive lays out an empty, hidden rect.
+    float cameraPreviewAspect = 0.0F;
 };
 struct ViewportHudLayout {
     HudRect chip{};
     HudRect stats{};
     std::array<HudRect, 2> hints{};
     HudRect flyChip{};
+    HudRect cameraPreview{};
     friend constexpr bool operator==(const ViewportHudLayout&, const ViewportHudLayout&) = default;
 };
 // Every rect hudInset x uiScale in from the image: the chip top-left, the stats card top-right, the hints (or, while
 // flying, the fly chip) bottom-left, hudGap apart. The stats card is sized by the LAYOUT -- width
 // max(statsCardWidth x s, statsContentSize.x), height statsCardHeightDp(theme, statsRows) x s -- so it never moves
 // when a value changes width.
-// PRIORITY, which IS the drop order when the image shrinks: the chip is placed first, the hints next, the stats card
-// last; a rect is shown only when it fits inside the inset image and overlaps neither a SHOWN rect placed before it
-// nor the view-axis widget's circle (viewAxisCircleRect at the same scale, when the widget is visible -- the circle is
-// drawn last, over the HUD). A non-finite or empty image shows nothing; a bad scale is 1.
+// The camera inset (task F.1.5, D1): width clamp(imageWidth x CAMERA_PREVIEW_WIDTH_FRACTION, cameraPreviewMinWidth x s,
+// cameraPreviewMaxWidth x s), height width / cameraPreviewAspect, its bottom on the inset area's bottom edge, its right
+// edge hudGap x s left of viewAxisCircleRect, or on the inset area's right edge when that box is degenerate (the widget
+// is off, or the image is under 140 points). Its geometry is computed whatever `cameraPreview` says; it is SHOWN only
+// when wanted and kept by the test every rect takes, clear of the shown chip.
+// PRIORITY, which IS the drop order when the image shrinks: the chip is placed first, the inset next, the hints or the
+// fly chip after it, the stats card last; each of the last three also yields to a shown inset; a rect is shown only
+// when it fits inside the inset image and overlaps neither a SHOWN rect placed before it nor the view-axis widget's
+// circle (viewAxisCircleRect at the same scale, when the widget is visible -- the circle is drawn last, over the HUD).
+// A non-finite or empty image shows nothing; a bad scale is 1.
 [[nodiscard]] ViewportHudLayout viewportHudLayout(Vec2 imageMin, Vec2 imageMax, const ViewportHudInputs& inputs,
                                                   float uiScale) noexcept;
-// True when `point` lies in a SHOWN rect, half-open (max excluded); a NaN point is owned by nothing. A FREE function:
-// ViewportPanel calls it on the layout latched at its last draw and gains no wrapper member (D9).
+// True when `point` lies in a SHOWN rect (the chip, the stats card, the hints, the fly chip, the camera inset),
+// half-open (max excluded); a NaN point is owned by nothing. A FREE function: ViewportPanel calls it on the layout
+// latched at its last draw and gains no wrapper member (D9).
 [[nodiscard]] bool hudOwnsPoint(const ViewportHudLayout& layout, Vec2 point) noexcept;
 // The circle the view-axis balls sit in: VIEW_AXIS_HALF_EXTENT_POINTS + viewAxisCircleGap, times the scale (43 at 1).
 [[nodiscard]] float viewAxisCircleRadius(float uiScale) noexcept;
@@ -143,6 +156,12 @@ struct ViewportHudRecord {
     ViewAxisPaintOrder viewAxisPainted{};
     std::array<ViewAxisLine, VIEW_AXIS_MAX_LINES> viewAxisLines{};
     std::size_t viewAxisLineCount = 0;
+    // The camera inset as handed to the draw list's image call: the rect, the UV's far corner, and whether it was
+    // drawn. Zeroed by beginViewportHudRecordFrame, filled by drawHud only on a frame it hands the inset to ImGui.
+    Vec2 cameraPreviewMin{};
+    Vec2 cameraPreviewMax{};
+    Vec2 cameraPreviewUvMax{};
+    bool cameraPreviewDrawn = false;
     // The View popover's window rect (GetWindowPos, + GetWindowSize) on a frame it is SHOWN. Zero while it is closed
     // and on an opening's appearing frame, which ImGui hides and auto-fits from zero content (imgui.cpp:8098-8107).
     Vec2 viewOptionsMin{};

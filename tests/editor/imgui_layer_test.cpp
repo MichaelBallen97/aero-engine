@@ -65,9 +65,11 @@
 #include <aero/platform/platform.hpp>
 #include <aero/reflect/material_format.hpp>  // task 3.4.2: MaterialDocument, named directly (I84)
 #include <aero/render/debug_grid.hpp>        // task E.5.2 (I254): debugGridDepthNudge
+#include <aero/render/light_gizmo.hpp>       // task F.1.5 (I459): CAMERA_FRUSTUM_LINES
 #include <aero/render/mesh.hpp>              // task E.5.2 (I248, I249): PrimitiveId
 #include <aero/render/render_target.hpp>     // task E.4.5: the thumbnail target's extents (I237/I238)
 #include <aero/rhi/device.hpp>
+#include <aero/scene/camera.hpp>         // task F.1.5 (I465): projectionMatrix
 #include <aero/scene/mesh_renderer.hpp>  // task F.1.1 (I435)
 #include <aero/scene/scene.hpp>
 #include <aero/scene/transform.hpp>  // task F.1.1 (I435): worldMatrix
@@ -11489,6 +11491,56 @@ TEST_CASE("editor: the selection-outline wiring's three source-text invariants h
         // ...and `texId` is derived from target->colorTexture() and from nothing else.
         const std::size_t nativeAt = soleLineContaining(code, "NativeDeviceAccessor::texture(*device,");
         CHECK(code[nativeAt].find("target->colorTexture()") != std::string::npos);
+    }
+    SUBCASE("(d) the camera inset's texture is prepared, read and drawn in that order, and resized nowhere else") {
+        // task F.1.5. The inset is drawn with AddImage, and its handle is read inside camera_preview.cpp, so (c)'s
+        // ImGui::Image roster cannot see this second texture. The same defect class stands: a resize that lands after
+        // ImGui recorded the id frees a texture it will still bind, on Vulkan and D3D12 and not on Metal.
+        const std::size_t hudAt = soleLineContaining(code, "void ViewportPanel::drawHud(");
+        std::size_t hudEnd = hudAt + 1U;
+        while (hudEnd < code.size() && (code[hudEnd].empty() || code[hudEnd][0] != '}')) {
+            ++hudEnd;
+        }
+        const std::size_t prepareAt = soleLineContaining(code, "cameraPreview.prepare(");
+        const std::size_t handleAt = soleLineContaining(code, "cameraPreview.nativeColorTexture()");
+        const std::size_t drawAt = soleLineContaining(code, "AddImage(");
+        CHECK(prepareAt < handleAt);
+        CHECK(handleAt < drawAt);
+        CHECK(prepareAt > hudAt);
+        CHECK(drawAt < hudEnd);  // all three inside drawHud, the draw walk's own call
+        CHECK(code[soleLineContaining(code, "NativeDeviceAccessor::texture(*device,")].find("target->colorTexture()") !=
+              std::string::npos);  // still sole: the inset's read is in the new TU
+
+        const std::vector<std::string> previewCode = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/camera_preview.cpp");
+        REQUIRE_FALSE(previewCode.empty());
+        const auto ownerOf = [&previewCode](std::size_t index) {
+            std::string owner;
+            for (std::size_t j = index + 1U; j > 0; --j) {
+                const std::string& line = previewCode[j - 1U];
+                const std::size_t at = line.find("CameraPreview::");
+                if (at == std::string::npos || line.find_first_not_of(" \t") != 0) {
+                    continue;
+                }
+                const std::size_t nameStart = at + std::string_view("CameraPreview::").size();
+                const std::size_t paren = line.find('(', nameStart);
+                owner = line.substr(nameStart, paren == std::string::npos ? std::string::npos : paren - nameStart);
+                break;
+            }
+            return owner;
+        };
+        std::vector<std::size_t> resizeLines;
+        for (std::size_t i = 0; i < previewCode.size(); ++i) {
+            if (previewCode[i].find("->resize(") != std::string::npos) {
+                resizeLines.push_back(i);
+            }
+        }
+        REQUIRE(resizeLines.size() == 2U);  // exact: a third resize anywhere reddens here
+        CHECK(ownerOf(resizeLines[0]) == "prepare");
+        CHECK(ownerOf(resizeLines[1]) == "prepare");
+        CHECK(resizeLines[1] == resizeLines[0] + 1U);  // adjacent, one argument: the 1:1 resolve by construction
+        const std::size_t readAt = soleLineContaining(previewCode, "NativeDeviceAccessor::texture(");
+        CHECK(ownerOf(readAt) == "nativeColorTexture");
+        CHECK(previewCode[readAt].find("target->colorTexture()") != std::string::npos);
     }
 }
 
@@ -37088,4 +37140,945 @@ TEST_CASE("editor: a hovered positive ball's line is drawn at the hovered ball's
     app->requestQuit();
     CHECK(app->tick() == false);
     app.reset();
+}
+
+TEST_CASE("editor: a selected Camera draws its frustum, in Edit only and only with Gizmos on (task F.1.5, I459)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "camera frustum i459", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    if (viewport->debugDraw() == nullptr) {
+        // A run-time branch, never an #if: shader tools OFF leaves the viewport Unavailable, with no batch to read.
+        MESSAGE("shader tools OFF: the viewport is Unavailable and draws no frustum");
+        REQUIRE(app->tick());
+        return;
+    }
+    viewport->requestGridEnabled(false);  // the grid pushes lines too, and this case counts lines
+    engine::World& world = app->world();
+    const engine::Entity mainCamera = e62EntityNamed(world, "Main Camera");
+    const engine::Entity cube = e62EntityNamed(world, "Cube");
+    REQUIRE(mainCamera.valid());
+    REQUIRE(cube.valid());
+    const auto linesAfter = [&app, viewport]() {
+        e62Ticks(*app, 2);
+        return viewport->debugDraw()->lastFrameLines();
+    };
+
+    app->selection().set(mainCamera);
+    CHECK(linesAfter() == engine::render::CAMERA_FRUSTUM_LINES);
+
+    viewport->requestGizmosEnabled(false);
+    CHECK(linesAfter() == 0U);
+
+    viewport->requestGizmosEnabled(true);
+    app->selection().set(cube);
+    CHECK(linesAfter() == 0U);  // a Cube has no gizmo
+
+    const engine::Entity second = engine::editor::createEntity(world, {}, "Second Camera");
+    REQUIRE(second.valid());
+    REQUIRE(world.add<engine::Camera>(second, engine::Camera{}) != nullptr);
+    const std::array<engine::Entity, 2> both{mainCamera, second};
+    app->selection().setAll(both);
+    CHECK(linesAfter() == 2U * engine::render::CAMERA_FRUSTUM_LINES);
+
+    app->selection().set(mainCamera);
+    CHECK(linesAfter() == engine::render::CAMERA_FRUSTUM_LINES);  // ANTI-VACUITY: back to one before Play
+
+    app->requestPlayControl(engine::editor::PlayControl::Play);
+    e62Ticks(*app, 2);
+    REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Playing));
+    CHECK(linesAfter() == 0U);  // the game's picture carries no editor chrome
+
+    app->requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(*app, 2);
+    REQUIRE((app->playSession().mode() == engine::editor::PlayMode::Edit));
+    app->selection().set(mainCamera);
+    CHECK(linesAfter() == engine::render::CAMERA_FRUSTUM_LINES);
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+// ---- task F.1.5 (I460-I466): the camera inset -------------------------------------------------------------------
+
+namespace {
+
+// One open editor over a fresh project, for the inset's GPU cases. Members destroy in reverse order, so the app goes
+// first and the context last.
+struct F15Rig {
+    engine::platform::Context ctx;
+    std::optional<engine::platform::Window> window;
+    std::optional<engine::rhi::Device> device;
+    std::optional<engine::editor::EditorApp> app;
+    engine::editor::ViewportPanel* viewport = nullptr;
+};
+
+// False when the case must stop: no platform context or no GPU, each a skip or a failure as AERO_SKIP_OR_FAIL says.
+[[nodiscard]] bool f15OpenRig(F15Rig& rig, const char* title) {
+    if (!rig.ctx.valid()) {
+        if (rhi_test::gpuRequired()) {
+            FAIL("no platform context");
+        }
+        MESSAGE("no platform context");
+        return false;
+    }
+    rig.window = rig.ctx.createWindow({.title = title, .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(rig.window.has_value());
+    rig.device = engine::rhi::Device::create();
+    if (!rig.device) {
+        if (rhi_test::gpuRequired()) {
+            FAIL("no GPU device");
+        }
+        MESSAGE("no GPU device");
+        return false;
+    }
+    rig.app = openPlayApp(*rig.device, *rig.window, rig.ctx, TS);
+    REQUIRE(rig.app.has_value());
+    rig.viewport = dynamic_cast<engine::editor::ViewportPanel*>(rig.app->panels().find("Viewport"));
+    REQUIRE(rig.viewport != nullptr);
+    return true;
+}
+
+[[nodiscard]] engine::Entity f15MainCamera(engine::editor::EditorApp& app) {
+    const engine::Entity camera = e62EntityNamed(app.world(), "Main Camera");
+    REQUIRE(camera.valid());
+    return camera;
+}
+
+// The drawn rect's RGBA8 rows of `target`, the allocation's row stride dropped (E.1.4's margin lesson).
+[[nodiscard]] std::vector<std::uint8_t> f15Readback(engine::rhi::Device& device,
+                                                    const engine::render::RenderTarget& target) {
+    const engine::rhi::Extent2D texture = target.textureExtent();
+    const engine::rhi::Extent2D drawn = target.drawExtent();
+    REQUIRE(drawn.width > 0U);
+    REQUIRE(drawn.height > 0U);
+    std::vector<std::byte> bytes(static_cast<std::size_t>(texture.width) * texture.height * 4U, std::byte{0xAB});
+    REQUIRE(device.readbackTexture(target.colorTexture(), 0U, bytes));
+    std::vector<std::uint8_t> rows;
+    rows.reserve(static_cast<std::size_t>(drawn.width) * drawn.height * 4U);
+    for (std::uint32_t row = 0; row < drawn.height; ++row) {
+        const std::size_t base = static_cast<std::size_t>(row) * texture.width * 4U;
+        for (std::size_t i = 0; i < static_cast<std::size_t>(drawn.width) * 4U; ++i) {
+            rows.push_back(static_cast<std::uint8_t>(bytes[base + i]));
+        }
+    }
+    return rows;
+}
+
+}  // namespace
+
+TEST_CASE(
+    "editor: the camera inset renders once per frame it is drawn, for the primary Camera alone (task F.1.5, I460)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i460")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    engine::World& world = app.world();
+    const engine::Entity mainCamera = f15MainCamera(app);
+    const engine::Entity cube = e62EntityNamed(world, "Cube");
+    const engine::Entity sun = e62EntityNamed(world, "Directional Light");
+    REQUIRE(cube.valid());
+    REQUIRE(sun.valid());
+
+    app.selection().clear();
+    e62Ticks(app, 3);
+    CHECK(viewport.cameraPreviewOutputTarget() == nullptr);  // lazy: nothing is created until an inset is drawn
+    CHECK(viewport.cameraPreviewRenderCount() == 0U);
+    CHECK_FALSE(viewport.hudRecord().cameraPreviewDrawn);
+
+    app.selection().set(mainCamera);
+    for (int tick = 0; tick < 3; ++tick) {
+        const std::uint64_t before = viewport.cameraPreviewRenderCount();
+        REQUIRE(app.tick());
+        CHECK(viewport.hudRecord().cameraPreviewDrawn);
+        CHECK(viewport.cameraPreviewRenderCount() == before + 1U);  // exactly one render per drawn frame
+    }
+    CHECK(viewport.cameraPreviewOutputTarget() != nullptr);
+
+    const auto stillFor = [&](const char* arm) {
+        CAPTURE(arm);
+        const std::uint64_t before = viewport.cameraPreviewRenderCount();
+        e62Ticks(app, 1);
+        CHECK(viewport.cameraPreviewRenderCount() == before);
+        CHECK_FALSE(viewport.hudRecord().cameraPreviewDrawn);
+        e62Ticks(app, 2);
+        CHECK(viewport.cameraPreviewRenderCount() == before);
+    };
+    app.selection().set(cube);
+    stillFor("a Cube is no Camera");
+    app.selection().set(sun);
+    stillFor("a light is no Camera");
+    app.selection().set(mainCamera);
+    viewport.requestGizmosEnabled(false);
+    stillFor("Gizmos off");
+    viewport.requestGizmosEnabled(true);
+    e62Ticks(app, 1);
+    CHECK(viewport.hudRecord().cameraPreviewDrawn);  // ANTI-VACUITY: the inset comes back with the toggle
+    REQUIRE(world.destroy(mainCamera));
+    stillFor("the Camera destroyed while selected");
+
+    // Two Cameras selected, B primary: the preview is B's view, never the lowest index's.
+    const engine::Entity second = engine::editor::createEntity(world, {}, "Second Camera");
+    REQUIRE(second.valid());
+    REQUIRE(world.add<engine::Camera>(second, engine::Camera{}) != nullptr);
+    const engine::Entity third = engine::editor::createEntity(world, {}, "Third Camera");
+    REQUIRE(third.valid());
+    REQUIRE(world.add<engine::Camera>(third, engine::Camera{}) != nullptr);
+    world.get<engine::Transform>(third)->position = engine::Vec3{2.0F, 1.0F, 6.0F};
+    app.selection().set(second);
+    app.selection().add(third);  // appended: third is the primary
+    REQUIRE(app.selection().primary() == third);
+    e62Ticks(app, 2);
+    REQUIRE(viewport.cameraPreviewLastView().has_value());
+    CHECK((viewport.cameraPreviewLastView()->view == engine::inverse(engine::worldMatrix(world, third))));
+    CHECK_FALSE((viewport.cameraPreviewLastView()->view == engine::inverse(engine::worldMatrix(world, second))));
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: the camera inset is the Edit view's alone: Play and Pause draw none (task F.1.5, I461)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i461")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    app.selection().set(f15MainCamera(app));
+    e62Ticks(app, 3);
+    REQUIRE(viewport.hudRecord().cameraPreviewDrawn);
+
+    const auto frozenOver = [&](const char* arm) {
+        CAPTURE(arm);
+        const std::uint64_t frames = viewport.hudRecord().framesRecorded;
+        const std::uint64_t renders = viewport.cameraPreviewRenderCount();
+        e62Ticks(app, 2);
+        CHECK(viewport.hudRecord().framesRecorded == frames);  // drawHud did not run
+        CHECK(viewport.cameraPreviewRenderCount() == renders);
+    };
+    app.requestPlayControl(engine::editor::PlayControl::Play);
+    e62Ticks(app, 2);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Playing));
+    frozenOver("Play");
+    app.requestPlayControl(engine::editor::PlayControl::Pause);
+    e62Ticks(app, 2);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Paused));
+    frozenOver("Pause");
+
+    app.requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(app, 2);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Edit));
+    app.selection().set(f15MainCamera(app));
+    const std::uint64_t renders = viewport.cameraPreviewRenderCount();
+    e62Ticks(app, 2);
+    CHECK(viewport.hudRecord().cameraPreviewDrawn);  // restored at Stop
+    CHECK(viewport.cameraPreviewRenderCount() > renders);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE(
+    "editor: the camera inset is part of the HUD: it claims presses, and its UV is the target's (task F.1.5, I462)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i462")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    const engine::Entity cube = e62EntityNamed(app.world(), "Cube");
+    REQUIRE(cube.valid());
+    REQUIRE(app.world().destroy(cube));  // so the inset's centre has no geometry behind it to pick
+    const engine::Entity mainCamera = f15MainCamera(app);
+    app.selection().set(mainCamera);
+    e62Ticks(app, 3);
+    REQUIRE(viewport.hudRecord().cameraPreviewDrawn);
+
+    const engine::editor::ViewportHudRecord& record = viewport.hudRecord();
+    const engine::editor::HudRect inset = record.layout.cameraPreview;
+    REQUIRE(inset.shown);
+    CHECK(record.cameraPreviewMin.x == inset.min.x);
+    CHECK(record.cameraPreviewMin.y == inset.min.y);
+    CHECK(record.cameraPreviewMax.x == inset.max.x);
+    CHECK(record.cameraPreviewMax.y == inset.max.y);
+
+    const engine::render::RenderTarget* const target = viewport.cameraPreviewOutputTarget();
+    REQUIRE(target != nullptr);
+    const engine::rhi::Extent2D drawn = target->drawExtent();
+    const engine::rhi::Extent2D allocated = target->textureExtent();
+    CHECK(record.cameraPreviewUvMax.x == static_cast<float>(drawn.width) / static_cast<float>(allocated.width));
+    CHECK(record.cameraPreviewUvMax.y == static_cast<float>(drawn.height) / static_cast<float>(allocated.height));
+    // One scale on both axes, to within a pixel: the rect and the texels share one aspect.
+    const float scaleX = static_cast<float>(drawn.width) / (inset.max.x - inset.min.x);
+    const float scaleY = static_cast<float>(drawn.height) / (inset.max.y - inset.min.y);
+    CHECK(std::abs(scaleX - scaleY) * (inset.max.x - inset.min.x) <= 1.0F);
+
+    const engine::Vec2 centre{(inset.min.x + inset.max.x) * 0.5F, (inset.min.y + inset.max.y) * 0.5F};
+    CHECK(viewport.overlayOwnsPress(centre, engine::Vec2{}, engine::Vec2{}));
+    CHECK(viewport.overlayOwnsPress(inset.min, engine::Vec2{}, engine::Vec2{}));
+    REQUIRE(e63OutsideHud(viewport, inset.max));  // the rect is half-open: its max belongs to nothing
+    CHECK_FALSE(viewport.overlayOwnsPress(inset.max, engine::Vec2{}, engine::Vec2{}));
+
+    // The behaviour: a press at the centre, unclaimed, would pick nothing and clear the selection.
+    const engine::editor::GameImageRect image = viewport.gameImageRect();
+    REQUIRE(image.valid);
+    const engine::Vec2 ndc = engine::editor::viewportNdc(
+        centre, image.min, engine::Vec2{image.max.x - image.min.x, image.max.y - image.min.y});
+    REQUIRE_FALSE(viewport.pickAt(app.world(), ndc).hit());
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+    f13Focus(app, "Viewport");
+    const std::size_t applied = app.commands().appliedCount();
+    SDL_Event motion{};
+    motion.type = SDL_EVENT_MOUSE_MOTION;
+    motion.motion.windowID = windowId;
+    motion.motion.which = 1;
+    motion.motion.x = centre.x;
+    motion.motion.y = centre.y;
+    REQUIRE(SDL_PushEvent(&motion));
+    REQUIRE(app.tick());
+    SDL_Event button{};
+    button.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    button.button.windowID = windowId;
+    button.button.which = 1;
+    button.button.button = SDL_BUTTON_LEFT;
+    button.button.down = true;
+    button.button.clicks = 1;
+    button.button.x = centre.x;
+    button.button.y = centre.y;
+    REQUIRE(SDL_PushEvent(&button));
+    REQUIRE(app.tick());
+    button.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    button.button.down = false;
+    REQUIRE(SDL_PushEvent(&button));
+    REQUIRE(app.tick());
+    e62Ticks(app, 2);
+    CHECK(app.selection().entities().size() == 1U);
+    CHECK(app.selection().primary() == mainCamera);
+    CHECK(app.commands().appliedCount() == applied);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: the inset renders before the main view, which stays exactly what it was (task F.1.5, I463)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i463")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    app.selection().set(f15MainCamera(app));
+    e62Ticks(app, 4);
+    REQUIRE(viewport.hudRecord().cameraPreviewDrawn);
+    const engine::render::RenderTarget* const output = viewport.outputTarget();
+    REQUIRE(output != nullptr);
+    const engine::render::ForwardRenderer* const forward = viewport.sceneForwardRenderer();
+    REQUIRE(forward != nullptr);
+
+    struct Frame {
+        std::vector<std::uint8_t> bytes;
+        std::size_t drawn = 0;
+        std::size_t shadowDrawn = 0;
+        std::size_t triangles = 0;
+        engine::editor::ViewportDrawCounts counts{};
+        std::uint64_t previewRenders = 0;
+    };
+    const auto capture = [&]() {
+        Frame frame;
+        frame.bytes = f15Readback(*rig.device, *output);
+        frame.drawn = forward->lastFrameDrawn();
+        frame.shadowDrawn = forward->lastFrameShadowDrawn();
+        frame.triangles = forward->lastFrameTriangles();
+        frame.counts = viewport.hudRecord().drawCounts;  // the latch of the frame BEFORE this tick's draw
+        frame.previewRenders = viewport.cameraPreviewRenderCount();
+        return frame;
+    };
+    e62Ticks(app, 2);
+    const Frame withPreview = capture();
+    e62Ticks(app, 1);
+    const std::uint64_t over = viewport.cameraPreviewRenderCount() - withPreview.previewRenders;
+    CHECK(over == 1U);  // frame A rendered the preview
+
+    viewport.setCameraPreviewTestOverrides({.skipRender = true});
+    e62Ticks(app, 2);  // the first applies the skip; the second reads a latch the skip alone produced
+    const Frame without = capture();
+    const std::uint64_t before = viewport.cameraPreviewRenderCount();
+    e62Ticks(app, 1);
+    CHECK(viewport.cameraPreviewRenderCount() == before);  // frame B did not
+
+    CHECK(withPreview.bytes == without.bytes);
+    CHECK(withPreview.drawn == without.drawn);
+    CHECK(withPreview.shadowDrawn == without.shadowDrawn);
+    CHECK(withPreview.triangles == without.triangles);
+    CHECK(withPreview.counts.forward == without.counts.forward);
+    CHECK(withPreview.counts.shadow == without.counts.shadow);
+    CHECK(withPreview.counts.selectionMask == without.counts.selectionMask);
+    CHECK(withPreview.counts.debug == without.counts.debug);
+    CHECK(withPreview.counts.sky == 1U);  // the main view's one sky, not two
+    CHECK(without.counts.sky == 1U);
+    CHECK(withPreview.counts.resolve == 1U);
+    CHECK(without.counts.resolve == 1U);
+    CHECK(withPreview.counts.composite == without.counts.composite);
+    CHECK(withPreview.drawn > 0U);  // ANTI-VACUITY: a frame that drew nothing would match trivially
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: the inset resolves its camera as Play does, byte for byte (task F.1.5, I464)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i464")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    engine::World& world = app.world();
+    const engine::Entity lowest = f15MainCamera(app);
+    const engine::Entity other = engine::editor::createEntity(world, {}, "Second Camera");
+    REQUIRE(other.valid());
+    REQUIRE(world.add<engine::Camera>(other, engine::Camera{}) != nullptr);
+    const engine::Transform* const lowestPose = world.get<engine::Transform>(lowest);
+    REQUIRE(lowestPose != nullptr);
+    world.get<engine::Transform>(other)->position = lowestPose->position + engine::Vec3{1.5F, 0.5F, 1.0F};
+    REQUIRE(lowest.index < other.index);  // the lowest-index arm is Main Camera's
+
+    const engine::render::PostProcess* const post = viewport.postProcess();
+    REQUIRE(post != nullptr);
+    app.selection().set(lowest);
+    e62Ticks(app, 3);
+    const engine::rhi::Extent2D editExtent = post->sceneDrawExtent();
+    REQUIRE(editExtent.width > 0U);
+    viewport.setCameraPreviewTestOverrides({.extent = editExtent});
+    e62Ticks(app, 2);
+    const engine::render::RenderTarget* const preview = viewport.cameraPreviewOutputTarget();
+    const engine::render::RenderTarget* const output = viewport.outputTarget();
+    REQUIRE(preview != nullptr);
+    REQUIRE(output != nullptr);
+    REQUIRE((preview->drawExtent() == output->drawExtent()));
+    REQUIRE((preview->textureExtent() == output->textureExtent()));
+
+    const auto playFrame = [&]() {
+        app.requestPlayControl(engine::editor::PlayControl::Play);
+        e62Ticks(app, 3);
+        REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Playing));
+        REQUIRE((post->sceneDrawExtent() == editExtent));  // Play and Edit draw the same extent
+        REQUIRE((viewport.lastRenderCamera() == engine::editor::ViewportRenderCamera::Scene));
+        return f15Readback(*rig.device, *output);
+    };
+    const auto stop = [&]() {
+        app.requestPlayControl(engine::editor::PlayControl::Stop);
+        e62Ticks(app, 3);
+        REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Edit));
+        REQUIRE((post->sceneDrawExtent() == editExtent));
+    };
+
+    // (1) the lowest-index Camera selected: the preview is the picture Play draws.
+    const std::vector<std::uint8_t> previewLowest = f15Readback(*rig.device, *preview);
+    const std::vector<std::uint8_t> playLowest = playFrame();
+    CHECK(previewLowest == playLowest);
+    stop();
+
+    // (2) the other Camera selected: a different picture, which is the control for (1) and (3).
+    app.selection().set(other);
+    e62Ticks(app, 3);
+    const std::vector<std::uint8_t> previewOther = f15Readback(*rig.device, *preview);
+    CHECK_FALSE(previewOther == playLowest);
+
+    // (3) the lowest Camera loses its component: Play now draws the other one, while a lower index exists.
+    REQUIRE(world.remove<engine::Camera>(lowest));
+    const std::vector<std::uint8_t> playOther = playFrame();
+    CHECK(previewOther == playOther);
+    stop();
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: an edit to the Camera reaches the inset on the very next frame (task F.1.5, I465)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i465")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    const engine::Entity mainCamera = f15MainCamera(app);
+    app.selection().set(mainCamera);
+    e62Ticks(app, 3);
+    REQUIRE(viewport.cameraPreviewLastView().has_value());
+    const engine::render::CameraView previous = *viewport.cameraPreviewLastView();
+
+    auto* const camera = app.world().get<engine::Camera>(mainCamera);
+    REQUIRE(camera != nullptr);
+    camera->fovYRadians = 1.0F;
+    REQUIRE(app.tick());
+    REQUIRE(viewport.cameraPreviewLastView().has_value());
+    const engine::rhi::Extent2D extent = viewport.postProcess()->sceneDrawExtent();
+    const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+    const engine::Mat4 expected = engine::projectionMatrix(*camera, aspect);
+    CHECK((viewport.cameraPreviewLastView()->proj == expected));  // bit for bit, from the edited Camera
+    CHECK_FALSE((viewport.cameraPreviewLastView()->proj == previous.proj));
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: the inset renders where the order of renderScene allows (task F.1.5, I466)") {
+    const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    REQUIRE_FALSE(code.empty());
+    const std::size_t drainAt = soleLineContaining(code, "std::exchange(cameraPreviewRequestedValue, false)");
+    const std::size_t guardAt = soleLineContaining(code, "if (!requested ||");
+    const std::size_t callAt = soleLineContaining(code, "renderCameraPreview(world)");
+    const std::size_t skyAt = soleLineContaining(code, "const std::size_t skyBefore =");
+    CHECK(drainAt < guardAt);       // drained above the guard, so a hidden frame drops its request
+    CHECK(guardAt + 4U <= callAt);  // after the guard chain's two lines, its return and its closing brace
+    CHECK(callAt < skyAt);          // before the counters the main view's deltas are taken from
+
+    const std::size_t bodyAt = soleLineContaining(code, "void ViewportPanel::renderCameraPreview(World& world) {");
+    std::size_t bodyEnd = bodyAt + 1U;
+    while (bodyEnd < code.size() && (code[bodyEnd].empty() || code[bodyEnd][0] != '}')) {
+        ++bodyEnd;
+    }
+    std::size_t resolves = 0;
+    std::size_t renders = 0;
+    for (std::size_t i = bodyAt; i < bodyEnd; ++i) {
+        resolves += code[i].find("scene_render::resolveCameraView(") != std::string::npos ? 1U : 0U;
+        renders += code[i].find("cameraPreview.render(") != std::string::npos ? 1U : 0U;
+        CHECK(code[i].find("ImGui::") == std::string::npos);
+        CHECK(code[i].find("resize(") == std::string::npos);
+        CHECK(code[i].find("checkCamera(") == std::string::npos);
+    }
+    CHECK(resolves == 1U);
+    CHECK(renders == 1U);
+    for (const std::string& line : code) {
+        CHECK(line.find("checkCamera(") == std::string::npos);  // the one predicate lives in scene
+    }
+
+    const std::vector<std::string> previewCode = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/camera_preview.cpp");
+    REQUIRE_FALSE(previewCode.empty());
+    for (const std::string& line : previewCode) {
+        CAPTURE(line);
+        CHECK(line.find("DebugDraw") == std::string::npos);
+        CHECK(line.find("SkyPass") == std::string::npos);
+        CHECK(line.find("SelectionOutline") == std::string::npos);
+        CHECK(line.find("#if") == std::string::npos);
+    }
+}
+
+// ---- task F.1.5 (I467-I468): a camera that cannot be drawn -------------------------------------------------------
+
+namespace {
+
+// Every record at Warn or above whose text contains `needle`, from any thread, copied under a lock. Installed AFTER the
+// app is created: the Console's own sink is installed by create(), and this one replaces it for the case's duration.
+class F15LogCapture {
+public:
+    explicit F15LogCapture(std::string needleIn) : needle(std::move(needleIn)) {
+        engine::setLogCallback([this](const engine::LogRecord& record) {
+            if (record.level < engine::LogLevel::Warn || record.message.find(needle) == std::string_view::npos) {
+                return;
+            }
+            const std::lock_guard<std::mutex> lock{mutex};
+            lines.emplace_back(record.message);
+        });
+    }
+    F15LogCapture(const F15LogCapture&) = delete;
+    F15LogCapture& operator=(const F15LogCapture&) = delete;
+    F15LogCapture(F15LogCapture&&) = delete;
+    F15LogCapture& operator=(F15LogCapture&&) = delete;
+    ~F15LogCapture() { engine::setLogCallback({}); }
+
+    [[nodiscard]] std::vector<std::string> all() const {
+        const std::lock_guard<std::mutex> lock{mutex};
+        return lines;
+    }
+
+private:
+    std::string needle;
+    mutable std::mutex mutex;
+    std::vector<std::string> lines;
+};
+
+// True when every RGBA8 texel of `rows` equals the first one: the empty frame is one colour.
+[[nodiscard]] bool f15Uniform(const std::vector<std::uint8_t>& rows) {
+    if (rows.size() < 4U || rows.size() % 4U != 0U) {
+        return false;
+    }
+    for (std::size_t i = 4U; i < rows.size(); ++i) {
+        if (rows[i] != rows[i % 4U]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("editor: a Camera that cannot be drawn shows the empty frame and logs once per episode (task F.1.5, I467)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i467")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    viewport.requestGridEnabled(false);  // the grid pushes lines too, and this case counts lines
+    const engine::Entity mainCamera = f15MainCamera(app);
+    auto* const camera = app.world().get<engine::Camera>(mainCamera);
+    REQUIRE(camera != nullptr);
+    const float goodNear = camera->nearPlane;
+    app.selection().set(mainCamera);
+    e62Ticks(app, 3);
+    REQUIRE(viewport.debugDraw()->lastFrameLines() == engine::render::CAMERA_FRUSTUM_LINES);  // ANTI-VACUITY
+    REQUIRE(viewport.cameraPreviewLastView().has_value());
+
+    const F15LogCapture capture{"camera preview cannot draw"};
+    camera->nearPlane = 0.0F;
+    for (int tick = 0; tick < 3; ++tick) {
+        CAPTURE(tick);
+        const std::uint64_t before = viewport.cameraPreviewRenderCount();
+        REQUIRE(app.tick());
+        CHECK(viewport.debugDraw()->lastFrameLines() == 0U);  // no frustum for a refused camera; the icon stays
+        CHECK(viewport.hudRecord().cameraPreviewDrawn);
+        CHECK(viewport.cameraPreviewRenderCount() == before + 1U);
+        CHECK_FALSE(viewport.cameraPreviewLastView().has_value());
+        const engine::render::RenderTarget* const preview = viewport.cameraPreviewOutputTarget();
+        REQUIRE(preview != nullptr);
+        CHECK(f15Uniform(f15Readback(*rig.device, *preview)));  // the empty frame, not the last picture
+    }
+    {
+        const std::vector<std::string> lines = capture.all();
+        REQUIRE(lines.size() == 1U);
+        CHECK(lines[0].find("near plane") != std::string::npos);
+        CHECK(lines[0].find("Main Camera") != std::string::npos);
+    }
+
+    camera->nearPlane = goodNear;
+    REQUIRE(app.tick());
+    CHECK(viewport.debugDraw()->lastFrameLines() == engine::render::CAMERA_FRUSTUM_LINES);
+    CHECK(viewport.cameraPreviewLastView().has_value());
+    CHECK(capture.all().size() == 1U);
+
+    camera->nearPlane = 0.0F;  // a second episode logs again
+    e62Ticks(app, 3);
+    CHECK(capture.all().size() == 2U);
+
+    // The inset going away ends the episode too: the camera stays refused throughout, so only the inset's absence can
+    // re-arm the WARN. Without the leave, more ticks log nothing.
+    e62Ticks(app, 2);
+    CHECK(capture.all().size() == 2U);
+    app.selection().set(e62EntityNamed(app.world(), "Cube"));
+    e62Ticks(app, 2);
+    CHECK_FALSE(viewport.hudRecord().cameraPreviewDrawn);  // ANTI-VACUITY: the inset really left
+    CHECK(capture.all().size() == 2U);                     // a Cube is no Camera: nothing to refuse
+    app.selection().set(mainCamera);
+    e62Ticks(app, 3);
+    CHECK(viewport.hudRecord().cameraPreviewDrawn);
+    {
+        const std::vector<std::string> lines = capture.all();
+        REQUIRE(lines.size() == 3U);
+        CHECK(lines[2].find("near plane") != std::string::npos);
+    }
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: Play shows the empty frame for a Camera that cannot be drawn, logging once (task F.1.5, I468)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i468")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    const engine::Entity mainCamera = f15MainCamera(app);
+    auto* const camera = app.world().get<engine::Camera>(mainCamera);
+    REQUIRE(camera != nullptr);
+    camera->nearPlane = 0.0F;
+    app.selection().set(mainCamera);
+    e62Ticks(app, 3);
+    const engine::render::PostProcess* const post = viewport.postProcess();
+    REQUIRE(post != nullptr);
+    const engine::rhi::Extent2D editExtent = post->sceneDrawExtent();
+    REQUIRE(editExtent.width > 0U);
+    viewport.setCameraPreviewTestOverrides({.extent = editExtent});
+    e62Ticks(app, 2);
+    const engine::render::RenderTarget* const preview = viewport.cameraPreviewOutputTarget();
+    const engine::render::RenderTarget* const output = viewport.outputTarget();
+    REQUIRE(preview != nullptr);
+    REQUIRE(output != nullptr);
+    REQUIRE((preview->drawExtent() == output->drawExtent()));
+    const std::vector<std::uint8_t> empty = f15Readback(*rig.device, *preview);
+    REQUIRE(f15Uniform(empty));
+
+    const F15LogCapture capture{"SceneRenderer: the Camera cannot be drawn (near plane)"};
+    const auto play = [&]() {
+        app.requestPlayControl(engine::editor::PlayControl::Play);
+        e62Ticks(app, 3);
+        REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Playing));
+        REQUIRE((post->sceneDrawExtent() == editExtent));  // Play and Edit draw the same extent
+        CHECK((viewport.lastRenderCamera() == engine::editor::ViewportRenderCamera::Scene));
+        CHECK(f15Readback(*rig.device, *output) == empty);  // not the editor camera's picture
+    };
+    play();
+    CHECK(capture.all().size() == 1U);
+
+    app.requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(app, 3);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Edit));
+    const engine::Camera* const restored = app.world().get<engine::Camera>(f15MainCamera(app));
+    REQUIRE(restored != nullptr);
+    CHECK(restored->nearPlane == 0.0F);  // the scene restored exactly
+
+    play();
+    CHECK(capture.all().size() == 1U);  // the latch is the renderer's, for its lifetime
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: the inset resolves through the viewport's tonemap, as Play does (task F.1.5, I469)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i469")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    app.selection().set(f15MainCamera(app));
+    e62Ticks(app, 3);
+    const engine::render::PostProcess* const post = viewport.postProcess();
+    REQUIRE(post != nullptr);
+    const engine::rhi::Extent2D editExtent = post->sceneDrawExtent();
+    REQUIRE(editExtent.width > 0U);
+    viewport.setCameraPreviewTestOverrides({.extent = editExtent});
+    e62Ticks(app, 2);
+    const engine::render::RenderTarget* const preview = viewport.cameraPreviewOutputTarget();
+    const engine::render::RenderTarget* const output = viewport.outputTarget();
+    REQUIRE(preview != nullptr);
+    REQUIRE(output != nullptr);
+    REQUIRE((preview->drawExtent() == output->drawExtent()));
+    const std::vector<std::uint8_t> previewDefault = f15Readback(*rig.device, *preview);
+
+    // A tonemap off the default on both fields, so neither the curve nor the exposure can be the one dropped.
+    const engine::render::TonemapParams tuned{0.25F, engine::render::TonemapOperator::Reinhard};
+    REQUIRE_FALSE((tuned == viewport.tonemapParams()));
+    viewport.requestTonemapParams(tuned);
+    REQUIRE((viewport.tonemapParams() == tuned));  // the sanitizer kept it
+    e62Ticks(app, 2);
+    const std::vector<std::uint8_t> previewTuned = f15Readback(*rig.device, *preview);
+    CHECK_FALSE((previewTuned == previewDefault));  // ANTI-VACUITY: the tonemap moves the preview's picture
+
+    app.requestPlayControl(engine::editor::PlayControl::Play);
+    e62Ticks(app, 3);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Playing));
+    REQUIRE((post->sceneDrawExtent() == editExtent));
+    REQUIRE((viewport.lastRenderCamera() == engine::editor::ViewportRenderCamera::Scene));
+    CHECK((f15Readback(*rig.device, *output) == previewTuned));  // Play's picture, through the same tonemap
+
+    app.requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(app, 3);
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: the panel's frustum is drawn at the main view's width over height (task F.1.5, I470)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera frustum i470")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    viewport.requestGridEnabled(false);  // the grid pushes lines too, and this case counts lines
+    const engine::Entity mainCamera = f15MainCamera(app);
+    const engine::Camera* const camera = app.world().get<engine::Camera>(mainCamera);
+    REQUIRE(camera != nullptr);
+    app.selection().set(mainCamera);
+    e62Ticks(app, 3);
+    const engine::render::PostProcess* const post = viewport.postProcess();
+    const engine::render::RenderTarget* const output = viewport.outputTarget();
+    REQUIRE(post != nullptr);
+    REQUIRE(output != nullptr);
+    REQUIRE(viewport.debugDraw()->lastFrameLines() == engine::render::CAMERA_FRUSTUM_LINES);
+    const engine::rhi::Extent2D extent = post->sceneDrawExtent();
+    REQUIRE(extent.height > 0U);
+    // The drawn extent's own width over height, off the target and not off the panel's call. An asymmetric sample:
+    // at 1 a frustum at the wrong aspect would be the right one.
+    const float mainAspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+    REQUIRE(mainAspect > 1.2F);
+
+    // The expected frustum, built here from the Camera and the drawn extent, in the tint the panel gives the primary.
+    const engine::editor::ViewportGizmoParams defaults{};
+    engine::render::LightGizmoStyle style = defaults.gizmoStyle;
+    style.color = defaults.tints.primarySelected;
+    const engine::Mat4 model = engine::worldMatrix(app.world(), mainCamera);
+    const auto frame = [&](float extraAspect) {
+        if (extraAspect > 0.0F) {
+            const std::uint32_t pushed = engine::render::emitCameraFrustumGizmo(viewport.debugDraw()->batch(),
+                                                                                {.cameraWorld = model,
+                                                                                 .fovYRadians = camera->fovYRadians,
+                                                                                 .aspect = extraAspect,
+                                                                                 .nearPlane = camera->nearPlane,
+                                                                                 .farPlane = camera->farPlane,
+                                                                                 .style = style});
+            REQUIRE(pushed == engine::render::CAMERA_FRUSTUM_LINES);
+        }
+        REQUIRE(app.tick());
+        REQUIRE(viewport.debugDraw()->lastFrameLines() ==
+                (extraAspect > 0.0F ? 2U : 1U) * engine::render::CAMERA_FRUSTUM_LINES);
+        return f15Readback(*rig.device, *output);
+    };
+    const auto differing = [](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        REQUIRE(a.size() == b.size());
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            count += a[i] != b[i] ? 1U : 0U;
+        }
+        return count;
+    };
+
+    const std::vector<std::uint8_t> alone = frame(0.0F);
+    REQUIRE((frame(0.0F) == alone));  // the picture is steady, so a difference below is the pushed frustum's
+    // The same frustum drawn again can only overpaint its own pixels; one at another aspect paints new ones. So the
+    // frustum the panel drew is the one at `mainAspect` when overpainting it moves fewer pixels than overpainting the
+    // one at aspect 1.
+    const std::size_t overRight = differing(alone, frame(mainAspect));
+    const std::size_t overWrong = differing(alone, frame(1.0F));
+    CHECK(overWrong > 0U);  // ANTI-VACUITY: a frustum at the wrong aspect does paint pixels of its own
+    CHECK(overRight < overWrong);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: the inset's rect has the main view's width over height (task F.1.5, I471)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera inset i471")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    app.selection().set(f15MainCamera(app));
+    e62Ticks(app, 3);
+    REQUIRE(viewport.hudRecord().cameraPreviewDrawn);
+    const engine::render::PostProcess* const post = viewport.postProcess();
+    REQUIRE(post != nullptr);
+    const engine::rhi::Extent2D extent = post->sceneDrawExtent();
+    REQUIRE(extent.height > 0U);
+    // Both sides are the main view's, read off the target and off the rect drawn, and not off the number the panel
+    // handed the layout. An asymmetric sample: at 1 the inverse ratio would be the right one.
+    const float mainAspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+    REQUIRE(mainAspect > 1.2F);
+
+    const engine::editor::ViewportHudRecord& record = viewport.hudRecord();
+    const float width = record.cameraPreviewMax.x - record.cameraPreviewMin.x;
+    const float height = record.cameraPreviewMax.y - record.cameraPreviewMin.y;
+    REQUIRE(width > 0.0F);
+    REQUIRE(height > 0.0F);
+    const float insetAspect = width / height;
+    INFO("main " << mainAspect << ", inset " << insetAspect);
+    // 2 percent; the inverse ratio is off by a factor of mainAspect squared.
+    CHECK(std::abs(insetAspect - mainAspect) <= 0.02F * mainAspect);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: Play with a Camera that can be drawn logs no refusal (task F.1.5, I472)") {
+    F15Rig rig;
+    if (!f15OpenRig(rig, "camera play i472")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    if (e63HudUnavailable(app, viewport)) {
+        return;
+    }
+    const engine::Camera* const camera = app.world().get<engine::Camera>(f15MainCamera(app));
+    REQUIRE(camera != nullptr);
+    REQUIRE(camera->nearPlane > 0.0F);  // the Camera is the project's own, one the renderer accepts
+    e62Ticks(app, 3);
+
+    const F15LogCapture capture{"cannot be drawn"};
+    app.requestPlayControl(engine::editor::PlayControl::Play);
+    e62Ticks(app, 4);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Playing));
+    REQUIRE((viewport.lastRenderCamera() == engine::editor::ViewportRenderCamera::Scene));  // the Camera really drew
+    CHECK(capture.all().empty());
+
+    app.requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(app, 3);
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE("editor: the inset is a one-dp outline over its image, with no caption (task F.1.5, I473)") {
+    // A SOURCE-TEXT PIN, because no tier here can see it: this target is ImGui-free at source and the window's own
+    // pixels are never read back, so the outline's colour, weight and place reach no accessor (the I118 / I115
+    // precedent). The picture it pins is the spec's: a 1-dp divider outline round the inset's own rect, over it.
+    const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    REQUIRE_FALSE(code.empty());
+    const std::size_t blockAt = soleLineContaining(code, "if (hud.cameraPreview.shown) {");
+    const std::size_t imageAt = soleLineContaining(code, "list->AddImage(previewTexId, previewMin, previewMax,");
+    const std::size_t statsAt = soleLineContaining(code, "if (hud.stats.shown) {");
+    REQUIRE(blockAt < imageAt);
+    REQUIRE(imageAt < statsAt);
+    const std::size_t outlineAt = nextCodeLine(code, imageAt + 1U);
+    REQUIRE(outlineAt < statsAt);
+    // The next thing recorded after the image is the outline: so it paints over the image, never under it, on the
+    // image's own corners, in the divider colour, square, one rule's weight.
+    CHECK(code[outlineAt].find("roleOutline(list, previewMin, previewMax, ChromeRole::Divider, 0.0F, ruleHeight());") !=
+          std::string::npos);
+    std::size_t outlines = 0;
+    for (std::size_t i = blockAt; i < statsAt; ++i) {
+        outlines += code[i].find("roleOutline(") != std::string::npos ? 1U : 0U;
+        CHECK(code[i].find("AddText") == std::string::npos);  // no caption
+        CHECK(code[i].find("ImGui::Text") == std::string::npos);
+    }
+    CHECK(outlines == 1U);
 }

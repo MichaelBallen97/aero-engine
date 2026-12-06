@@ -16,6 +16,8 @@
 #include <aero/reflect/annotations.hpp>  // AERO_COMPONENT
 #include <aero/scene/entity.hpp>         // Entity (viewMatrix parameter)
 
+#include <cstdint>
+#include <string_view>
 #include <type_traits>
 
 namespace engine {
@@ -47,9 +49,10 @@ static_assert(std::is_aggregate_v<Camera>);
 static_assert(sizeof(Camera) == 3 * sizeof(float));  // no padding
 
 // perspective(fovYRadians, aspect, nearPlane, farPlane). aspect (width/height) is supplied by the
-// viewport each frame, never stored (D4). Degenerate params (near>=far, aspect<=0, fov out of
-// (0, pi)) are the math layer's contract — a degenerate matrix, never a crash, never re-validated
-// here (D11), exactly as localMatrix never validates a Transform.
+// viewport each frame, never stored (D4). Unvalidated by design (D11), exactly as localMatrix never
+// validates a Transform: a Debug build asserts in engine::perspective on aspect <= 0,
+// nearPlane <= 0 or farPlane <= nearPlane, and in GLM on aspect == FLT_EPSILON. A caller that cannot
+// guarantee a drawable camera calls checkCamera instead, which refuses every one of those inputs.
 [[nodiscard]] Mat4 projectionMatrix(const Camera& camera, float aspect);
 
 // inverse(worldMatrix(world, entity)) — the view matrix of the entity treated as a camera. Depends
@@ -59,5 +62,37 @@ static_assert(sizeof(Camera) == 3 * sizeof(float));  // no padding
 // worldMatrix). A zero-scale camera makes worldMatrix singular and inverse() produces inf/NaN: out
 // of contract (a camera should not be zero-scaled).
 [[nodiscard]] Mat4 viewMatrix(const World& world, Entity entity);
+
+// Why a Camera cannot be drawn, in the order checkCamera tests: the first refusal wins.
+enum class CameraFault : std::uint8_t {
+    None = 0,
+    FieldOfView,
+    NearPlane,
+    FarPlane,
+    Aspect,
+    Pose,
+    Projection,
+};
+
+// The verdict of checkCamera. `view` and `proj` are the matrices a renderer reads when `fault` is None,
+// and Mat4::identity() on a refusal, so a caller that forgets the check still holds finite matrices.
+struct CameraCheck {
+    CameraFault fault = CameraFault::None;
+    Mat4 view{};  // inverse(cameraWorld) when drawable; identity when refused
+    Mat4 proj{};  // projectionMatrix(camera, aspect) when drawable; identity when refused
+};
+
+// Decides whether `camera`, posed at `cameraWorld` and drawn at `aspect`, yields finite matrices without
+// tripping a Debug assert. The refusal order is FieldOfView, NearPlane, FarPlane, Aspect, Pose, Projection.
+// Every test is the negation of an acceptance, so a NaN refuses. An aspect of exactly FLT_EPSILON is refused
+// because GLM asserts on it in Debug although engine::perspective admits it. Pose covers a non-finite
+// world and a singular one (a zero-scale ancestor: a finite world whose inverse is not). Projection covers
+// a matrix that overflows although every field is finite (a denormal fov or aspect, or a far times near past FLT_MAX).
+// Never logs and never asserts.
+[[nodiscard]] CameraCheck checkCamera(const Camera& camera, const Mat4& cameraWorld, float aspect) noexcept;
+
+// A short ASCII label for a fault ("drawable" for None). Not named toString: doctest's stringifier finds
+// a toString by ADL and would change how every CHECK on the enum prints.
+[[nodiscard]] std::string_view cameraFaultLabel(CameraFault fault) noexcept;
 
 }  // namespace engine

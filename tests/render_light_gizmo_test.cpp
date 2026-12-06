@@ -24,9 +24,11 @@
 #include <fstream>
 #include <limits>
 #include <ostream>  // MSVC: any CHECK on a string_view needs this (the 0.4.1 trap)
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -790,4 +792,236 @@ TEST_CASE("render light gizmo: no emitter outruns its line bound over an adversa
         segmentCounts.size() * directions.size() * ranges.size() * static_cast<std::size_t>(ANGLE_STEPS + 1);
     CHECK(sweptConfigurations == static_cast<std::uint32_t>(expectedConfigurations));
     CHECK(worstDefault == rd::LIGHT_GIZMO_MAX_LINES_PER_ENTITY);
+}
+
+// ---- the camera frustum (task F.1.5) --------------------------------------------------------------
+
+namespace {
+
+// The pose GZ19-GZ21 share: a translation only, fov pi/2 (so tan(fov/2) is 1 to an ulp), aspect 2 and
+// near 1. Far is the one input the cases vary: 4 sits under the draw cap, 50 above it.
+[[nodiscard]] rd::CameraFrustumGizmoParams frustumAt(float farPlane) {
+    rd::CameraFrustumGizmoParams params{};
+    params.cameraWorld = engine::translation(Vec3{1.0F, 2.0F, 3.0F});
+    params.fovYRadians = engine::HALF_PI;
+    params.aspect = 2.0F;
+    params.nearPlane = 1.0F;
+    params.farPlane = farPlane;
+    return params;
+}
+
+// A coordinate within 1e-5 relative to its own magnitude (and absolute near zero): sin/cos are not
+// correctly rounded, so the corner is good to a few ulps and no better.
+[[nodiscard]] bool nearCoord(float actual, float expected) {
+    return std::fabs(actual - expected) <= 1e-5F * std::max(1.0F, std::fabs(expected));
+}
+
+[[nodiscard]] bool nearPoint(Vec3 actual, Vec3 expected) {
+    return nearCoord(actual.x, expected.x) && nearCoord(actual.y, expected.y) && nearCoord(actual.z, expected.z);
+}
+
+// The eight corners in the emitter's documented order, index z*4 + y*2 + x, for a camera at (1, 2, 3)
+// looking down -Z with the horizontal half extent `hx`, the vertical `hy` and depth `d` at each end.
+[[nodiscard]] std::array<Vec3, 8> expectedCorners(float nearHx, float nearHy, float nearD, float farHx, float farHy,
+                                                  float farD) {
+    std::array<Vec3, 8> out{};
+    for (std::size_t i = 0; i < 8U; ++i) {
+        const bool far = (i & 4U) != 0U;
+        const float sx = (i & 1U) != 0U ? 1.0F : -1.0F;
+        const float sy = (i & 2U) != 0U ? 1.0F : -1.0F;
+        out[i] = Vec3{1.0F + (sx * (far ? farHx : nearHx)), 2.0F + (sy * (far ? farHy : nearHy)),
+                      3.0F - (far ? farD : nearD)};
+    }
+    return out;
+}
+
+// The index of the corner `point` is, or -1 when it is none of them.
+[[nodiscard]] int cornerIndexOf(Vec3 point, const std::array<Vec3, 8>& corners) {
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        if (nearPoint(point, corners[i])) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+}  // namespace
+
+TEST_CASE("render light gizmo: the frustum's draw distance is capped, floored at near, and total (task F.1.5, GZ18)") {
+    CHECK(rd::cameraFrustumDrawDistance(0.1F, 100.0F) == doctest::Approx(10.0F));
+    CHECK(rd::cameraFrustumDrawDistance(0.1F, 4.0F) == doctest::Approx(4.0F));
+    // A near plane beyond the cap: the far rectangle is never put in front of the near one.
+    CHECK(rd::cameraFrustumDrawDistance(12.0F, 100.0F) == doctest::Approx(12.0F));
+    CHECK(rd::cameraFrustumDrawDistance(12.0F, 11.0F) == doctest::Approx(12.0F));
+    CHECK(rd::CAMERA_FRUSTUM_MAX_DRAW_DISTANCE == doctest::Approx(10.0F));
+
+    CHECK(rd::cameraFrustumDrawDistance(0.0F, 4.0F) == 0.0F);
+    CHECK(rd::cameraFrustumDrawDistance(-1.0F, 4.0F) == 0.0F);
+    CHECK(rd::cameraFrustumDrawDistance(NAN_F, 4.0F) == 0.0F);
+    CHECK(rd::cameraFrustumDrawDistance(0.1F, NAN_F) == 0.0F);
+    CHECK(rd::cameraFrustumDrawDistance(0.1F, INF_F) == 0.0F);
+}
+
+TEST_CASE("render light gizmo: the frustum's eight corners follow the camera's world pose (task F.1.5, GZ19)") {
+    // Pose: translation (1, 2, 3), fov pi/2, aspect 2, near 1. The near rectangle is at depth 1 with
+    // half extents (2, 1); the far one at depth d with (2d, d). Compared to 1e-5 relative to the
+    // coordinate, because the corner goes through sin / cos rather than tan.
+    const auto emittedEndpoints = [](const rd::CameraFrustumGizmoParams& params) {
+        rd::DebugDrawBatch batch = roomyBatch();
+        REQUIRE(rd::emitCameraFrustumGizmo(batch, params) == rd::CAMERA_FRUSTUM_LINES);
+        return verticesOf(batch, rd::DebugDepth::Overlay);
+    };
+    const auto everyEndpointIsACorner = [](const std::vector<rd::DebugLineVertex>& verts,
+                                           const std::array<Vec3, 8>& corners) {
+        REQUIRE(verts.size() == 2U * rd::CAMERA_FRUSTUM_LINES);
+        std::array<int, 8> seen{};
+        for (const rd::DebugLineVertex& v : verts) {
+            const int index = cornerIndexOf(v.position, corners);
+            REQUIRE(index >= 0);
+            ++seen[static_cast<std::size_t>(index)];
+        }
+        for (const int count : seen) {
+            CHECK(count == 3);  // each corner is the end of two rectangle edges and one join
+        }
+    };
+
+    SUBCASE("far 4 sits under the cap") {
+        everyEndpointIsACorner(emittedEndpoints(frustumAt(4.0F)), expectedCorners(2.0F, 1.0F, 1.0F, 8.0F, 4.0F, 4.0F));
+    }
+    SUBCASE("far 50 is drawn at the cap, 10") {
+        everyEndpointIsACorner(emittedEndpoints(frustumAt(50.0F)),
+                               expectedCorners(2.0F, 1.0F, 1.0F, 20.0F, 10.0F, 10.0F));
+    }
+}
+
+TEST_CASE("render light gizmo: a near plane past the cap draws one rectangle twice (task F.1.5, GZ20)") {
+    rd::CameraFrustumGizmoParams params = frustumAt(100.0F);
+    params.nearPlane = 12.0F;
+    rd::DebugDrawBatch batch = roomyBatch();
+    CHECK(rd::emitCameraFrustumGizmo(batch, params) == rd::CAMERA_FRUSTUM_LINES);
+    CHECK(batch.rejectedLines() == 0U);
+    CHECK(batch.droppedLines() == 0U);
+
+    const std::vector<rd::DebugLineVertex> verts = verticesOf(batch, rd::DebugDepth::Overlay);
+    REQUIRE(verts.size() == 2U * rd::CAMERA_FRUSTUM_LINES);
+    // The four joins are the last four lines: each starts on a near corner and ends on the same point.
+    for (std::size_t join = 0; join < 4U; ++join) {
+        const std::size_t base = 2U * (8U + join);
+        CHECK(nearPoint(verts[base].position, verts[base + 1U].position));
+        // ... and at depth 12 along -Z from the camera, not in front of it.
+        CHECK(nearCoord(verts[base].position.z, 3.0F - 12.0F));
+    }
+}
+
+TEST_CASE("render light gizmo: the frustum is twelve lines in the style's bucket and colour (task F.1.5, GZ21)") {
+    const auto linePairs = [](const rd::DebugDrawBatch& batch, rd::DebugDepth depth, const std::array<Vec3, 8>& corners,
+                              std::uint32_t rgba) {
+        const std::vector<rd::DebugLineVertex> verts = verticesOf(batch, depth);
+        REQUIRE(verts.size() == 2U * rd::CAMERA_FRUSTUM_LINES);
+        std::set<std::pair<int, int>> pairs;
+        for (std::size_t line = 0; line < rd::CAMERA_FRUSTUM_LINES; ++line) {
+            CHECK(verts[2U * line].rgba == rgba);
+            CHECK(verts[(2U * line) + 1U].rgba == rgba);
+            const int a = cornerIndexOf(verts[2U * line].position, corners);
+            const int b = cornerIndexOf(verts[(2U * line) + 1U].position, corners);
+            REQUIRE(a >= 0);
+            REQUIRE(b >= 0);
+            pairs.emplace(std::min(a, b), std::max(a, b));
+        }
+        return pairs;
+    };
+    // Near rectangle (0,1) (1,3) (3,2) (2,0), far rectangle +4, and the four joins (i, i + 4).
+    const std::set<std::pair<int, int>> expected{{0, 1}, {1, 3}, {2, 3}, {0, 2}, {4, 5}, {5, 7},
+                                                 {6, 7}, {4, 6}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    REQUIRE(expected.size() == rd::CAMERA_FRUSTUM_LINES);
+    const std::array<Vec3, 8> corners = expectedCorners(2.0F, 1.0F, 1.0F, 8.0F, 4.0F, 4.0F);
+
+    SUBCASE("the default style draws into Overlay") {
+        rd::DebugDrawBatch batch = roomyBatch();
+        const rd::CameraFrustumGizmoParams params = frustumAt(4.0F);
+        CHECK(rd::emitCameraFrustumGizmo(batch, params) == rd::CAMERA_FRUSTUM_LINES);
+        CHECK(batch.lineCount(rd::DebugDepth::Overlay) == rd::CAMERA_FRUSTUM_LINES);
+        CHECK(batch.lineCount(rd::DebugDepth::Tested) == 0U);
+        CHECK(linePairs(batch, rd::DebugDepth::Overlay, corners, rd::packDebugColor(params.style.color)) == expected);
+    }
+    SUBCASE("a Tested style draws into Tested, in the style's colour") {
+        rd::CameraFrustumGizmoParams params = frustumAt(4.0F);
+        params.style.depth = rd::DebugDepth::Tested;
+        params.style.color = Vec4{0.25F, 0.5F, 0.75F, 0.8F};
+        rd::DebugDrawBatch batch = roomyBatch();
+        CHECK(rd::emitCameraFrustumGizmo(batch, params) == rd::CAMERA_FRUSTUM_LINES);
+        CHECK(batch.lineCount(rd::DebugDepth::Tested) == rd::CAMERA_FRUSTUM_LINES);
+        CHECK(batch.lineCount(rd::DebugDepth::Overlay) == 0U);
+        CHECK(linePairs(batch, rd::DebugDepth::Tested, corners, rd::packDebugColor(params.style.color)) == expected);
+    }
+}
+
+TEST_CASE("render light gizmo: a degenerate camera emits nothing and rejects nothing (task F.1.5, GZ22)") {
+    const auto emitsNothing = [](const rd::CameraFrustumGizmoParams& params) {
+        rd::DebugDrawBatch batch = roomyBatch();
+        CHECK(rd::emitCameraFrustumGizmo(batch, params) == 0U);
+        CHECK(batch.lineCount() == 0U);
+        CHECK(batch.rejectedLines() == 0U);
+    };
+    SUBCASE("control: the unmodified pose draws") {
+        rd::DebugDrawBatch batch = roomyBatch();
+        CHECK(rd::emitCameraFrustumGizmo(batch, frustumAt(4.0F)) == rd::CAMERA_FRUSTUM_LINES);
+    }
+    SUBCASE("a NaN in the world matrix") {
+        rd::CameraFrustumGizmoParams params = frustumAt(4.0F);
+        params.cameraWorld.columns[3].x = NAN_F;
+        emitsNothing(params);
+    }
+    SUBCASE("an inf in the world matrix") {
+        rd::CameraFrustumGizmoParams params = frustumAt(4.0F);
+        params.cameraWorld.columns[0].y = INF_F;
+        emitsNothing(params);
+    }
+    SUBCASE("a NaN field of view") {
+        rd::CameraFrustumGizmoParams params = frustumAt(4.0F);
+        params.fovYRadians = NAN_F;
+        emitsNothing(params);
+    }
+    SUBCASE("an infinite aspect") {
+        rd::CameraFrustumGizmoParams params = frustumAt(4.0F);
+        params.aspect = INF_F;
+        emitsNothing(params);
+    }
+    SUBCASE("a NaN near plane") {
+        rd::CameraFrustumGizmoParams params = frustumAt(4.0F);
+        params.nearPlane = NAN_F;
+        emitsNothing(params);
+    }
+    SUBCASE("a NaN far plane") {
+        rd::CameraFrustumGizmoParams params = frustumAt(4.0F);
+        params.farPlane = NAN_F;
+        emitsNothing(params);
+    }
+    SUBCASE("a zero near plane") {
+        rd::CameraFrustumGizmoParams params = frustumAt(4.0F);
+        params.nearPlane = 0.0F;
+        emitsNothing(params);
+    }
+    SUBCASE("finite inputs whose corner overflows") {
+        rd::CameraFrustumGizmoParams params = frustumAt(4.0F);
+        params.nearPlane = 10.0F;
+        params.farPlane = 20.0F;
+        params.aspect = std::numeric_limits<float>::max();
+        emitsNothing(params);
+    }
+}
+
+TEST_CASE("render light gizmo: the frustum returns the lines the batch accepted (task F.1.5, GZ23)") {
+    SUBCASE("a budget of five accepts five and drops seven") {
+        rd::DebugDrawBatch batch{{.maxLines = 5U}};
+        CHECK(rd::emitCameraFrustumGizmo(batch, frustumAt(4.0F)) == 5U);
+        CHECK(batch.lineCount() == 5U);
+        CHECK(batch.droppedLines() == 7U);
+        CHECK(batch.rejectedLines() == 0U);
+    }
+    SUBCASE("room for twelve accepts twelve") {
+        rd::DebugDrawBatch batch{{.maxLines = 12U}};
+        CHECK(rd::emitCameraFrustumGizmo(batch, frustumAt(4.0F)) == rd::CAMERA_FRUSTUM_LINES);
+        CHECK(batch.droppedLines() == 0U);
+    }
 }

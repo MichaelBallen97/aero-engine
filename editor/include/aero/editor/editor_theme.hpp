@@ -342,6 +342,10 @@ struct ThemePanels {
     float hatchStripeWidth = 10.0F;      // 19-20 px along a row
     float viewAxisCircleGap = 5.0F;      // the circle's 37.75 dp radius against the balls' 32.7 (D9)
     float consoleColumnGap = 16.0F;      // tag -> channel; the stamp column's +9 dp is a stated departure (D7)
+
+    float cameraPreviewMinWidth = 160.0F;  // chosen (D1): the camera inset's width floor, dp
+    float cameraPreviewMaxWidth = 320.0F;  // chosen (D1): its ceiling, dp
+
     Srgb8 consoleWarnRowTint{35U, 35U, 35U, 255U};   // opaque over `panel`
     Srgb8 consoleErrorRowTint{38U, 33U, 37U, 255U};  // opaque over `panel`; Critical uses it too
     Srgb8 hatchStripe{37U, 41U, 46U, 255U};          // the most frequent stripe byte over `tile`

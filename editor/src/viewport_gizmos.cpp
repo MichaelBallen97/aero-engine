@@ -4,8 +4,9 @@
 // TWO PASSES: one over the SELECTION (capped, dead handles skipped silently) that emits the light
 // gizmos and fills the membership set as it goes, and one over the WHOLE world that emits the icons.
 // Nothing here re-derives a decision another layer already made -- the icon predicate is
-// viewportIconFor, the shapes are render::emitLightGizmo*, and the active directional light arrives
-// as a plain Entity the caller resolved.
+// viewportIconFor, the shapes are render::emitLightGizmo* and render::emitCameraFrustumGizmo, whether a
+// Camera can be drawn is scene's checkCamera, and the active directional light arrives as a plain
+// Entity the caller resolved.
 
 #include <aero/editor/viewport_gizmos.hpp>
 #include <aero/scene/camera.hpp>
@@ -45,7 +46,7 @@ constexpr auto ICON_DEPTH = render::DebugDepth::Overlay;
 
 }  // namespace
 
-ViewportGizmoCounts emitViewportGizmos(const World& world, const ViewportGizmoParams& params,
+ViewportGizmoCounts emitViewportGizmos(const World& world, const ViewportGizmoParams& params, float cameraAspect,
                                        ViewportGizmoScratch& scratch, render::DebugDrawBatch& batch) {
     ViewportGizmoCounts counts{};
 
@@ -71,8 +72,8 @@ ViewportGizmoCounts emitViewportGizmos(const World& world, const ViewportGizmoPa
         scratch.selectedIndices.push_back(e.index);
 
         const std::optional<ViewportIconKind> kind = viewportIconFor(world, e);
-        if (!kind.has_value() || *kind == ViewportIconKind::Camera) {
-            continue;  // a Camera draws its icon and NO gizmo (AC-2)
+        if (!kind.has_value()) {
+            continue;
         }
         const Mat4 model = worldMatrix(world, e);
         render::LightGizmoStyle style = params.gizmoStyle;
@@ -104,7 +105,19 @@ ViewportGizmoCounts emitViewportGizmos(const World& world, const ViewportGizmoPa
                 break;
             }
             case ViewportIconKind::Camera:
-                break;  // unreachable: filtered above. No `default:` -- a fifth kind is a -Wswitch error
+                break;  // a Camera alone draws no light gizmo; its frustum is the arm below
+        }
+        // task F.1.5: the frustum, keyed on the COMPONENT and not on `*kind`. viewportIconFor ranks every light
+        // above Camera, so an entity that is both reaches a light arm alone; this arm is what still draws its
+        // frustum. It reuses `model` and `style`, the tint already chosen by primary or secondary.
+        if (const auto* const camera = world.get<Camera>(e);
+            camera != nullptr && checkCamera(*camera, model, cameraAspect).fault == CameraFault::None) {
+            lines += render::emitCameraFrustumGizmo(batch, {.cameraWorld = model,
+                                                            .fovYRadians = camera->fovYRadians,
+                                                            .aspect = cameraAspect,
+                                                            .nearPlane = camera->nearPlane,
+                                                            .farPlane = camera->farPlane,
+                                                            .style = style});
         }
         if (lines > 0U) {
             counts.gizmoLines += lines;

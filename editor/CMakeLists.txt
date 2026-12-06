@@ -90,6 +90,7 @@ add_library(aero_editor_core STATIC
     src/text_input.cpp          # task 2.2.2 -- inputTextString, promoted verbatim from hierarchy_panel.cpp
     src/inspector_panel.cpp     # task 2.2.2 -- the reflection-driven Inspector panel
     src/viewport_panel.cpp      # task 2.2.3 -- the scene rendered to texture inside a panel
+    src/camera_preview.cpp      # task F.1.5 -- the camera inset's chain; src-private
     src/project_files.cpp       # task 2.2.4 -- the asset browser's filesystem model (ImGui-free)
     src/asset_browser_panel.cpp # task 2.2.4 -- the read-only project file browser
     src/console_model.cpp       # task 2.2.5 -- the console panel's log model (ImGui-free)

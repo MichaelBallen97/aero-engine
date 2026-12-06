@@ -34,6 +34,11 @@ class Device;  // forward-declared: create() takes it by ref; scene_renderer.cpp
 
 namespace engine {
 class VirtualFileSystem;  // forward-declared: create() takes it by ref; scene_renderer.cpp includes vfs.hpp
+// task F.1.5: declared, not included -- resolveCameraView names them and this header's rule is that component
+// headers are .cpp includes only. The enum's underlying type must match camera.hpp's; a mismatch is a compile
+// error wherever both are seen.
+struct Camera;
+enum class CameraFault : std::uint8_t;
 }  // namespace engine
 
 namespace engine::scene_render {
@@ -66,7 +71,9 @@ struct RenderViewScratch {
 // cameraCount, the light walk) is UNCHANGED and UNAFFECTED by the override — `view.cameraCount` stays
 // informational either way, which is what a future Game view (Phase 4) will want. When null (the
 // default), behaviour is unchanged in EVERY observable respect, including the 0-camera early return
-// that skips the light walk.
+// that skips the light walk. Task F.1.5: a lowest-index Camera that checkCamera refuses returns as the 0-camera
+// arm returns (`hasCamera` false, the light walk skipped), with `cameraCount` still counted; the next Camera is
+// not tried.
 //
 // `bindings` (task 3.1.5): the resolution table for MeshRenderer::mesh / ::material. DEFAULTED AND
 // LAST, so every caller written before 3.1.5 -- both samples and every existing test -- compiles and
@@ -81,6 +88,21 @@ struct RenderViewScratch {
 [[nodiscard]] render::RenderView buildRenderView(World& world, RenderViewScratch& scratch, rhi::Extent2D viewport,
                                                  const render::CameraView* cameraOverride = nullptr,
                                                  const AssetBindingTable* bindings = nullptr);
+
+// task F.1.5: a Camera, resolved. `fault` is checkCamera's, and `camera` is meaningful only when it
+// is CameraFault::None.
+struct ResolvedCameraView {
+    render::CameraView camera{};
+    CameraFault fault{};  // value-initialised == CameraFault::None (enumerator 0)
+};
+
+// task F.1.5: the lowest-index arm of buildRenderView and the editor's camera preview both call this, so Play and
+// the preview cannot disagree about a camera. `fault` is checkCamera's; the aspect is viewport.width /
+// viewport.height, or 1 when the height is 0 (a zero width is refused as Aspect). Pure, never logs. A
+// lowest-index Camera that checkCamera refuses makes buildRenderView return as its 0-camera arm returns
+// (`hasCamera` false, the light walk skipped), with `cameraCount` still counted; the next Camera is not tried.
+[[nodiscard]] ResolvedCameraView resolveCameraView(const World& world, Entity cameraEntity, const Camera& camera,
+                                                   rhi::Extent2D viewport);
 
 // task F.1.2: one entity's visit within ONE buildSelectionMaskSet call, indexed by Entity::index. `epoch` names the
 // call that wrote it; any other value means "not visited by this call". Value-initialised, it reads "not visited".
@@ -296,6 +318,7 @@ private:
     std::uint32_t lastUnresolvedMaterialsValue = 0;
     bool noCameraWarned = false;
     bool multiCameraWarned = false;
+    bool undrawableCameraWarned = false;  // task F.1.5 -- the lowest Camera cannot be drawn
     bool multiDirWarned = false;
     bool pointTruncWarned = false;
     bool spotTruncWarned = false;         // task E.2.2 -- >MAX_SPOT_LIGHTS SpotLights; a separate latch
