@@ -75,7 +75,7 @@ Decisions deliberately deferred until there is data or the relevant phase arrive
 Work a task found, measured or declined that no task in `docs/tasks/` owns yet. The list moved here from
 `CLAUDE.md`'s state block on 2026-10-26, where a pointer to this section remains.
 
-**ONE HUNDRED AND THREE UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
+**ONE HUNDRED AND SIX UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
 "NINE" over a list that already held thirteen, because two "smaller" items, the exposure clause and
 `FillMode::Line` were never counted. Handoffs recorded in their own paragraphs in `CLAUDE.md`'s state block (fact
 4's four permitted cases, the inspector-row gap, the closed `File` section, E.1.1's fired thick-line handoff) are
@@ -352,6 +352,23 @@ not repeated here.
   be applied and was not recorded`, as the Hierarchy's empty Delete did before F.1.3. Every command and
   `ParkedScene::restore` prune the selection, and nothing creates such a selection today; pruning the targets in the
   shared path would close it. No task owns it.
+- **Which Camera Play uses is implicit, and the camera inset does not say whether it shows that one** (F.1.5, its
+  spec's non-goals) — Play draws from the lowest-index Camera (`resolveCameraView` through `buildRenderView`), and
+  selecting any other Camera shows that Camera's view in the inset. With two cameras in a scene, the inset can show a
+  picture Play will not draw. There is no designation of the game's camera and no camera switching. No task owns it.
+- **The editor runs with Metal API validation on in every build** (F.1.5's spike) — `DeviceDesc::enableDebugLayer`
+  defaults to true ("bring-up"), the exported runtime's `false` is task 5.2.1's, and the editor's `Device::create()`
+  passes nothing (`editor/src/main.cpp:30`). So a Release editor prints `Metal API Validation Enabled`, and every
+  Release cost recorded on macOS includes the validation layer. At three draws it made no measurable CPU difference
+  (183.6–192.9 µs with it, 184.5–190.5 µs without); larger draw counts were not measured. No task owns the editor's
+  setting.
+- **An unpaced render loop grows a cycled texture's backings without bound** (F.1.5's spike) — SDL keeps every
+  backing a cycled texture ever made for the texture's life, and only `SDL_WaitForGPUIdle` or a later Submit drops a
+  command buffer's references. The one 2048² shadow texture holds 3 backings (48.4 MiB) paced by vsync and 5 with the
+  camera inset's second shadow pass, but an offscreen loop with nothing pacing it reached 22 (354.8 MiB) in 120
+  frames. The rhi also cycles colour targets whose load op is not `Load`, which covers `PostProcess`'s HDR target and
+  the output `RenderTarget`; their backing counts, and the thumbnail batch's, were not measured. No task owns
+  measuring them.
 
 ---
 
@@ -564,6 +581,17 @@ hover growth and snaps. Row 15 (a 2× display) is NOT EXECUTABLE on this Mac's t
 `Delete`), S78 (a zero-length line), S79 (a far line at full alpha while its ball dims) and S80 and S81 (a line's
 drawn thickness ignoring hover and scale, a hovered ball that no longer grows). PR #144's CI run (`47095774574`, 6 / 6 green on its first attempt) is the first run on MSVC, libstdc++, D3D12 and Vulkan of
 EA1–EA7, VA20–VA27, VO15 and I442–I458, among them the first pushed key presses (I443–I448, I456–I458).
+
+**F.1.5 OWES A WINDOWS PAGE AND A LINUX PAGE.** No manual pass has run off macOS, and all ten of the page's rows are
+owed by hand on both: Main Camera's frustum and the inset's one-dp outline; a field-of-view drag, a gizmo move and
+three Undos followed at once; Gizmos off and on; Play showing the inset's framing and the inset back after Stop; the
+inset hiding, returning and taking the widget's corner; a click on the inset, a light and two cameras; the near plane
+dragged through 0; Debug Play at a near plane of 0; the cost, by two profiled Release launches; and a 2× display.
+Row 10 (a 2× display) is NOT EXECUTABLE on this Mac's two 1× displays too, and it is the only witness of sabotage
+seed V1 (the inset rendered at point resolution). PR #145's CI run (`47600023759`, 6 / 6 green on its first attempt)
+is the first run on MSVC, libstdc++, D3D12 and Vulkan of CF1–CF9, CV1–CV7, GZ18–GZ23, VG18–VG21, VO16–VO22 and
+I459–I473, among them I464's and I469's byte identity of the inset with Play and I470's pixel count, which were
+measured on Metal alone.
 
 **METHOD TRAPS FOR DRIVING THE EDITOR, ALL MEASURED.** A pending TCC prompt stalls the editor to ~0.2% CPU
 with a window that **NEVER RENDERS** (a black capture); the prompts **CASCADE**, one per bundle identity, and

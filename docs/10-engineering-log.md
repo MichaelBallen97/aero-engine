@@ -84,6 +84,7 @@ validation pass exists for any task in any phase.** N-E = not executable, N-R = 
 | F.1.2 Whole-model selection, with a second click for the part | #143 | `961894f` | **12 / 12** executable rows, none NOT EXECUTABLE (macOS, Release at `48fdb52` on two 1× displays: the whole-boat click and F, a second click on the hull and on the oars, the cube, Cmd- and Shift-clicks on the model and on its parts, a light nested under the boat, the Hierarchy's scroll and kept search, a material drop on the oars, the three local models with the frame cost, a model under an organising entity; rows 5 and 10 witness sabotage seeds S33 and S32) |
 | F.1.3 Delete from the viewport and the Edit menu | #144 | `73201b2` | **14 / 14** executable rows with F.1.4, one page for both; row 15 (a 2× display) NOT EXECUTABLE (macOS, Release at `1eb29bd` as a signed throwaway `.app` on two 1× displays: Delete, Backspace and a held Cmd+D in the viewport, each undone by one Cmd+Z, the kept search, the whole boat deleted and restored at once, the Edit menu's order, hints and enabled states, and the keys inert in Play, in the view popover, while flying, mid gizmo drag and with the Inspector focused; row 5 witnesses sabotage seeds S33 and S49) |
 | F.1.4 View-axis widget arrows | #144 | `73201b2` | **14 / 14**: the same page, PR and merge as F.1.3 (rows 1–10 are F.1.3's, rows 11–15 this task's: each line in its ball's colour, 2 px wide, dimming with its ball, painted behind nearer balls, growing ×1.25 on hover and following the snaps; row 15 NOT EXECUTABLE; rows 11–13 witness S78–S81) |
+| F.1.5 Camera frustum and preview | #145 | `28e745f` | **9 / 9** executable rows; row 10 (a 2× display) NOT EXECUTABLE (macOS, Release at `ac5df79` with profiling on, row 8 in Debug, on two 1× displays: Main Camera's twelve frustum lines and the inset's one-dp outline, a field-of-view drag, a gizmo move and three Undos followed at once, Gizmos off and on, Play showing the inset's framing, the inset hiding, returning and taking the widget's corner, a click on the inset, a light and two cameras, the near plane through 0 in Edit, and Debug Play at a near plane of 0 with no abort; row 9 recorded the inset's cost, 124.9 µs per frame; row 10 is the only witness of seed V1) |
 
 **E.3.2 landed before E.3.1** — legal, disjointly id-reserved; the reservation is discharged and the
 numbering is contiguous.
@@ -23296,3 +23297,209 @@ VO16, I459.
 project-no-delete's Check B 120 → 121; no other guard moves. `ctest -N` unchanged at 234 (221 shader-tools-OFF, 107
 reflect-tools-OFF). doctest 2064 / 2715 / 464 / 52 / 77 / 14 / 28 (shell +16, ImGui +17); reflect-tools-OFF
 `aero_tests` 2032, shader-tools-OFF 1924.
+
+### F.1.5 — Camera frustum and preview — a selected Camera draws its frustum and an inset that shows the scene from it as Play draws it, and a Camera that cannot be drawn shows the empty frame instead of aborting a Debug editor at Play; Story 2's third task and Epic F.1's last
+
+**What shipped** (PR #145, merge `28e745f`, fifteen commits `709ed6b..ac5df79`): the plan's seven steps, one commit
+each, then a clang-tidy fix (`eb55631`), round 1's two fixes (`c487c67`, `d958c1b`), and the five cases that closed
+the sabotage matrix's holes (`564096d`, `f21e069`, `e204c18`, `ac624e7`, `ac5df79`).
+- **One check for a drawable Camera** (`engine/scene`, `camera.{hpp,cpp}`). `checkCamera(camera, cameraWorld,
+  aspect)` returns a `CameraCheck`: a `CameraFault` and, for a drawable Camera, `view = inverse(cameraWorld)` and
+  `proj = projectionMatrix(camera, aspect)`. A refusal returns identity matrices, so a caller that forgets the check
+  still holds finite ones. The refusals, first wins: `FieldOfView` (outside (0, π) or not finite), `NearPlane` (not
+  positive and finite), `FarPlane` (at or below near, or not finite), `Aspect` (not positive and finite, or exactly
+  `FLT_EPSILON`), `Pose` (a non-finite or singular world) and `Projection` (a matrix that overflows from finite
+  fields). Every test is the negation of an acceptance, so a NaN refuses. It never logs and never asserts.
+  `cameraFaultLabel` names each fault; it is not called `toString`, which doctest's stringifier would find by ADL.
+  `projectionMatrix`'s comment promised "a degenerate matrix, never a crash"; it now states the Debug asserts and
+  points at `checkCamera` (A2).
+- **One camera resolution** (`engine/scene_render`). `resolveCameraView(world, entity, camera, viewport)` returns a
+  `ResolvedCameraView`, the `render::CameraView` and the fault. Its aspect is `viewport.width / viewport.height`, or 1
+  at a zero height; a zero width refuses as `Aspect`. `buildRenderView`'s lowest-index arm and the editor's preview
+  both call it (INV-2). A refused lowest-index Camera returns as the 0-camera arm does (`hasCamera` false, the light
+  walk skipped, `cameraCount` still counted), and the next Camera is not tried (A10). `SceneRenderer::render` logs
+  `SceneRenderer: the Camera cannot be drawn (<fault>)` once for the renderer's life (`undrawableCameraWarned`, beside
+  `noCameraWarned`).
+- **The frustum** (`engine/render`, `light_gizmo.{hpp,cpp}`). `emitCameraFrustumGizmo(batch, params)` emits
+  `CAMERA_FRUSTUM_LINES` = 12: the near rectangle at the near plane, a far rectangle, and the four edges joining them.
+  The far rectangle sits at `cameraFrustumDrawDistance(near, far)` = max(near, min(far,
+  `CAMERA_FRUSTUM_MAX_DRAW_DISTANCE`)), and the cap, 10, is the point and spot lights' default range. Corners are
+  indexed z·4 + y·2 + x, as `render::frustumCornersWorld` indexes them. tan(fov/2) is spelled sin / cos, because `GZ2`
+  bans `std::tan` from the TU (G10). The emitter is total, like the light emitters: a non-finite input or corner, or a
+  near plane the distance refuses, emits nothing and rejects nothing. It judges no Camera, since `engine/render` sits
+  below `engine/scene`; the editor gates the call on `checkCamera`.
+- **The editor's frustum** (`viewport_gizmos`). A selected entity whose Camera `checkCamera` accepts emits its
+  frustum after any light gizmo, in the same primary or secondary tint. The arm keys on the component, not the icon
+  kind, so a light that carries a Camera draws both (A3). `emitViewportGizmos` takes `cameraAspect`, the drawn
+  extent's width over height, non-defaulted (A7: 27 call lines, 20 of them in `viewport_gizmos_test.cpp`). The line
+  budget's `static_assert` counts 96 + 12 lines per highlighted entity: 2 304 + 256 × 108 = 29 952 ≤ 32 768.
+- **The inset's layout** (`viewport_hud`, `editor_theme`). Its width is clamp(image width ×
+  `CAMERA_PREVIEW_WIDTH_FRACTION` (0.25), `cameraPreviewMinWidth` (160) × s, `cameraPreviewMaxWidth` (320) × s), and
+  its height the width over the main view's aspect. Its bottom sits on the image's bottom edge, and its right edge
+  `hudGap` × s left of `viewAxisCircleRect`, or on the image's right edge when that box is degenerate (the widget
+  off, or the image under 140 points). The drop order is the chip, the inset, the hints or the fly chip, then the
+  stats card; the last three also yield to a shown inset. `hudOwnsPoint` covers the inset, so a press on it neither
+  picks nor reaches ImGuizmo. The per-frame record carries the drawn rect, the UV's far corner and a drawn flag.
+  `ThemePanels` grows from 144 to 152 bytes (A6, `TH14`).
+- **The inset's chain** (`editor/src/camera_preview.{hpp,cpp}`, new, src-private, in `aero_editor_core`).
+  `CameraPreview` owns its own `PostProcess` and `RenderTarget`, built lazily on the first drawn inset. It renders
+  through the viewport's one `SceneRenderer`, with the Camera's `CameraView` as the override, at the main view's aspect
+  and in device pixels. `prepare()` is its only resize, called from `drawHud` immediately before
+  `nativeColorTexture()` is read; `render()` resizes nothing (INV-3). `CAMERA_PREVIEW_EXTENT_QUANTUM` (64) is
+  `static_assert`ed equal to `VIEWPORT_EXTENT_QUANTUM`, so at an equal drawn extent the two chains allocate equal
+  textures (INV-7). A failed create or resize latches: one ERROR, the inset hidden for the session, no retry per
+  frame. It takes the camera as a value and reads no viewport state, so F.3.5's capture at save can call it (G9).
+- **The panel** (`viewport_panel`). `renderScene` renders the preview first, before the main view, so every
+  last-render-wins counter and publication (`lastFrame*`, the culling frustum `renderSelectionMask` reads, the stats
+  latch) stays the main view's (C.4). The inset shows in Edit, for a primary selection with a live Camera, while
+  Gizmos is on. `drawHud` draws it with `ImDrawList::AddImage` and a one-dp outline. A refused Camera clears the
+  inset to the empty frame and logs one WARN per episode, naming the entity and the fault; an episode ends on a frame
+  without the inset. The preview runs its own shadow pass, fitted to its camera as Play fits it (D4), so at an equal
+  extent it is byte-identical to Play.
+
+**Code-review rounds.** Round 1 (`95f89c9..eb55631`): two gaps, nothing blocking. The should-fix: the reset at
+`viewport_panel.cpp:1884`, where a frame without the inset ends a refused Camera's episode so that it warns again
+when drawn again, had no witness, because `I467` re-armed the episode only through a restore. `I467` gained that arm
+(`d958c1b`, red at 2 == 3 with the reset seeded out). The minor: `scene_renderer.hpp:92` still described
+`ResolvedCameraView` as the lowest-index Camera's (`c487c67`). Round 2 (`eb55631..d958c1b`) approved: both closed,
+nothing new.
+
+**The sabotage matrix.** 100 seeds at `d958c1b`, all on `macos-debug`: 99 on binaries (42 `aero_tests`, 33 ImGui, 24
+shell) and `V1`, a validation seed. The first run read 92 RED, 2 COMPILE-RED (`C1`, the `CameraFault` redeclaration;
+`C2`, INV-7's `static_assert` on the extent quantum), `V1` VALIDATION, and five HOLEs, each predicted at seed design:
+`S82` (the preview's tonemap), `S89` (the frustum's aspect at the panel), `S90` (the inset's aspect at the panel),
+`S96` (a refusal WARN for a drawable Camera at Play) and `S97` (the inset's outline). Each closed with a test-only
+case, and its row re-ran red:
+- `I469` (`564096d`): the preview's bytes equal Play's through the viewport's tonemap;
+- `I470` (`f21e069`): the frustum's overpainted pixels at the main view's aspect;
+- `I471` (`e204c18`): the inset rect's aspect, within 2%;
+- `I472` (`ac624e7`): Play with a drawable Camera logs no refusal;
+- `I473` (`ac5df79`): the outline, pinned as source text; its look is validation row 1's.
+
+Final: 97 RED, 2 COMPILE-RED, 1 VALIDATION, 0 HOLE; `aero_editor_imgui_test` 474 → 479.
+
+**Traps found, each measured.**
+- **The inset is outside `renderScene`'s Tracy zone** (validation row 9). `renderScene` opens `AERO_PROFILE_ZONE` at
+  `viewport_panel.cpp:1907`, after the preview has rendered (`:1896`). So the page's A − B of the `renderScene` median
+  cannot hold the inset: 422.2 µs with Gizmos on, 591.2 µs off, −169.0 µs. The main pass alone differed by more
+  between the two launches (65.0 against 139.5 µs). The inset's cost is its own `render` zone: a median of 124.9 µs
+  per frame, 81.4 µs of it `renderShadowMap`, which `SceneRenderer::render` calls inside its zone
+  (`scene_renderer.cpp:607-656`). `render` and `renderShadowMap` ran 2.0 times per `renderScene` with the inset, 1.0
+  without.
+- **A Debug editor aborted at Play on an undrawable Camera** before this task (A1). `engine::perspective` asserts
+  `zNear > 0`, `zFar > zNear` and `aspect > 0` (`glm_backend.cpp:179-181`), and GLM's `perspectiveRH_ZO` asserts on an
+  aspect of exactly `FLT_EPSILON`, which those three admit (`matrix_clip_space.inl:235`). `buildRenderView` called
+  `projectionMatrix` unguarded, and nothing validates a scene Camera's near or far (`camera.hpp`'s D19 and D11). A
+  zero-scale ancestor leaves the world finite and only its inverse non-finite, and a fov or aspect within a few ulps
+  of 0, or `near = 1e30, far = 2e30`, overflows the projection (`matrix_clip_space.inl:239-243`). Row 8 ran Debug Play
+  at a near plane of 0: the empty frame, one line, no abort.
+- **SDL never frees a cycled texture's backings** (the spike's Q3; `SDL_gpu_metal.m:1563-1575` only appends). The one
+  2048² D32 shadow texture already held 3 backings (48.4 MiB) under two frames in flight. The inset's second shadow
+  pass makes it 5 (80.6 MiB), 32 MiB more, held for the viewport's life once the inset has shown. With nothing pacing
+  the CPU, an offscreen loop reached 22 backings (354.8 MiB) in 120 frames. `SDL_WaitForGPUFences` does not drop a
+  command buffer's references; `SDL_WaitForGPUIdle` or a later Submit does (`SDL_gpu_metal.m:3585-3614`,
+  `:4106-4114`, `:4150-4175`).
+- **Two scene views in one frame are independent** (the spike's Q1 and Q2). Two chains through one `SceneRenderer`
+  are each byte-identical to rendering alone, in both orders and interleaved, Debug and Release. The preview,
+  resolved as Play resolves, equals Play byte for byte, with its Camera not the lowest index too (a control differed
+  by 272 326 bytes); at another extent only rasterisation differs. The spike measured this on Metal only. `I464`,
+  `I469` and `I470` first ran on WARP and lavapipe in PR #145's CI (`47600023759`), which was green on all six jobs on
+  its first attempt, so G2's exact assertion holds there too.
+- **The editor runs with Metal API validation on, Release included.** `DeviceDesc::enableDebugLayer` defaults to true
+  and the editor's `Device::create()` passes nothing (`editor/src/main.cpp:30`), so every editor build prints `Metal
+  API Validation Enabled`. At three draws it made no measurable CPU difference (183.6–192.9 µs with it, 184.5–190.5 µs
+  without); larger draw counts were not measured. `docs/08` holds it as a handoff.
+
+**Where the implementation departed from the plan.**
+- Step 1: `cameraFaultLabel` keeps a trailing return after its switch.
+- Step 3: `GZ22`'s name is shortened to fit 120 columns and gains an overflow subcase; `GZ19` and `GZ21` match
+  corners by nearest rather than by index.
+- Step 4: `I459` runs in `openPlayApp`, since Play never reaches Playing without a project, and re-selects Main
+  Camera after Stop.
+- Step 5: the cases were not seen red first (the matrix covers them); `ThemePanels`' two members are fenced by blank
+  lines so clang-format does not realign the block; `VO19`(e) adds an anti-vacuity check.
+- Step 6: `I461` drops the plan's Play-time `cameraPreviewDrawn` check, because the HUD record is reset only in
+  `drawHud`; `I460`'s two-Camera arm adds its own Second and Third Camera entities.
+- `eb55631` fixes seven clang-tidy errors in the Step 2, 6 and 7 cases: includes duplicated inside the shader-tools
+  section, a log capture made const, and `auto` for three Camera pointers.
+
+**The plan's corrections to the spec (A1–A11).**
+- A1: D5's list did not end the abort. The `FLT_EPSILON` aspect, a singular pose and an overflowing projection each
+  needed a refusal of its own.
+- A2: `projectionMatrix`'s "never a crash" comment was false in Debug.
+- A3: the frustum cannot be a `ViewportIconKind::Camera` arm. The walk dispatches on one icon kind, which ranks every
+  light before Camera, so the frustum is a second arm keyed on the component.
+- A4: I122(c)'s `ImGui::Image` roster cannot see an `AddImage` inset, so the inset's order is a new clause, I122(d).
+- A5: "the frame the edit lands" is met by any read at `renderScene` time.
+- A6: `ThemePanels` is size-pinned by `TH14`.
+- A7: the non-defaulted aspect touches 27 call lines.
+- A8: there is no new engine-tier GPU case. `scene_render_test.cpp`'s GPU cases sit inside a file-level `#if`, so the
+  Play WARN is witnessed at the editor tier (`I468`).
+- A9: "logged once" at Play is once per `SceneRenderer`.
+- A10: a refused lowest-index Camera does not fall through to the next.
+- A11: `renderShadowMap` with no camera acquires nothing.
+
+**What was deliberately left out, and which task holds each.**
+- A toggle or saved setting of its own: the frustum and the inset follow Gizmos (D2). F.2.2 moves the viewport's
+  overlay toggles into the View menu, and it keeps the stats card, the hint chips and the inset from overlapping at
+  the minimum viewport size.
+- A chrome-free capture at save: F.3.5 (Scene pictures), `CameraPreview`'s likely second caller, decides whether the
+  chain leaves `editor/src` (G9).
+- Thick lines: on a 2× display the frustum's lines are one device pixel wide. That is E.1.1's thick-line handoff,
+  still unowned.
+- Which Camera Play uses stays the lowest entity index, and the inset does not say whether it shows that one; there
+  is no camera switching, no "align camera to view" and no piloting (spec §9). `docs/08` holds it as a handoff.
+- No orthographic Camera, no depth-tested frustum, no caption, no resizing, moving or docking of the inset, no inset
+  during Play, and no GPU timer (SDL_GPU has no timestamp queries). There is no Inspector range for `nearPlane` and
+  `farPlane` either: `camera.hpp`'s D19 stands, so such values can be entered, and they draw nothing.
+- Accepted, not built:
+  - a failed preview allocation has no automated witness (G4);
+  - the inset's episode latch is keyed by fault, not entity, so two refused Cameras with one fault, selected in
+    consecutive frames, log once (G5);
+  - on the one frame a prepare fails, a press over the inset is still claimed (G6);
+  - a drop over the inset lands on the scene behind it, as over the stats card (G7);
+  - Play's refusal logs once per `SceneRenderer`, so a second Play in one session logs nothing (G3).
+- The editor's Metal API validation default, and the backing counts of unpaced loops other than the shadow map's:
+  `docs/08`, unowned.
+
+**The sentences that govern new work** (in `.claude/rules/render.md`'s new "Two scene views in one frame, and the
+camera check (task F.1.5)" section, and in `.claude/rules/editor.md` beside I122's clause (c) and the HUD's press
+claim).
+- A second scene view in one frame renders BEFORE the main view: every per-frame counter and publication read after
+  `renderScene` is last-render-wins (`I463`, `I466`).
+- A scene Camera is judged in one place, `checkCamera`. A new consumer calls it, or `resolveCameraView` for a
+  `CameraView`, and never calls `projectionMatrix` on an unchecked Camera.
+- SDL never frees a cycled texture's backings: a path that renders repeatedly with nothing pacing it waits idle
+  between renders or measures the growth.
+- A profiling zone covers only what follows it in its scope: a second view's cost is read from its own `render`
+  zone, never from a `renderScene` difference.
+- A texture the viewport hands ImGui besides `target->colorTexture()` gets I122(d)'s order: prepare, then read, then
+  draw, all inside `drawHud`.
+- The HUD's drop order is the chip, the inset, the hints or the fly chip, then the stats card. A new HUD rect states
+  its place in it and joins `hudOwnsPoint`.
+
+**Validation and sabotage status.** macOS **9 / 9** executable rows (2026-12-06, Release at `ac5df79` with
+`AERO_ENABLE_PROFILING=ON` and row 8 in Debug, on two 1× displays, 3440 × 1440 and a 1080 × 1920 portrait). Row 10
+is NOT EXECUTABLE: it needs a 2× display, and it is the only witness of seed `V1` (the inset rendered at point
+resolution). Windows and Linux unrun. Measured:
+- with two cameras selected, the inset differed from the primary's view in 0 of 60 738 pixels, and swapping the
+  primary swapped the views (row 6);
+- at a near plane of 0 the inset is a flat (68, 68, 77), and one Console line covers the whole drag; back at 0.1 the
+  frustum and the inset return byte-identical (row 7);
+- Debug Play at a near plane of 0 shows (68, 68, 77) and logs one `SceneRenderer: the Camera cannot be drawn (near
+  plane)` line, and Stop restores the viewport, the Hierarchy and the toolbar to 0 px (row 8);
+- row 9 as in the first trap.
+
+Seen beside the rows, not failures: a click on the inset changed 0 px in the window, and a drag on the gizmo hidden
+behind it moved nothing (row 6); after row 8's Stop the Inspector differed from the pre-Play capture only in its
+tab's focus underline. Sabotage: as above.
+
+**Case ids claimed:** CF1–CF9, CV1–CV7, GZ18–GZ23, VG18–VG21, VO16–VO22, I459–I473 (VG4, TH14 and I122 edited): 48
+new doctest cases. Next free: CF10, CV8, GZ24, VG22, VO23, I474.
+
+**Build & dependency impact:** no new target or dependency. The two new C-family files (`camera_preview.hpp`,
+`camera_preview.cpp`, the latter in `aero_editor_core`'s sources) move the math guard 691 → 693 and, with
+`camera_preview.cpp`, project-no-delete's Check B 121 → 122; no other guard moves. `ctest -N` unchanged at 234 (221
+shader-tools-OFF, 107 reflect-tools-OFF). doctest 2086 / 2726 / 479 / 52 / 77 / 14 / 28 (`aero_tests` +22, shell
++11, ImGui +15); reflect-tools-OFF `aero_tests` 2054, shader-tools-OFF 1946. Resident memory: about 32 MiB more
+shadow memory once the inset has shown.

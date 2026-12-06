@@ -219,6 +219,19 @@ Subtasks:
 - The inset: placement beside the existing HUD elements, sizing, the aspect it uses, and its own hit area so a click on it does not pick through
 - The preview draws game content only — editor chrome off — and matches Play's picture for the same camera
 - Frame cost with the inset shown, measured against the frame without it; the inset hides when the viewport is too small, like the view-axis widget
+**Outcome:** a selected Camera draws its frustum and an inset of what it sees. The frustum is twelve lines in the
+selection tint, at the main view's aspect: the near rectangle at the near plane, a far rectangle at max(near, min(far,
+10)) (`cameraFrustumDrawDistance`, the point and spot lights' default range), and the four edges joining them. Every
+selected Camera draws one. The inset shows the primary Camera's view. It is a quarter of the image's width, clamped to
+160–320 points times the UI scale, at the image's own aspect, with a one-dp outline and no caption. It sits on the
+image's bottom edge left of the view-axis widget, or in the widget's corner when the widget is off. It hides when it
+does not fit, and it outranks the hints and the stats card in the HUD's drop order. A press on it belongs to the HUD.
+Both follow the Gizmos toggle and show in Edit only. The inset renders through the viewport's one `SceneRenderer`,
+before the main view and with its own shadow pass fitted to its camera, so at an equal extent it is byte-identical to
+Play's picture. On the gate scene it costs about 125 µs of CPU per frame, 81 µs of it the shadow pass, and the viewport
+holds about 32 MiB more shadow memory once it has shown. One check, `checkCamera`, decides whether a Camera can be
+drawn, for Play (`resolveCameraView`), the inset and the frustum alike. A Camera it refuses draws the empty frame and
+logs once, so a Debug editor no longer aborts at Play on a near plane of 0.
 
 ---
 

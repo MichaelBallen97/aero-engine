@@ -441,6 +441,11 @@ a **human mouse/keyboard pass** recorded per OS in `editor/VALIDATION.md`.
   **`I122`'s clause (c) is what keeps it true** -- it pins as source text that no `ImGui::Image` call in
   `viewport_panel.cpp` names anything but `target->colorTexture()`, because the defect it prevents is
   invisible to every pass this project can run locally.
+- **A SECOND TEXTURE REACHES IMGUI FROM THE VIEWPORT SINCE F.1.5: the camera inset's**, drawn with
+  `ImDrawList::AddImage` in `drawHud`, which clause (c)'s `ImGui::Image` roster cannot see. **`I122`'s clause (d)
+  pins its order**: `cameraPreview.prepare(` (the only place `camera_preview.cpp` resizes), then
+  `cameraPreview.nativeColorTexture()`, then `AddImage(`, all inside `drawHud`. A further texture the viewport hands
+  ImGui gets the same prepare → read → draw order inside the draw walk, and a clause of its own.
 
 ## Viewport picking (tasks F.1.1, F.1.2)
 
@@ -925,6 +930,11 @@ state.
   lines -- the pick's `overlayOwnsPress` and ImGuizmo's `widgetOwnsCursor` -- beside `viewAxisOwnsPoint`. A case driving
   `overlayOwnsPress` with a zero or image-space rect asserts its probes are outside every recorded HUD rect first: a
   zero image rect switches off only the view-axis arm.
+- **THE HUD'S DROP ORDER IS THE CHIP, THE CAMERA INSET, THE HINTS OR THE FLY CHIP, THEN THE STATS CARD**
+  (`viewportHudLayout`, task F.1.5). Each rect is kept only clear of the shown rects placed before it and of the
+  view-axis circle, and the hints, the fly chip and the stats card also yield to a shown inset. A new HUD rect states
+  its place in that order, joins `hudOwnsPoint`, and gets a `VO` case for its drop. F.2.2 keeps the stats card, the
+  hint chips and the inset from overlapping at the minimum viewport size.
 - **THE VIEW-AXIS WIDGET CLAIMS ITS DIVIDER CIRCLE'S BOUNDING SQUARE** -- `viewAxisCircleRect`, `viewAxisRect` grown
   by `viewAxisCircleGap`, degenerate exactly when it is -- and the HUD's keep test and `viewAxisOwnsPoint` (the pick
   and ImGuizmo's `Enable` term) both read it: the circle reaches five past the half-extent rect and draws last.

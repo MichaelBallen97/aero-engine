@@ -14,6 +14,7 @@ paths:
   - "editor/src/gizmo*"
   - "editor/src/picking*"
   - "editor/src/material_preview*"
+  - "editor/src/camera_preview*"
   - "editor/include/aero/editor/viewport*"
   - "editor/include/aero/editor/selection_overlay*"
   - "editor/include/aero/editor/view_axis_gizmo*"
@@ -194,3 +195,26 @@ literals rather than trusting a plan's**: E.2.3's plan spelled sRGB byte 32 as `
 scale exactly 2x and hold 22 points, but **387 of 441 sampled runs across the gizmo are ONE DEVICE PIXEL** —
 0.5 points, half their apparent weight at 1x — and **that applies to every `DebugDraw` consumer, the grid and
 world axes included.** It waited eight tasks to fire because HiDPI was not a validation row on any of them.
+
+## Two scene views in one frame, and the camera check (task F.1.5)
+
+- **A SECOND SCENE VIEW IN ONE FRAME RENDERS BEFORE THE MAIN VIEW.** Every per-frame counter and publication the
+  editor reads after `renderScene` is last-render-wins: `forward.lastFrame*()`, the culling frustum
+  `renderSelectionMask` reads, and the stats latch. A view rendered after the main one takes them over silently. The
+  camera inset renders first (`I463`, `I466`), and a third view does the same. Two chains through one
+  `SceneRenderer` are each byte-identical to rendering alone, in either order (measured, Debug and Release), so the
+  order costs nothing.
+- **A SCENE CAMERA IS JUDGED IN ONE PLACE, `checkCamera`** (`aero/scene/camera.hpp`). Play (`resolveCameraView`),
+  the camera inset and the frustum all go through it. A new consumer of a scene Camera calls it, or
+  `resolveCameraView` for a `render::CameraView`. It never restates a refusal, and it never calls `projectionMatrix` on
+  an unchecked Camera: `engine::perspective` asserts in Debug on near ≤ 0, far ≤ near and aspect ≤ 0, and GLM on an
+  aspect of exactly `FLT_EPSILON`. A refused Camera draws the empty frame and logs once.
+- **SDL NEVER FREES A CYCLED TEXTURE'S BACKINGS.** A pass whose load op is not `Load` cycles its target, SDL keeps
+  every backing it ever made for the texture's life, and only `SDL_WaitForGPUIdle` or a later Submit drops a command
+  buffer's references (`SDL_WaitForGPUFences` does not). Paced by vsync, the 2048² shadow map holds 3 backings (48.4
+  MiB), and 5 with the camera inset's second shadow pass; an offscreen loop with nothing pacing it grew it to 22
+  (354.8 MiB) in 120 frames. A path that renders repeatedly with nothing pacing it, such as a capture at save, a
+  thumbnail batch or a test loop, waits idle between renders or measures the growth.
+- **A PROFILING ZONE COVERS ONLY WHAT FOLLOWS IT IN ITS SCOPE.** `renderScene`'s `AERO_PROFILE_ZONE` opens after the
+  camera inset has rendered, so a `renderScene` difference between two launches cannot hold the inset's cost. Read a
+  second view's cost from its own `render` zone, which holds its `renderShadowMap`.
