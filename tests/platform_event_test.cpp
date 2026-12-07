@@ -292,3 +292,29 @@ TEST_CASE("a headless Context reports one primary display, and usable bounds fro
     CHECK(hinted[0].usableBounds == engine::platform::ScreenRect{0, 24, 1024, 700});
     CHECK(hinted[0].bounds == engine::platform::ScreenRect{0, 0, 1024, 768});
 }
+
+TEST_CASE("a window's creation flags and title reach SDL as configured (task F.2.1, WN7)") {
+    engine::platform::Context ctx{{.headless = true}};
+    auto on = ctx.createWindow(
+        {.title = "flags on", .width = 320, .height = 200, .resizable = true, .highDpi = true, .hidden = true});
+    REQUIRE(on.has_value());
+    SDL_Window* const onWindow = SDL_GetWindowFromID(on->id().value);
+    REQUIRE(onWindow != nullptr);
+    const SDL_WindowFlags onFlags = SDL_GetWindowFlags(onWindow);
+    CHECK((onFlags & SDL_WINDOW_RESIZABLE) != 0U);
+    CHECK((onFlags & SDL_WINDOW_HIGH_PIXEL_DENSITY) != 0U);
+    CHECK((onFlags & SDL_WINDOW_HIDDEN) != 0U);
+    CHECK(std::string_view{SDL_GetWindowTitle(onWindow)} == "flags on");
+
+    // The opposite sample, so a flag that is always set or never set cannot pass both.
+    auto off = ctx.createWindow(
+        {.title = "flags off", .width = 320, .height = 200, .resizable = false, .highDpi = false, .hidden = true});
+    REQUIRE(off.has_value());
+    SDL_Window* const offWindow = SDL_GetWindowFromID(off->id().value);
+    REQUIRE(offWindow != nullptr);
+    const SDL_WindowFlags offFlags = SDL_GetWindowFlags(offWindow);
+    CHECK((offFlags & SDL_WINDOW_RESIZABLE) == 0U);
+    CHECK((offFlags & SDL_WINDOW_HIGH_PIXEL_DENSITY) == 0U);
+    CHECK((offFlags & SDL_WINDOW_HIDDEN) != 0U);
+    CHECK(std::string_view{SDL_GetWindowTitle(offWindow)} == "flags off");
+}

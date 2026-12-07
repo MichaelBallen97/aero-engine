@@ -194,3 +194,19 @@ TEST_CASE("platform: a minimum size reads back and grows a smaller window (task 
     CHECK(created->size().width >= 500);
     CHECK(created->size().height >= 400);
 }
+
+TEST_CASE("platform: a negative minimum size clears that side, it does not keep the old minimum (task F.2.1, WN8)") {
+    engine::platform::Context ctx{{.headless = true}};
+    auto window = ctx.createWindow({.title = "neg", .width = 320, .height = 200, .hidden = true});
+    REQUIRE(window.has_value());
+    window->setMinimumSize(400, 300);
+    REQUIRE(window->minimumSize() == engine::platform::WindowSize{400, 300});  // ANTI-VACUITY: there is one to keep
+    window->setMinimumSize(-1, -1);
+    CHECK(window->minimumSize() == engine::platform::WindowSize{0, 0});
+    window->setMinimumSize(400, 300);
+    window->setMinimumSize(-5, 250);  // one side only: asymmetric on purpose
+    CHECK(window->minimumSize() == engine::platform::WindowSize{0, 250});
+    window->setMinimumSize(400, 300);
+    window->setMinimumSize(350, -7);
+    CHECK(window->minimumSize() == engine::platform::WindowSize{350, 0});
+}
