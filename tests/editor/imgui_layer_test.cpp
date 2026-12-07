@@ -34,6 +34,7 @@
 #include <aero/editor/editor_glyphs.hpp>    // task E.6.1 (I279): EDITOR_GLYPHS
 #include <aero/editor/editor_icons.hpp>     // task E.6.1 (I278): EDITOR_ICONS
 #include <aero/editor/editor_prefs.hpp>     // task E.6.2 (I294, I302): writeEditorPrefs / readEditorPrefs
+#include <aero/editor/editor_window.hpp>    // task F.2.1 (I475, I476): EditorWindowStart, managedMinimumWindowSize
 #include <aero/editor/entity_commands.hpp>  // task 2.4.2
 #include <aero/editor/entity_ops.hpp>
 #include <aero/editor/entity_presentation.hpp>
@@ -38200,4 +38201,234 @@ TEST_CASE(
     CHECK(callAt < flushEnd);
     std::filesystem::remove(std::filesystem::path(prefsFile), ec);
     std::filesystem::remove(std::filesystem::path(iniPath), ec);
+}
+
+namespace {
+
+[[nodiscard]] engine::platform::Event windowEvent(engine::platform::EventType type) {
+    engine::platform::Event event;
+    event.type = type;
+    return event;
+}
+
+[[nodiscard]] engine::platform::Event windowMovedEvent(std::int32_t x, std::int32_t y) {
+    engine::platform::Event event = windowEvent(engine::platform::EventType::WindowMoved);
+    event.position = engine::platform::WindowPosition{x, y};
+    return event;
+}
+
+[[nodiscard]] engine::platform::Event windowResizedEvent(std::int32_t width, std::int32_t height) {
+    engine::platform::Event event = windowEvent(engine::platform::EventType::WindowResized);
+    event.size = engine::platform::WindowSize{width, height};
+    return event;
+}
+
+}  // namespace
+
+TEST_CASE(
+    "editor: a managed window gets its minimum, writes a full-screen change at once and its rect at quit "
+    "(task F.2.1, C1, I475)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "prefs i475", .width = 1280, .height = 800});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+
+    const std::string prefsFile = uniqueEditorPrefsFile();
+    const std::string iniPath = prefsFile + ".ini";
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(prefsFile), ec);
+    std::filesystem::remove(std::filesystem::path(iniPath), ec);
+    {
+        // The previous session's window, which the start below is resolved from: with no file the document says full
+        // screen (a first run), and a windowed start would differ from it at once.
+        engine::editor::EditorPrefs saved;
+        saved.window = engine::editor::WindowPrefs{.fullScreen = false,
+                                                   .maximized = false,
+                                                   .position = engine::platform::WindowPosition{100, 100},
+                                                   .size = engine::platform::WindowSize{1280, 800}};
+        REQUIRE(engine::editor::writeEditorPrefs(prefsFile, saved).empty());
+    }
+    const engine::editor::EditorWindowStart start{.position = engine::platform::WindowPosition{100, 100},
+                                                  .size = engine::platform::WindowSize{1280, 800},
+                                                  .minimumSize = engine::platform::WindowSize{1024, 640}};
+    {
+        std::optional<engine::editor::EditorApp> app =
+            engine::editor::EditorApp::create(*device, *window, ctx,
+                                              {.persistLayout = true,
+                                               .unfocusedFrameCapHz = 0.0F,
+                                               .restoreLastProject = false,
+                                               .recentProjectsPath = uniqueRecentsFile(),
+                                               .layoutIniPath = iniPath,
+                                               .editorPrefsPath = prefsFile,
+                                               .managedWindow = start});
+        REQUIRE(app.has_value());
+        // (1) the minimum, as the app computes it at its own resolved scale.
+        const engine::platform::WindowSize expected = engine::editor::managedMinimumWindowSize(
+            app->uiScale(), engine::platform::ScreenRect{100, 100, 1280, 800}, ctx.displays());
+        REQUIRE(expected.width > 0);
+        REQUIRE(expected.height > 0);
+        CHECK(window->minimumSize() == expected);
+        // (2) a launch that changes nothing writes nothing.
+        e62Ticks(*app, 3);
+        CHECK(app->editorPrefsWriteCount() == 0U);
+        // (3) a full-screen change is written at once.
+        app->requestGameInputEvent(windowEvent(engine::platform::EventType::WindowEnteredFullScreen));
+        REQUIRE(app->tick());
+        CHECK(app->editorPrefsWriteCount() == 1U);
+        {
+            bool corrupt = true;
+            const engine::editor::EditorPrefs onDisk = engine::editor::readEditorPrefs(prefsFile, corrupt);
+            CHECK_FALSE(corrupt);
+            CHECK(onDisk.window.fullScreen);
+        }
+        // (4) and so is leaving it.
+        app->requestGameInputEvent(windowEvent(engine::platform::EventType::WindowLeftFullScreen));
+        REQUIRE(app->tick());
+        CHECK(app->editorPrefsWriteCount() == 2U);
+        {
+            bool corrupt = true;
+            const engine::editor::EditorPrefs onDisk = engine::editor::readEditorPrefs(prefsFile, corrupt);
+            CHECK_FALSE(corrupt);
+            CHECK_FALSE(onDisk.window.fullScreen);
+        }
+        // (5) a move and a resize alone are not written before quit.
+        app->requestGameInputEvent(windowMovedEvent(-500, 40));
+        app->requestGameInputEvent(windowResizedEvent(1600, 900));
+        e62Ticks(*app, 2);
+        CHECK(app->editorPrefsWriteCount() == 2U);
+        // (6) the rect is written in the quitting tick.
+        app->requestGameInputEvent(windowMovedEvent(-480, 60));
+        app->requestGameInputEvent(windowResizedEvent(1500, 850));
+        app->requestGuardedQuit();
+        CHECK(app->tick() == false);
+        CHECK(app->editorPrefsWriteCount() == 3U);
+        // (7) no test window is ever put into full screen.
+        CHECK_FALSE(window->fullScreen());
+    }
+    bool corrupt = true;
+    const engine::editor::EditorPrefs after = engine::editor::readEditorPrefs(prefsFile, corrupt);
+    CHECK_FALSE(corrupt);
+    CHECK(after.window == engine::editor::WindowPrefs{.fullScreen = false,
+                                                      .maximized = false,
+                                                      .position = engine::platform::WindowPosition{-480, 60},
+                                                      .size = engine::platform::WindowSize{1500, 850}});
+    std::filesystem::remove(std::filesystem::path(prefsFile), ec);
+    std::filesystem::remove(std::filesystem::path(iniPath), ec);
+}
+
+TEST_CASE(
+    "editor: only main.cpp manages the window, and an unmanaged app tracks and writes nothing (task F.2.1, C2, I476)") {
+    // (a) an app with no managed window: no minimum, no write, whatever the window does and however it quits.
+    {
+        engine::platform::Context ctx;
+        if (!ctx.valid()) {
+            AERO_SKIP_OR_FAIL("no platform context");
+        }
+        std::optional<engine::platform::Window> window =
+            ctx.createWindow({.title = "prefs i476", .width = 640, .height = 400});
+        REQUIRE(window.has_value());
+        std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+        if (!device) {
+            AERO_SKIP_OR_FAIL("no GPU device");
+        }
+        const std::string prefsFile = uniqueEditorPrefsFile();
+        const std::string iniPath = prefsFile + ".ini";
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path(prefsFile), ec);
+        std::filesystem::remove(std::filesystem::path(iniPath), ec);
+        {
+            std::optional<engine::editor::EditorApp> app =
+                engine::editor::EditorApp::create(*device, *window, ctx,
+                                                  {.persistLayout = true,
+                                                   .unfocusedFrameCapHz = 0.0F,
+                                                   .restoreLastProject = false,
+                                                   .recentProjectsPath = uniqueRecentsFile(),
+                                                   .layoutIniPath = iniPath,
+                                                   .editorPrefsPath = prefsFile});
+            REQUIRE(app.has_value());
+            e62Ticks(*app, 5);
+            CHECK(window->minimumSize() == engine::platform::WindowSize{0, 0});
+            app->requestGameInputEvent(windowEvent(engine::platform::EventType::WindowEnteredFullScreen));
+            REQUIRE(app->tick());
+            app->requestGameInputEvent(windowEvent(engine::platform::EventType::WindowLeftFullScreen));
+            REQUIRE(app->tick());
+            app->requestGameInputEvent(windowMovedEvent(-500, 40));
+            app->requestGameInputEvent(windowResizedEvent(1600, 900));
+            e62Ticks(*app, 2);
+            app->requestGameInputEvent(windowMovedEvent(-480, 60));
+            app->requestGameInputEvent(windowResizedEvent(1500, 850));
+            app->requestGuardedQuit();
+            CHECK(app->tick() == false);
+            CHECK(app->editorPrefsWriteCount() == 0U);
+        }
+        CHECK_FALSE(std::filesystem::exists(std::filesystem::path(prefsFile), ec));
+        std::filesystem::remove(std::filesystem::path(iniPath), ec);
+    }
+
+    // (b) source text. The needles are assembled from pieces so this case does not contain what it forbids.
+    const std::string setter = std::string(".managed") + "Window =";
+    const std::string reader = std::string("config.managed") + "Window";
+    const std::string i475Name = std::string("I47") + "5)";
+    const std::string i476Name = std::string("I47") + "6)";
+    const std::filesystem::path srcDir{AERO_EDITOR_SRC_DIR};
+    std::size_t setterLines = 0;
+    std::size_t setterInMain = 0;
+    std::size_t readerOutsideApp = 0;
+    std::size_t readerInApp = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(srcDir)) {
+        const std::filesystem::path ext = entry.path().extension();
+        if (ext != ".cpp" && ext != ".hpp") {
+            continue;
+        }
+        const bool isMain = entry.path().filename() == "main.cpp";
+        const bool isApp = entry.path().filename() == "editor_app.cpp";
+        for (const std::string& line : editorSourceCodeLines(entry.path().string())) {
+            if (line.find(setter) != std::string::npos) {
+                ++setterLines;
+                setterInMain += isMain ? 1U : 0U;
+            }
+            if (line.find(reader) != std::string::npos) {
+                ++(isApp ? readerInApp : readerOutsideApp);
+            }
+        }
+    }
+    CHECK(setterLines == 1U);
+    CHECK(setterInMain == 1U);
+    CHECK(readerOutsideApp == 0U);
+    CHECK(readerInApp > 0U);  // anti-vacuity: the scan sees the one reader
+
+    // In tests/, the setter appears only between I475's name and I476's, in this file.
+    const std::filesystem::path testsDir = srcDir.parent_path().parent_path() / "tests";
+    std::size_t testSetters = 0;
+    std::size_t outsideI475 = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(testsDir)) {
+        const std::filesystem::path ext = entry.path().extension();
+        if (!entry.is_regular_file() || (ext != ".cpp" && ext != ".hpp" && ext != ".h" && ext != ".inl")) {
+            continue;
+        }
+        const bool isThisFile = entry.path().filename() == "imgui_layer_test.cpp";
+        const std::vector<std::string> code = editorSourceCodeLines(entry.path().string());
+        std::size_t from = code.size();
+        std::size_t to = 0;
+        if (isThisFile) {
+            from = soleLineContaining(code, i475Name);
+            to = soleLineContaining(code, i476Name);
+        }
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            if (code[i].find(setter) == std::string::npos) {
+                continue;
+            }
+            ++testSetters;
+            outsideI475 += (isThisFile && i > from && i < to) ? 0U : 1U;
+        }
+    }
+    CHECK(testSetters > 0U);  // anti-vacuity: I475's own setter is seen
+    CHECK(outsideI475 == 0U);
 }

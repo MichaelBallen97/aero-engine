@@ -297,3 +297,22 @@ TEST_CASE("editor window: only a full-screen or maximize change is written befor
     CHECK_FALSE(ed::windowPrefsWriteDue(sz, base, false));
     CHECK(ed::windowPrefsWriteDue(sz, base, true));
 }
+
+TEST_CASE("editor window: the managed minimum is scaled, then fitted to the display holding the window (WS13)") {
+    const std::vector<pf::DisplayInfo> displays = twoDisplays();
+    const std::span<const pf::DisplayInfo> all(displays);
+    const std::optional<pf::ScreenRect> onMain = pf::ScreenRect{100, 100, 1280, 800};
+    CHECK(ed::managedMinimumWindowSize(1.5F, onMain, all) == pf::WindowSize{1536, 960});
+
+    const std::vector<pf::DisplayInfo> small = {display({0, 0, 1280, 720}, true)};
+    const std::span<const pf::DisplayInfo> smallSpan(small);
+    CHECK(ed::managedMinimumWindowSize(1.0F, std::nullopt, smallSpan) == pf::WindowSize{1024, 640});
+    CHECK(ed::managedMinimumWindowSize(1.5F, std::nullopt, smallSpan) == pf::WindowSize{1280, 720});
+
+    // The centre (-500, 500) is on the portrait display, 1080 x 1920: the width is fitted, the height is not.
+    const std::optional<pf::ScreenRect> onPortrait = pf::ScreenRect{-1000, 100, 1000, 800};
+    CHECK(ed::managedMinimumWindowSize(1.5F, onPortrait, all) == pf::WindowSize{1080, 960});
+
+    CHECK(ed::managedMinimumWindowSize(2.0F, std::nullopt, std::span<const pf::DisplayInfo>{}) ==
+          pf::WindowSize{2048, 1280});
+}

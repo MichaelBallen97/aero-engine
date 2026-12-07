@@ -373,9 +373,9 @@ TEST_CASE(
         // task E.6.3: header, floor, pane, crumb row, tree row, footer -- and, since the code-review round, the pane's
         // chrome (assetContentsPaneChromeHeight), the height the Assets budget reserves.
         {"asset_browser_chrome.hpp", "PPPPPPP"},
-        {"breadcrumb.hpp", "P"},     // task E.6.2: breadcrumbLayout
-        {"console_view.hpp", "PP"},  // task E.6.3: consoleRowLayout, consoleSegmentGap
-        {"editor_window.hpp", "P"},  // task F.2.1: editorMinimumWindowSize
+        {"breadcrumb.hpp", "P"},      // task E.6.2: breadcrumbLayout
+        {"console_view.hpp", "PP"},   // task E.6.3: consoleRowLayout, consoleSegmentGap
+        {"editor_window.hpp", "PP"},  // task F.2.1: editorMinimumWindowSize, managedMinimumWindowSize
         {"gizmo_style.hpp", "PP"},
         {"hierarchy_view.hpp", "PP"},    // task E.6.3: hierarchyRowLayout, hierarchyHeaderLayout
         {"inspector_model.hpp", "PPP"},  // task E.6.3: inspectorAxisLayout, inspectorHeaderLayout, addComponentLayout

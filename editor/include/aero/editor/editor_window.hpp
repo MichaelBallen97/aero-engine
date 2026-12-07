@@ -46,6 +46,13 @@ struct EditorWindowStart {
                                                      std::span<const platform::DisplayInfo> displays,
                                                      platform::WindowSize minimum) noexcept;
 
+// editorMinimumWindowSize(uiScale), fitted by effectiveMinimumWindowSize to the usable area of the display that holds
+// `windowedRect`'s centre (displayIndexHolding), else the primary display (primaryDisplayIndex). With no display, the
+// minimum is returned unfitted.
+[[nodiscard]] platform::WindowSize managedMinimumWindowSize(float uiScale,
+                                                            const std::optional<platform::ScreenRect>& windowedRect,
+                                                            std::span<const platform::DisplayInfo> displays) noexcept;
+
 [[nodiscard]] platform::WindowConfig editorWindowConfig(const EditorWindowStart& start);
 
 // Follows the window from SDL's events: SDL exposes no windowed rect, so the rect is the last move and resize seen

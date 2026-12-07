@@ -33,6 +33,7 @@
 #include <aero/editor/edit_actions.hpp>    // task F.1.3 -- EditAction, by value in the request seam
 #include <aero/editor/editor_prefs.hpp>    // task F.2.1 -- a VALUE member (editorPrefsDocument); PURE
 #include <aero/editor/editor_theme.hpp>    // task E.6.1 -- EditorAppConfig's clear reads the theme; PURE
+#include <aero/editor/editor_window.hpp>   // task F.2.1 -- EditorAppConfig::managedWindow, a WindowStateTracker; PURE
 #include <aero/editor/entity_ops.hpp>      // a VALUE member (rootOrder) needs RootOrder's definition
 #include <aero/editor/gizmo.hpp>           // task E.6.2 -- a VALUE member (transformTools); PURE and ImGui-free
 #include <aero/editor/imgui_layer.hpp>
@@ -202,6 +203,9 @@ struct EditorAppConfig {
     // project holds a .ts script under its assets root MUST set it, or it runs whatever the machine's environment
     // names. Appended last so every existing designated initializer stays in declaration order.
     std::string esbuildPath;
+    // task F.2.1: the window this app manages, as main.cpp resolved it. Only main.cpp sets it. Absent, no minimum size
+    // is set, View > Full Screen is disabled and no window key is written (C1, C2).
+    std::optional<EditorWindowStart> managedWindow;
 };
 
 // Sleep applied when the window is not presentable (minimized) — inherited verbatim from 2.1.1.
@@ -1025,6 +1029,8 @@ private:
     // task F.2.1: the ONE writer of editor_prefs.json. It starts from editorPrefsDocument, assigns the keys this app
     // owns, writes when the path is non-empty and keeps the result as the document, whether or not the write held.
     void flushEditorPrefs();
+    // task F.2.1: sets the window's minimum size from the UI scale now in force (A13). Only called with a tracker.
+    void applyWindowMinimum();
 
     // BY VALUE + move (task 2.2.4): EditorAppConfig gained a std::string field, so it is no longer
     // trivially copyable and modernize-pass-by-value (--warnings-as-errors in CI) requires this shape.
@@ -1206,6 +1212,9 @@ private:
     // task F.2.1 (C8): the preferences document as last read or written. A write starts from it, assigns the keys
     // this app owns and keeps every other one, so no writer resets a key it does not own.
     EditorPrefs editorPrefsDocument{};
+    // task F.2.1: engaged only when config.managedWindow is. Follows the window from every event handleEvent sees.
+    std::optional<WindowStateTracker> windowTracker;
+    float windowMinimumScale = 0.0F;    // the UI scale the window's minimum was last applied at
     std::size_t editorPrefsWrites = 0;  // task E.6.2: editorPrefsWriteCount()'s value, named apart from it
     // ---- task E.6.2 -----------------------------------------------------------------------------------
     FrameTimeReadout frameReadout;  // D14: fed once per tick, on the statement after frameClock.tick()

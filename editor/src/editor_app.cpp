@@ -369,7 +369,12 @@ std::optional<EditorApp> EditorApp::create(rhi::Device& device, platform::Window
     }
 
     EditorApp app(std::move(*layer), ctx, config);
-    app.window = &window;                                   // task 2.5.1, F14/A19
+    app.window = &window;  // task 2.5.1, F14/A19
+    if (config.managedWindow.has_value()) {
+        // task F.2.1 (C1, A13): the minimum needs the UI scale, which exists once the layer does.
+        app.windowTracker.emplace(*config.managedWindow);
+        app.applyWindowMinimum();
+    }
     app.dialogChannel = std::make_shared<DialogChannel>();  // never null on a LIVE app
     // task 3.1.5: the loader holds the device and nothing else that outlives a call -- no GPU object,
     // by design (§0.26), which is what makes its position in the teardown order a non-question. The
@@ -567,6 +572,9 @@ void EditorApp::flushEditorPrefs() {
     prefs.snapTranslateStep = transformTools.snap.translateStep;
     prefs.snapRotateStepDegrees = transformTools.snap.rotateStepDegrees;
     prefs.snapScaleStep = transformTools.snap.scaleStep;
+    if (windowTracker.has_value()) {
+        prefs.window = windowTracker->prefs();  // task F.2.1: an unmanaged app keeps the document's window keys
+    }
     if (!editorPrefsPath.empty()) {
         if (const std::string reason = writeEditorPrefs(editorPrefsPath, prefs); !reason.empty()) {
             AERO_LOG_WARN("editor: could not write preferences '{}' -- {}", editorPrefsPath, reason);
@@ -575,6 +583,13 @@ void EditorApp::flushEditorPrefs() {
         }
     }
     editorPrefsDocument = prefs;
+}
+
+void EditorApp::applyWindowMinimum() {
+    const platform::WindowSize size =
+        managedMinimumWindowSize(layer.uiScale(), windowTracker->windowedRect(), ctx->displays());
+    window->setMinimumSize(size.width, size.height);
+    windowMinimumScale = layer.uiScale();
 }
 
 void EditorApp::persistProjectState() {
@@ -765,6 +780,13 @@ void EditorApp::restoreAfterPlay() {
 }
 
 void EditorApp::handleEvent(const platform::Event& ev) {
+    if (windowTracker.has_value()) {
+        // task F.2.1: polled and injected events both pass through here. Only windowPrefsWriteDue decides a write.
+        windowTracker->observe(ev);
+        if (windowPrefsWriteDue(windowTracker->prefs(), editorPrefsDocument.window, false)) {
+            editorPrefsDirty = true;
+        }
+    }
     switch (ev.type) {
         case platform::EventType::Quit:
         case platform::EventType::WindowClose:
@@ -1474,6 +1496,9 @@ bool EditorApp::tick() {
         pendingEditAction.reset();
     }
     layer.beginFrame();
+    if (windowTracker.has_value() && layer.uiScale() != windowMinimumScale) {
+        applyWindowMinimum();  // the scale is re-resolved every frame; both sides come out of the same quantiser
+    }
     ShellUiState ui{.applyDefaultLayout = applyDefaultLayout,
                     .placeUnplacedPanels = placeUnplacedPanels,
                     .bottomDockFraction = bottomDockFraction,  // task E.6.3 (round 4): create()'s resolved value
@@ -1783,9 +1808,15 @@ bool EditorApp::tick() {
     }
     // task F.2.1 (A11): the end-of-tick slot's second tenant. A change made in the quitting tick has no next tick to
     // flush it at the top of, so it is written here. It extends the slot rather than twinning it.
-    if (!running && editorPrefsDirty) {
-        editorPrefsDirty = false;
-        flushEditorPrefs();
+    if (!running) {
+        if (windowTracker.has_value() &&
+            windowPrefsWriteDue(windowTracker->prefs(), editorPrefsDocument.window, true)) {
+            editorPrefsDirty = true;  // C6: the rect is written at quit, never per move
+        }
+        if (editorPrefsDirty) {
+            editorPrefsDirty = false;
+            flushEditorPrefs();
+        }
     }
     AERO_PROFILE_FRAME_MARK;
 

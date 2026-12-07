@@ -112,6 +112,21 @@ EditorWindowStart resolveStartupWindow(const WindowPrefs& saved, std::span<const
     return start;
 }
 
+platform::WindowSize managedMinimumWindowSize(float uiScale, const std::optional<platform::ScreenRect>& windowedRect,
+                                              std::span<const platform::DisplayInfo> displays) noexcept {
+    const platform::WindowSize minimum = editorMinimumWindowSize(uiScale);
+    if (displays.empty()) {
+        return minimum;
+    }
+    std::size_t index = primaryDisplayIndex(displays);
+    if (windowedRect.has_value()) {
+        if (const std::optional<std::size_t> holding = displayIndexHolding(*windowedRect, displays)) {
+            index = *holding;
+        }
+    }
+    return effectiveMinimumWindowSize(minimum, usableOf(displays[index]));
+}
+
 platform::WindowConfig editorWindowConfig(const EditorWindowStart& start) {
     platform::WindowConfig config;
     config.title = EDITOR_WINDOW_TITLE;
