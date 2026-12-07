@@ -24,6 +24,8 @@
 //
 // PUBLIC, and therefore ImGui-free and entt-free BY FILE PLACEMENT (.claude/rules/editor.md).
 
+#include <aero/platform/event.hpp>
+
 #include <optional>
 #include <string>
 #include <string_view>
@@ -31,6 +33,15 @@
 namespace engine::editor {
 
 inline constexpr int EDITOR_PREFS_FORMAT_VERSION = 1;
+
+// task F.2.1: the editor window's remembered state. The keys come with the parser (a later step of the task).
+struct WindowPrefs {
+    bool fullScreen = true;  // windowFullScreen: absent is true, so a first run is full screen
+    bool maximized = false;  // windowMaximized
+    std::optional<platform::WindowPosition> position;  // windowX, windowY: both or neither
+    std::optional<platform::WindowSize> size;          // windowWidth, windowHeight: both or neither
+    bool operator==(const WindowPrefs&) const = default;
+};
 
 struct EditorPrefs {
     // task E.3.2. TRUE is the shipping behaviour and therefore the default -- and it is also what a
