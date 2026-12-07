@@ -2,10 +2,11 @@
 // Aero Engine -- the Viewport's HUD as VALUES (task E.6.3, spec D9). PUBLIC and PURE: no ImGui, no GPU, so tier 0 walks
 // the layout, its drop order, the press claim, the draw-call sum, the count abbreviation and every text (VO1-VO14) that
 // viewport_panel.cpp only measures and draws. The record at the bottom is what the panel DREW.
-#include <aero/core/math.hpp>               // Vec2
-#include <aero/editor/editor_camera.hpp>    // ProjectionMode
-#include <aero/editor/status_bar.hpp>       // FrameTimeReadout, frameReadoutText
-#include <aero/editor/view_axis_gizmo.hpp>  // ViewAxisPaintOrder, ViewAxisLine, VIEW_AXIS_MAX_LINES
+#include <aero/core/math.hpp>                // Vec2
+#include <aero/editor/editor_camera.hpp>     // ProjectionMode
+#include <aero/editor/status_bar.hpp>        // FrameTimeReadout, frameReadoutText
+#include <aero/editor/view_axis_gizmo.hpp>   // ViewAxisPaintOrder, ViewAxisLine, VIEW_AXIS_MAX_LINES
+#include <aero/editor/viewport_options.hpp>  // VIEW_OPTIONS_SLIDER_FONT_MULTIPLE (task F.2.2)
 
 #include <array>
 #include <cstddef>
@@ -105,9 +106,9 @@ struct ViewportDrawCounts {
 // a space before the unit. "184 k", "1.2 M", "18446744073 G". Overwrites `out`.
 void abbreviateCount(std::uint64_t value, std::string& out);
 
-// Moved from viewport_panel.cpp:64-65 (D1): the popover's combo and slider widths, in font units.
+// Moved from viewport_panel.cpp:64-65 (D1): the popover's combo width, in font units. The slider's width,
+// VIEW_OPTIONS_SLIDER_FONT_MULTIPLE, lives in viewport_options.hpp (task F.2.2).
 inline constexpr float VIEW_OPTIONS_COMBO_FONT_MULTIPLE = 7.0F;
-inline constexpr float VIEW_OPTIONS_SLIDER_FONT_MULTIPLE = 10.0F;
 
 // "Perspective 60" AERO_GLYPH_DEGREE (the fov rounded to whole degrees), "Orthographic" whatever the fov, and
 // "Perspective" alone for a non-finite fov. Overwrites `out`.

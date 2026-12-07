@@ -601,6 +601,7 @@ add_executable(aero_editor_shell_test editor/shell_test.cpp editor/hierarchy_tes
                editor/asset_browser_chrome_test.cpp    # task E.6.3 — the Assets model (AH)
                editor/viewport_hud_test.cpp            # task E.6.3 — the Viewport HUD model (VO)
                editor/editor_window_test.cpp           # task F.2.1 -- the editor window's resolver, minimum and tracker (WS)
+               editor/viewport_options_test.cpp        # task F.2.2 -- the viewport options value and its request (VW)
                editor/project_ui_view_test.cpp         # task E.6.4 — the Welcome and New Project model (WL, NP)
                editor/script_types_test.cpp            # task 4.2.2 — the declarations and tsconfig writer (DT8+)
                editor/esbuild_tool_test.cpp            # task 4.3.1 — the pinned esbuild and its pure rules (EB)

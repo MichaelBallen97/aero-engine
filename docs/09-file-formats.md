@@ -1279,7 +1279,7 @@ would hand every teammate a taste. It is a **separate file from `editor_tools.js
 second key in it, because `BlenderService::setOverridePath` writes that file whole from a fresh
 struct, so any second key there is reset to its default by every `Locate…` and every `Re-detect`.
 
-**Envelope.** Twelve root keys, in this exact order on save; the four position and size keys are written only when
+**Envelope.** Twenty root keys, in this exact order on save; the four position and size keys are written only when
 the window has one.
 
 | Key | Kind | Required | Rule |
@@ -1296,6 +1296,14 @@ the window has one.
 | `windowY` | number, integral | no | as `windowX` |
 | `windowWidth` | number, integral | no | absent means no remembered size. Paired with `windowHeight`. In `[1, 32768]`; otherwise a parse failure |
 | `windowHeight` | number, integral | no | as `windowWidth` |
+| `viewportProjection` | string | no | absent means `"perspective"` (task F.2.2). Exactly `"perspective"` or `"orthographic"`, case included; any other string or a non-string is a parse failure |
+| `viewportFovDegrees` | number, integral | no | absent means `60`. In `[10, 120]`; a float lexeme such as `60.0`, a string or an out-of-range value is a parse failure. Only the Perspective projection uses it |
+| `viewportTonemap` | string | no | absent means `"aces"`. Exactly `"none"`, `"reinhard"` or `"aces"`, case included; otherwise a parse failure |
+| `viewportExposure` | number | no | absent means `1`. Finite and in `[0.015625, 64]` (`2^-6` to `2^6`); an out-of-range, non-finite or non-number value is a parse failure, never a clamped value |
+| `viewportGrid` | bool | no | absent means `true`. A non-bool is a parse failure |
+| `viewportGizmos` | bool | no | absent means `true`. A non-bool is a parse failure |
+| `viewportViewAxis` | bool | no | absent means `true`. A non-bool is a parse failure |
+| `viewportStats` | bool | no | absent means `true`. A non-bool is a parse failure |
 
 A **missing file** is default preferences, **silently** — the normal state on a machine where the
 user has never opened the View menu. A file that **exists but does not parse**, or carries a wrong

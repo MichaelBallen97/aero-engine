@@ -24,6 +24,7 @@
 //
 // PUBLIC, and therefore ImGui-free and entt-free BY FILE PLACEMENT (.claude/rules/editor.md).
 
+#include <aero/editor/viewport_options.hpp>
 #include <aero/platform/event.hpp>
 
 #include <optional>
@@ -59,6 +60,9 @@ struct EditorPrefs {
     // task F.2.1: windowFullScreen, windowMaximized, windowX/windowY and windowWidth/windowHeight. An ABSENT
     // windowFullScreen is TRUE (a first run opens full screen); a position or a size is both of its keys or neither.
     WindowPrefs window{};
+    // task F.2.2: viewportProjection, viewportFovDegrees, viewportTonemap, viewportExposure and the four toggles
+    // viewportGrid, viewportGizmos, viewportViewAxis, viewportStats (docs/09 section 8.5). Absent is the default.
+    ViewportOptions viewport{};
 };
 
 // nullopt on unparseable JSON, a non-object root, a wrong "version", a PRESENT-but-non-bool value, or (task
