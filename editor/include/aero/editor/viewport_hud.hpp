@@ -2,10 +2,9 @@
 // Aero Engine -- the Viewport's HUD as VALUES (task E.6.3, spec D9). PUBLIC and PURE: no ImGui, no GPU, so tier 0 walks
 // the layout, its drop order, the press claim, the draw-call sum, the count abbreviation and every text (VO1-VO14) that
 // viewport_panel.cpp only measures and draws. The record at the bottom is what the panel DREW.
-#include <aero/core/math.hpp>                // Vec2
-#include <aero/editor/status_bar.hpp>        // FrameTimeReadout, frameReadoutText
-#include <aero/editor/view_axis_gizmo.hpp>   // ViewAxisPaintOrder, ViewAxisLine, VIEW_AXIS_MAX_LINES
-#include <aero/editor/viewport_options.hpp>  // VIEW_OPTIONS_SLIDER_FONT_MULTIPLE (task F.2.2)
+#include <aero/core/math.hpp>               // Vec2
+#include <aero/editor/status_bar.hpp>       // FrameTimeReadout, frameReadoutText
+#include <aero/editor/view_axis_gizmo.hpp>  // ViewAxisPaintOrder, ViewAxisLine, VIEW_AXIS_MAX_LINES
 
 #include <array>
 #include <cstddef>

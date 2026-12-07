@@ -23,6 +23,7 @@
 #include <aero/render/post_process.hpp>       // task 3.6.3: the owned HDR target + the fullscreen resolve
 #include <aero/render/render_target.hpp>
 #include <aero/render/selection_outline.hpp>  // task E.1.4: the composite + SelectionOutlineParams
+#include <aero/render/tonemap.hpp>            // TonemapParams, held by value below
 #include <aero/scene/camera.hpp>              // task F.1.5: CameraFault, for the inset's warned-fault member
 #include <aero/scene_render/scene_renderer.hpp>
 
