@@ -313,6 +313,10 @@ void PlaySession::feed(const platform::Event& event, const GameImageRect& image,
         case EventType::WindowFocusLost:
         case EventType::WindowMinimized:
         case EventType::WindowRestored:
+        case EventType::WindowMoved:
+        case EventType::WindowMaximized:
+        case EventType::WindowEnteredFullScreen:
+        case EventType::WindowLeftFullScreen:
         case EventType::GamepadConnected:
         case EventType::GamepadDisconnected:
             break;  // a window event would clear held state with no edge (A5); the pads were handled above

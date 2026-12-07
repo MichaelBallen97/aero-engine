@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -23,6 +24,15 @@ namespace engine::platform {
 
 class Context;
 
+// A rectangle in the desktop's window coordinates: points on macOS and Wayland, physical pixels on Windows and X11.
+struct ScreenRect {
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    std::int32_t width = 0;
+    std::int32_t height = 0;
+    constexpr bool operator==(const ScreenRect&) const noexcept = default;
+};
+
 // How to create a window. Sizes are LOGICAL (point) units; on a HiDPI display the pixel framebuffer
 // is larger — query Window::pixelSize() for it.
 struct WindowConfig {
@@ -30,8 +40,12 @@ struct WindowConfig {
     std::int32_t width = 1280;
     std::int32_t height = 720;
     bool resizable = true;
-    bool highDpi = true;  // request a high-pixel-density framebuffer (SDL_WINDOW_HIGH_PIXEL_DENSITY)
-    bool hidden = false;  // create without showing it (tests); call show() to reveal it later
+    bool highDpi = true;                     // request a high-pixel-density framebuffer (SDL_WINDOW_HIGH_PIXEL_DENSITY)
+    bool hidden = false;                     // create without showing it (tests); call show() to reveal it later
+    std::optional<WindowPosition> position;  // absent: the backend's default placement
+    WindowSize minimumSize{};                // {0, 0}: none
+    bool fullScreen = false;  // requested before the first show, never as a creation flag (no windowed frame)
+    bool maximized = false;   // likewise
 };
 
 // WindowSize (the logical/pixel size value type) moved to <aero/platform/event.hpp> in task 0.3.2 so
@@ -60,6 +74,16 @@ public:
     void setSize(std::int32_t width, std::int32_t height);  // logical units
     void show();
     void hide();
+
+    // Position, minimum size, full screen and maximize (task F.2.1). Window coordinates, see ScreenRect.
+    [[nodiscard]] WindowPosition position() const;
+    void setPosition(std::int32_t x, std::int32_t y);
+    [[nodiscard]] WindowSize minimumSize() const;
+    void setMinimumSize(std::int32_t width, std::int32_t height);  // {0, 0} clears it; grows a smaller window
+    // A REQUEST: the change arrives as WindowEnteredFullScreen / WindowLeftFullScreen, and fullScreen() flips with it.
+    void setFullScreen(bool fullScreen);
+    [[nodiscard]] bool fullScreen() const;
+    [[nodiscard]] bool maximized() const;
 
 private:
     friend class Context;  // the only maker of Windows

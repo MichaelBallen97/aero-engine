@@ -4,6 +4,9 @@
 #include <doctest/doctest.h>
 
 #include <optional>
+#include <ostream>  // MSVC: a CHECK over a std::string_view needs the complete std::ostream
+#include <string_view>
+#include <vector>
 
 namespace {
 // Push one synthetic SDL event and pull the single engine event it should translate to. Drains any
@@ -215,4 +218,75 @@ TEST_CASE("ctx.input() reflects a key after the pump translates it") {
     }
     CHECK(ctx.input().keyDown(engine::platform::Key::Space));
     CHECK(ctx.input().keyPressed(engine::platform::Key::Space));
+}
+
+TEST_CASE("pump translates SDL_EVENT_WINDOW_MOVED to WindowMoved with the position, not a size (task F.2.1, WN1)") {
+    engine::platform::Context ctx{{.headless = true}};
+    SDL_Event e{};
+    e.type = SDL_EVENT_WINDOW_MOVED;
+    e.window.windowID = 7;
+    e.window.data1 = -1080;
+    e.window.data2 = -213;
+    auto ev = roundTrip(ctx, e);
+    REQUIRE(ev.has_value());
+    CHECK(ev->type == engine::platform::EventType::WindowMoved);
+    CHECK(ev->window.value == 7);
+    CHECK(ev->position == engine::platform::WindowPosition{-1080, -213});
+}
+
+TEST_CASE("pump translates maximize and the two full-screen changes, each to its own type (task F.2.1, WN2)") {
+    struct Row {
+        SDL_EventType in;
+        engine::platform::EventType out;
+    };
+    const Row rows[] = {{SDL_EVENT_WINDOW_MAXIMIZED, engine::platform::EventType::WindowMaximized},
+                        {SDL_EVENT_WINDOW_ENTER_FULLSCREEN, engine::platform::EventType::WindowEnteredFullScreen},
+                        {SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, engine::platform::EventType::WindowLeftFullScreen}};
+    engine::platform::Context ctx{{.headless = true}};
+    for (const Row& row : rows) {
+        SDL_Event e{};
+        e.type = row.in;
+        e.window.windowID = 9;
+        auto ev = roundTrip(ctx, e);
+        REQUIRE(ev.has_value());
+        CHECK(ev->type == row.out);
+        CHECK(ev->window.value == 9);
+    }
+}
+
+TEST_CASE("the menu-bar hint is set on every Context built with the flag, and only then (task F.2.1, WN3)") {
+    {
+        const engine::platform::Context ctx{{.headless = true, .hideMenuBarInFullScreen = true}};
+        REQUIRE(ctx.valid());
+        const char* hint = SDL_GetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY);
+        REQUIRE(hint != nullptr);
+        CHECK(std::string_view{hint} == "0");
+    }
+    {
+        const engine::platform::Context ctx{{.headless = true}};
+        REQUIRE(ctx.valid());
+        CHECK(SDL_GetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY) == nullptr);
+    }
+    {
+        const engine::platform::Context ctx{{.headless = true, .hideMenuBarInFullScreen = true}};
+        REQUIRE(ctx.valid());
+        const char* hint = SDL_GetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY);
+        REQUIRE(hint != nullptr);
+        CHECK(std::string_view{hint} == "0");
+    }
+}
+
+TEST_CASE("a headless Context reports one primary display, and usable bounds from SDL's own hint (task F.2.1, WN6)") {
+    engine::platform::Context ctx{{.headless = true}};
+    const std::vector<engine::platform::DisplayInfo> displays = ctx.displays();
+    REQUIRE(displays.size() == 1);
+    CHECK(displays[0].primary);
+    CHECK(displays[0].bounds == engine::platform::ScreenRect{0, 0, 1024, 768});
+
+    REQUIRE(SDL_SetHint(SDL_HINT_DISPLAY_USABLE_BOUNDS, "0,24,1024,700"));
+    const std::vector<engine::platform::DisplayInfo> hinted = ctx.displays();
+    REQUIRE(SDL_ResetHint(SDL_HINT_DISPLAY_USABLE_BOUNDS));
+    REQUIRE(hinted.size() == 1);
+    CHECK(hinted[0].usableBounds == engine::platform::ScreenRect{0, 24, 1024, 700});
+    CHECK(hinted[0].bounds == engine::platform::ScreenRect{0, 0, 1024, 768});
 }

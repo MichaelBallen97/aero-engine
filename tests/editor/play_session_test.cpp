@@ -726,3 +726,40 @@ TEST_CASE("play feed: losing focus releases a pad button on the slot that held i
     CHECK_FALSE(session.input().gamepadButtonReleased(GamepadButton::South, 0));  // slot 0 never held it
     CHECK_FALSE(session.input().gamepadButtonReleased(GamepadButton::East, 0));
 }
+
+TEST_CASE("play feed: a window move, maximize or full-screen change leaves the game's input alone (task F.2.1, GI14)") {
+    const GameImageRect image = imageRect();
+    constexpr HostOs OS = HostOs::Windows;
+    PlaySession session = focusedSession();
+    session.feed(keyEvent(EventType::KeyDown, Key::Space), image, OS);
+    session.feed(buttonEvent(EventType::MouseButtonDown, MouseButton::Left, 200.0F, 100.0F), image, OS);
+    session.feed(padEvent(EventType::GamepadConnected, 0), image, OS);
+    session.feed(padButtonEvent(EventType::GamepadButtonDown, GamepadButton::South, 0), image, OS);
+    session.feed(padAxisEvent(GamepadAxis::LeftX, 16000, 0), image, OS);
+    REQUIRE(session.input().keyDown(Key::Space));
+    REQUIRE(session.input().mouseButtonDown(MouseButton::Left));
+    REQUIRE(session.input().gamepadButtonDown(GamepadButton::South, 0));
+    session.endGameFrame();
+
+    Event moved;
+    moved.type = EventType::WindowMoved;
+    moved.position = engine::platform::WindowPosition{-1080, -213};
+    session.feed(moved, image, OS);
+    for (const EventType type :
+         {EventType::WindowMaximized, EventType::WindowEnteredFullScreen, EventType::WindowLeftFullScreen}) {
+        Event ev;
+        ev.type = type;
+        session.feed(ev, image, OS);
+    }
+    CHECK(session.input().keyDown(Key::Space));
+    CHECK_FALSE(session.input().keyReleased(Key::Space));
+    CHECK(session.input().mouseButtonDown(MouseButton::Left));
+    CHECK_FALSE(session.input().mouseButtonReleased(MouseButton::Left));
+    CHECK(session.input().gamepadButtonDown(GamepadButton::South, 0));
+    CHECK(session.input().gamepadConnected(0));
+    CHECK(session.input().mousePosition().x == doctest::Approx(100.0F));
+
+    session.feed(keyEvent(EventType::KeyDown, Key::W), image, OS);  // anti-vacuity: the feed still delivers
+    CHECK(session.input().keyDown(Key::W));
+    CHECK(session.input().keyPressed(Key::W));
+}

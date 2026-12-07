@@ -319,6 +319,26 @@ std::optional<Event> translate(const SDL_Event& e) {
             ev.size = WindowSize{e.window.data1, e.window.data2};  // framebuffer/pixels
             return ev;
         }
+        case SDL_EVENT_WINDOW_MOVED: {
+            Event ev;
+            ev.type = EventType::WindowMoved;
+            ev.window = WindowId{e.window.windowID};
+            ev.position = WindowPosition{e.window.data1, e.window.data2};
+            return ev;
+        }
+        case SDL_EVENT_WINDOW_MAXIMIZED:
+        case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+        case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: {
+            Event ev;
+            if (e.type == SDL_EVENT_WINDOW_MAXIMIZED) {
+                ev.type = EventType::WindowMaximized;
+            } else {
+                ev.type = (e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN) ? EventType::WindowEnteredFullScreen
+                                                                        : EventType::WindowLeftFullScreen;
+            }
+            ev.window = WindowId{e.window.windowID};
+            return ev;
+        }
         case SDL_EVENT_WINDOW_FOCUS_GAINED: {
             Event ev;
             ev.type = EventType::WindowFocusGained;
@@ -454,6 +474,30 @@ void Window::setTitle(std::string_view title) {
 void Window::setSize(std::int32_t width, std::int32_t height) { SDL_SetWindowSize(impl->window, width, height); }
 void Window::show() { SDL_ShowWindow(impl->window); }
 void Window::hide() { SDL_HideWindow(impl->window); }
+
+WindowPosition Window::position() const {
+    WindowPosition p;
+    SDL_GetWindowPosition(impl->window, &p.x, &p.y);
+    return p;
+}
+
+void Window::setPosition(std::int32_t x, std::int32_t y) { SDL_SetWindowPosition(impl->window, x, y); }
+
+WindowSize Window::minimumSize() const {
+    WindowSize s;
+    SDL_GetWindowMinimumSize(impl->window, &s.width, &s.height);
+    return s;
+}
+
+void Window::setMinimumSize(std::int32_t width, std::int32_t height) {
+    SDL_SetWindowMinimumSize(impl->window, std::max(0, width), std::max(0, height));  // SDL refuses a negative
+}
+
+void Window::setFullScreen(bool fullScreen) { SDL_SetWindowFullscreen(impl->window, fullScreen); }
+
+bool Window::fullScreen() const { return (SDL_GetWindowFlags(impl->window) & SDL_WINDOW_FULLSCREEN) != 0U; }
+
+bool Window::maximized() const { return (SDL_GetWindowFlags(impl->window) & SDL_WINDOW_MAXIMIZED) != 0U; }
 
 // The native-window seam (task 0.4.2): hands engine::rhi's backend TU the SDL_Window* it needs for
 // SDL_ClaimWindowForGPUDevice, without widening window.hpp's public surface. window.impl->window is
@@ -623,6 +667,10 @@ Context::Context(const ContextConfig& config) {
         // no display server — the headless path for tests/CI (SDL_hints.h:3743).
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     }
+    if (config.hideMenuBarInFullScreen) {
+        // Read by SDL on macOS only, and "can be set anytime"; set on every construction, as SDL_Quit clears it.
+        SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY, "0");
+    }
     if (config.gamepads == GamepadDrivers::VirtualOnly) {
         setVirtualOnlyHints();  // before SDL_Init, and again for every Context: SDL_Quit clears every hint
     }
@@ -662,16 +710,82 @@ std::optional<Window> Context::createWindow(const WindowConfig& config) {
         return std::nullopt;
     }
     assert(std::this_thread::get_id() == ownerThread && "createWindow() off the main thread");
-    // SDL3 SDL_CreateWindow(title, w, h, flags) — no x/y (SDL_video.h:1184). NULL on failure.
-    SDL_Window* w = SDL_CreateWindow(config.title.c_str(), config.width, config.height, toFlags(config));
+    // Full screen and maximize are REQUESTED while the window is hidden, where SDL only records them as pending flags
+    // (SDL_SetWindowFullscreen, SDL_video.c:3558-3563; SDL_MaximizeWindow, :3503-3504); SDL_ShowWindow then applies
+    // them, maximize first (:4235-4237, :2284-2297), so the screen cuts straight to full screen with no windowed
+    // frame. Never SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN: it plays the Space animation and leaves the window
+    // maximized at the display's size when it leaves.
+    const bool requestState = config.fullScreen || config.maximized;
+    SDL_WindowFlags flags = toFlags(config);
+    if (requestState) {
+        flags |= SDL_WINDOW_HIDDEN;
+    }
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    // SDL_CreateWindow's own four properties (SDL_video.c:2619-2632), so a config that sets no new field is today's
+    // window.
+    if (!config.title.empty()) {
+        SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, config.title.c_str());
+    }
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, config.width);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, config.height);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, static_cast<Sint64>(flags));
+    if (config.position.has_value()) {  // absent: SDL_WINDOWPOS_UNDEFINED, as SDL_CreateWindow leaves it
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, config.position->x);
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, config.position->y);
+    }
+    SDL_Window* w = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
     if (w == nullptr) {
         AERO_LOG_ERROR("platform: SDL_CreateWindow('{}', {}x{}) failed: {}", config.title, config.width, config.height,
                        SDL_GetError());
         return std::nullopt;
     }
+    if (config.minimumSize.width > 0 || config.minimumSize.height > 0) {
+        SDL_SetWindowMinimumSize(w, std::max(0, config.minimumSize.width), std::max(0, config.minimumSize.height));
+    }
+    if (config.maximized) {
+        SDL_MaximizeWindow(w);
+    }
+    if (config.fullScreen) {
+        SDL_SetWindowFullscreen(w, true);
+    }
+    if (requestState && !config.hidden) {
+        SDL_ShowWindow(w);
+    }
     auto impl = std::make_unique<Window::Impl>();
     impl->window = w;
     return Window{std::move(impl)};
+}
+
+std::vector<DisplayInfo> Context::displays() const {
+    if (!initialized) {
+        return {};
+    }
+    assert(std::this_thread::get_id() == ownerThread && "displays() off the main thread");
+    std::vector<DisplayInfo> out;
+    int count = 0;
+    SDL_DisplayID* ids = SDL_GetDisplays(&count);
+    if (ids == nullptr) {
+        return out;
+    }
+    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    for (int i = 0; i < count; ++i) {
+        SDL_Rect bounds{};
+        if (!SDL_GetDisplayBounds(ids[i], &bounds)) {
+            continue;
+        }
+        SDL_Rect usable{};
+        if (!SDL_GetDisplayUsableBounds(ids[i], &usable)) {
+            usable = bounds;
+        }
+        DisplayInfo info;
+        info.bounds = ScreenRect{bounds.x, bounds.y, bounds.w, bounds.h};
+        info.usableBounds = ScreenRect{usable.x, usable.y, usable.w, usable.h};
+        info.primary = (ids[i] == primary);
+        out.push_back(info);
+    }
+    SDL_free(ids);
+    return out;
 }
 
 bool Context::pollEvent(Event& out) {

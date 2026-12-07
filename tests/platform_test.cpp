@@ -155,3 +155,42 @@ TEST_CASE("platform: basePath is a copy that outlives SDL_Quit (BP3)") {
     REQUIRE_FALSE(during.empty());
     CHECK(during == after);
 }
+
+TEST_CASE("platform: a window created with a position reports it, and setPosition moves it (task F.2.1, WN4)") {
+    engine::platform::Context ctx{{.headless = true}};
+    auto window =
+        ctx.createWindow({.title = "pos", .width = 320, .height = 200, .hidden = true, .position = {{40, 60}}});
+    REQUIRE(window.has_value());
+    CHECK(window->position() == engine::platform::WindowPosition{40, 60});
+    window->setPosition(-100, 25);
+    CHECK(window->position() == engine::platform::WindowPosition{-100, 25});
+
+    auto plain = ctx.createWindow({.title = "plain", .width = 320, .height = 200, .hidden = true});
+    REQUIRE(plain.has_value());
+    CHECK_FALSE(plain->fullScreen());
+    CHECK_FALSE(plain->maximized());
+    CHECK(plain->minimumSize() == engine::platform::WindowSize{0, 0});
+    CHECK(plain->size().width >= 320);
+    CHECK(plain->size().height >= 200);
+}
+
+TEST_CASE("platform: a minimum size reads back and grows a smaller window (task F.2.1, WN5)") {
+    engine::platform::Context ctx{{.headless = true}};
+    auto window = ctx.createWindow({.title = "min", .width = 320, .height = 200, .hidden = true});
+    REQUIRE(window.has_value());
+    REQUIRE(window->size().width < 400);
+    REQUIRE(window->size().height < 300);
+    window->setMinimumSize(400, 300);
+    CHECK(window->minimumSize() == engine::platform::WindowSize{400, 300});
+    CHECK(window->size().width >= 400);
+    CHECK(window->size().height >= 300);
+    window->setMinimumSize(0, 0);
+    CHECK(window->minimumSize() == engine::platform::WindowSize{0, 0});
+
+    auto created =
+        ctx.createWindow({.title = "min2", .width = 320, .height = 200, .hidden = true, .minimumSize = {500, 400}});
+    REQUIRE(created.has_value());
+    CHECK(created->minimumSize() == engine::platform::WindowSize{500, 400});
+    CHECK(created->size().width >= 500);
+    CHECK(created->size().height >= 400);
+}
