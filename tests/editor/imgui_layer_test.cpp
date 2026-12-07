@@ -38499,3 +38499,210 @@ TEST_CASE("editor: the viewport carries no settings chip and View > Viewport is 
     CHECK(readPanel);
     CHECK(filesNaming == 0U);
 }
+
+// ---- task F.2.1 + F.2.2, the holes pass (I485-I489) ---------------------------------------------------------------
+TEST_CASE(
+    "editor: Control alone on macOS, or Super elsewhere, with F does not frame the selection (task F.2.1, I485)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "chord f i485", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    if (e63HudUnavailable(*app, *viewport)) {
+        return;
+    }
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    REQUIRE(cube.valid());
+    app->selection().set(cube);
+    f13Focus(*app, "Viewport");
+    if (!viewport->gameImageRect().valid) {
+        MESSAGE("the Viewport drew no image on this build: the pointer cannot hover it");
+        return;
+    }
+    const engine::editor::GameImageRect rect = viewport->gameImageRect();
+    const float centreX = (rect.min.x + rect.max.x) * 0.5F;
+    const float centreY = (rect.min.y + rect.max.y) * 0.5F;
+    SDL_Event move{};
+    move.type = SDL_EVENT_MOUSE_MOTION;
+    move.motion.windowID = windowId;
+    move.motion.which = 1;
+    move.motion.x = centreX;
+    move.motion.y = centreY;
+    REQUIRE(SDL_PushEvent(&move));
+    SDL_Event hold{};
+    hold.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    hold.button.windowID = windowId;
+    hold.button.which = 1;
+    hold.button.button = SDL_BUTTON_X1;
+    hold.button.down = true;
+    hold.button.clicks = 1;
+    hold.button.x = centreX;
+    hold.button.y = centreY;
+    REQUIRE(SDL_PushEvent(&hold));
+    e62Ticks(*app, 4);
+
+    viewport->camera().setDistance(viewport->camera().distance() * 3.0F);
+    e62Ticks(*app, 2);
+    const engine::Vec3 pivot = viewport->camera().pivot();
+    const float distance = viewport->camera().distance();
+    const auto unchanged = [&] {
+        return viewport->camera().pivot() == pivot && viewport->camera().distance() == distance;
+    };
+    // ImGui swaps the pair on macOS: the physical Control key reads as KeySuper there, and the Windows or Super key
+    // reads as KeySuper elsewhere. Command (macOS) and Control (elsewhere) are I478's, the other physical key is here.
+    const SDL_Keymod superOnly = engine::editor::currentHostOs() == engine::editor::HostOs::MacOs
+                                     ? static_cast<SDL_Keymod>(SDL_KMOD_CTRL)
+                                     : static_cast<SDL_Keymod>(SDL_KMOD_GUI);
+    f13Press(*app, windowId, F13_F, superOnly);
+    e62Ticks(*app, 2);
+    CHECK(unchanged());
+    f13Press(*app, windowId, F13_F, 0);  // anti-vacuity: the pointer is on the image, and a plain F frames
+    e62Ticks(*app, 2);
+    CHECK_FALSE(unchanged());
+
+    SDL_Event release = hold;
+    release.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    release.button.down = false;
+    REQUIRE(SDL_PushEvent(&release));
+    REQUIRE(app->tick());
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE(
+    "editor: an option request keeps a camera field of view that reads as the same whole degrees (task F.2.2, I486)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "viewport options i486", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+
+    const float held = engine::radians(45.3F);
+    viewport->camera().setFovYRadians(held);
+    REQUIRE(viewport->camera().fovYRadians() == held);
+    REQUIRE(engine::editor::viewportFovRadians(engine::editor::viewportFovDegrees(held)) != held);  // ANTI-VACUITY
+
+    ViewportOptions wanted = viewport->viewportOptions();
+    REQUIRE(wanted.fovDegrees == 45);
+    REQUIRE(wanted.grid);
+    wanted.grid = false;  // only the grid changes
+    app->requestViewportOptions(wanted);
+    e62Ticks(*app, 2);
+    CHECK_FALSE(viewport->gridEnabled());
+    CHECK(viewport->camera().fovYRadians() == held);  // not rewritten as 45 whole degrees
+
+    // The same request with the field of view moved does write it, so the check above is not a dead setter.
+    wanted.fovDegrees = 50;
+    app->requestViewportOptions(wanted);
+    e62Ticks(*app, 2);
+    CHECK(viewport->camera().fovYRadians() == engine::editor::viewportFovRadians(50));
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE("editor: each of the four overlay toggles is its own, whatever the other three hold (task F.2.2, I487)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "viewport options i487", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+
+    // All sixteen patterns, so a toggle read or written under another's name differs from the request in some of them.
+    for (unsigned mask = 0; mask < 16U; ++mask) {
+        CAPTURE(mask);
+        ViewportOptions wanted = viewport->viewportOptions();
+        wanted.grid = (mask & 1U) != 0U;
+        wanted.gizmos = (mask & 2U) != 0U;
+        wanted.viewAxis = (mask & 4U) != 0U;
+        wanted.stats = (mask & 8U) != 0U;
+        app->requestViewportOptions(wanted);
+        e62Ticks(*app, 2);
+        CHECK(viewport->gridEnabled() == wanted.grid);
+        CHECK(viewport->gizmosEnabled() == wanted.gizmos);
+        CHECK(viewport->viewAxisEnabled() == wanted.viewAxis);
+        CHECK(viewport->statsVisible() == wanted.stats);
+        CHECK(viewport->viewportOptions() == wanted);
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE(
+    "editor: the held-slider record is taken from the frame's own UI state, before the dirty rule (task F.2.2, I488)") {
+    // SOURCE TEXT, comment-stripped. No tier can hold an ImGui slider: a drag needs the View menu open under a pressed
+    // pointer, and nothing here can open a menu (I483). So the assignment is pinned by its place instead.
+    const std::vector<std::string> app = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/editor_app.cpp");
+    const std::size_t draw = soleLineContaining(app, "drawShellUi(registry, panelContext, ui, fileMenu);");
+    const std::size_t record = soleLineContaining(app, "viewportSliderHeld = ui.viewportSliderActive;");
+    const std::size_t dirty =
+        soleLineContaining(app, "viewportPanel->viewportOptions() != editorPrefsDocument.viewport");
+    CHECK(i442Trimmed(app[record]) == "viewportSliderHeld = ui.viewportSliderActive;");
+    CHECK(draw < record);
+    CHECK(record < dirty);
+    // The member has no other writer in the file: a stale or constant record would let a drag write every frame.
+    CHECK(countLinesContaining(app, "viewportSliderHeld =") == 1U);
+}
+
+TEST_CASE("editor: the window's minimum is re-applied when the UI scale changes, and only then (task F.2.1, I489)") {
+    // SOURCE TEXT, comment-stripped. The UI scale follows SDL_GetWindowDisplayScale, which no test can change, so a
+    // window dragged to a display of another scale cannot be reproduced here (validation has no row for it).
+    const std::vector<std::string> app = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/editor_app.cpp");
+    const std::size_t begin = soleLineContaining(app, "layer.beginFrame();");
+    const std::size_t reapply =
+        soleLineContaining(app, "if (windowTracker.has_value() && layer.uiScale() != windowMinimumScale) {");
+    const std::size_t shellState = soleLineContaining(app, "ShellUiState ui{");
+    CHECK(begin < reapply);  // the scale the frame will draw at
+    CHECK(reapply < shellState);
+    CHECK(i442Trimmed(app[nextCodeLine(app, reapply + 1U)]) == "applyWindowMinimum();");
+
+    // applyWindowMinimum fits the minimum at the live scale and records that scale, so the next frame is quiet.
+    const std::size_t body = soleLineContaining(app, "void EditorApp::applyWindowMinimum() {");
+    bool fitsAtLiveScale = false;
+    bool recordsScale = false;
+    std::size_t end = body + 1U;
+    while (end < app.size() && app[end] != "}") {
+        fitsAtLiveScale =
+            fitsAtLiveScale || app[end].find("managedMinimumWindowSize(layer.uiScale(),") != std::string::npos;
+        recordsScale = recordsScale || i442Trimmed(app[end]) == "windowMinimumScale = layer.uiScale();";
+        ++end;
+    }
+    CHECK(fitsAtLiveScale);
+    CHECK(recordsScale);
+    CHECK(countLinesContaining(app, "windowMinimumScale =") == 1U);
+}
