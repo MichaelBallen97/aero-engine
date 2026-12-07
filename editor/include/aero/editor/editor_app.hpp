@@ -861,6 +861,11 @@ public:
     // tick's ShellUiState, applied only while the items are enabled and no modal is up, DROPPED otherwise, and a
     // refusal in Play counted by playLockRefusalCount().
     void requestEditAction(EditAction action) noexcept { pendingEditAction = action; }
+    // task F.2.1: View > Full Screen's click-equivalent, the same one-tick shape: copied into the next tick's
+    // ShellUiState, applied only while the app manages its window and no modal is up, DROPPED otherwise.
+    void requestFullScreenToggle() noexcept { pendingFullScreenToggle = true; }
+    // How many toggles were applied to the window: "refused" and "never arrived" differ by this count.
+    [[nodiscard]] std::size_t fullScreenToggleCount() const noexcept { return fullScreenToggles; }
     // D4: how many requests the scene lock refused while a game played -- an undo, a redo, a create, a drop, and any
     // file action but Quit. "Refused" and "never arrived" differ by this count.
     [[nodiscard]] std::size_t playLockRefusalCount() const noexcept { return playLockRefusals; }
@@ -1242,6 +1247,8 @@ private:
     std::size_t playModalRefusals = 0;     // playModalRefusalCount()'s value
     std::optional<PlayControl> pendingPlayControl;
     std::optional<EditAction> pendingEditAction;  // task F.1.3: requestEditAction's request, one tick
+    bool pendingFullScreenToggle = false;         // task F.2.1: requestFullScreenToggle's request, one tick
+    std::size_t fullScreenToggles = 0;            // fullScreenToggleCount()'s value
     std::vector<platform::Event> pendingGameEvents;
     std::size_t playLockRefusals = 0;                       // playLockRefusalCount()'s value
     ShellChromeRecord chromeRecord;                         // shellChromeRecord()'s value, named apart from it

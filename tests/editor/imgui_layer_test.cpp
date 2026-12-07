@@ -35889,6 +35889,7 @@ struct F13Key {
 constexpr F13Key F13_DELETE{SDLK_DELETE, SDL_SCANCODE_DELETE};
 constexpr F13Key F13_BACKSPACE{SDLK_BACKSPACE, SDL_SCANCODE_BACKSPACE};
 constexpr F13Key F13_D{SDLK_D, SDL_SCANCODE_D};
+constexpr F13Key F13_F{SDLK_F, SDL_SCANCODE_F};  // task F.2.1 (I478)
 
 // The only window the case owns, or 0 when there is not exactly one (callers REQUIRE it non-zero).
 [[nodiscard]] SDL_WindowID f13EditorWindowId() {
@@ -38431,4 +38432,136 @@ TEST_CASE(
     }
     CHECK(testSetters > 0U);  // anti-vacuity: I475's own setter is seen
     CHECK(outsideI475 == 0U);
+}
+
+// ---- task F.2.1 (I477, I478): View > Full Screen and the viewport's F ---------------------------------------------
+TEST_CASE(
+    "editor: View > Full Screen toggles only a managed window, from the request, F11 and the item (task F.2.1, I477)") {
+    // (a) an unmanaged app: the request is dropped and the window never goes full screen.
+    {
+        engine::platform::Context ctx;
+        if (!ctx.valid()) {
+            AERO_SKIP_OR_FAIL("no platform context");
+        }
+        std::optional<engine::platform::Window> window =
+            ctx.createWindow({.title = "full screen i477", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+        REQUIRE(window.has_value());
+        std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+        if (!device) {
+            AERO_SKIP_OR_FAIL("no GPU device");
+        }
+        std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+        REQUIRE(app.has_value());
+        app->requestFullScreenToggle();
+        e62Ticks(*app, 2);
+        CHECK(app->fullScreenToggleCount() == 0U);
+        CHECK_FALSE(window->fullScreen());
+    }
+
+    // (b) source text, comment-stripped.
+    const std::vector<std::string> shell = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/shell_ui.cpp");
+    const std::size_t seam = soleLineContaining(shell, "state.fullScreenRequested");
+    CHECK(shell[seam].find("state.windowManaged") != std::string::npos);
+    CHECK(shell[seam].find("noModal") != std::string::npos);
+    CHECK(seam < soleLineContaining(shell, "ImGui::BeginMainMenuBar()"));
+    const std::size_t item = soleLineContaining(shell, "MenuItem(\"Full Screen\"");
+    CHECK(i442Trimmed(shell[item]).ends_with("state.windowManaged)) {"));
+    CHECK(shell[item].find("fullScreenHint.c_str()") != std::string::npos);
+    const std::size_t hint = soleLineContaining(shell, "fullScreenChordHint(host)");
+    CHECK(hint < item);
+    const std::size_t chord = soleLineContaining(shell, "ImGuiKey_F11");
+    REQUIRE(chord > 0U);
+    CHECK((shell[chord].find("fullScreenChordBound(currentHostOs())") != std::string::npos ||
+           shell[chord - 1U].find("fullScreenChordBound(currentHostOs())") != std::string::npos));
+
+    const std::vector<std::string> app = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/editor_app.cpp");
+    const std::size_t apply = soleLineContaining(app, "if (ui.fullScreenToggle && windowTracker.has_value())");
+    REQUIRE(apply + 1U < app.size());
+    CHECK(i442Trimmed(app[apply + 1U]) == "window->setFullScreen(!window->fullScreen());");
+    const std::size_t build = soleLineContaining(app, ".fullScreenRequested = pendingFullScreenToggle");
+    const std::size_t drain = soleLineContaining(app, "pendingFullScreenToggle = false;");
+    CHECK(drain > build);
+    CHECK(drain < soleLineContaining(app, "drawShellUi(registry, panelContext, ui, fileMenu);"));
+}
+
+TEST_CASE("editor: the full-screen chord does not frame the selection in the Viewport (task F.2.1, I478)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "chord f i478", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = openPlayApp(*device, *window, ctx, TS);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+    if (e63HudUnavailable(*app, *viewport)) {
+        return;
+    }
+    const SDL_WindowID windowId = f13EditorWindowId();
+    REQUIRE(windowId != 0U);
+    app->requestCreateEntity(engine::editor::CreateKind::Cube);
+    REQUIRE(app->tick());
+    const engine::Entity cube = e62EntityNamed(app->world(), "Cube");
+    REQUIRE(cube.valid());
+    app->selection().set(cube);
+    f13Focus(*app, "Viewport");
+    if (!viewport->gameImageRect().valid) {
+        MESSAGE("the Viewport drew no image on this build: the pointer cannot hover it");
+        return;
+    }
+    const engine::editor::GameImageRect rect = viewport->gameImageRect();
+    const float centreX = (rect.min.x + rect.max.x) * 0.5F;
+    const float centreY = (rect.min.y + rect.max.y) * 0.5F;
+    // The press and the move go in one batch (I458): a pushed position stands only while a button is held, and the
+    // fourth button is no camera gesture.
+    SDL_Event move{};
+    move.type = SDL_EVENT_MOUSE_MOTION;
+    move.motion.windowID = windowId;
+    move.motion.which = 1;
+    move.motion.x = centreX;
+    move.motion.y = centreY;
+    REQUIRE(SDL_PushEvent(&move));
+    SDL_Event hold{};
+    hold.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    hold.button.windowID = windowId;
+    hold.button.which = 1;
+    hold.button.button = SDL_BUTTON_X1;
+    hold.button.down = true;
+    hold.button.clicks = 1;
+    hold.button.x = centreX;
+    hold.button.y = centreY;
+    REQUIRE(SDL_PushEvent(&hold));
+    e62Ticks(*app, 4);
+
+    // Creating the Cube framed it already; move the eye away so a framing has somewhere to go.
+    viewport->camera().setDistance(viewport->camera().distance() * 3.0F);
+    e62Ticks(*app, 2);
+    const engine::Vec3 pivot = viewport->camera().pivot();
+    const float distance = viewport->camera().distance();
+    const auto unchanged = [&] {
+        return viewport->camera().pivot() == pivot && viewport->camera().distance() == distance;
+    };
+    f13Press(*app, windowId, F13_F, f13CommandMod());
+    e62Ticks(*app, 2);
+    CHECK(unchanged());
+    f13Press(*app, windowId, F13_F, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_GUI));
+    e62Ticks(*app, 2);
+    CHECK(unchanged());
+    f13Press(*app, windowId, F13_F, 0);  // anti-vacuity: the pointer is on the image, and a plain F frames
+    e62Ticks(*app, 2);
+    CHECK_FALSE(unchanged());
+
+    SDL_Event release = hold;
+    release.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    release.button.down = false;
+    REQUIRE(SDL_PushEvent(&release));
+    REQUIRE(app->tick());
+    app->requestQuit();
+    CHECK(app->tick() == false);
 }

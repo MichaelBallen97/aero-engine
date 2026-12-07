@@ -130,6 +130,11 @@ struct ShellUiState {
     std::optional<EditAction> editAction;
     // OUT, one-shot: the primary copy an accepted Duplicate selected, for EditorApp's revealPicked; Entity{} otherwise.
     Entity editReveal{};  // [stop:frame]
+    // ---- task F.2.1 (appended LAST: a designated initialiser follows declaration order) -------------------------
+    bool windowManaged = false;        // IN: EditorApp manages its window (C2); the item's enabled state
+    bool windowFullScreen = false;     // IN: window->fullScreen(), the item's check mark, whichever path changed it
+    bool fullScreenRequested = false;  // IN: requestFullScreenToggle()'s copy, resolved before BeginMainMenuBar
+    bool fullScreenToggle = false;     // OUT: the item, F11 or an accepted request; EditorApp applies it after the draw
 };
 
 // task 2.5.1 (plan A14): everything the File menu needs that PanelContext deliberately does NOT

@@ -16,6 +16,9 @@ std::string_view modifierName(HostOs os) noexcept {
 
 std::string chordHint(HostOs os, ChordModifiers mods, std::string_view key) {
     std::string hint;
+    if (mods.macControl && os == HostOs::MacOs) {
+        hint += "Ctrl+";
+    }
     if (mods.ctrl) {
         hint += modifierName(os);
         hint += '+';
@@ -28,6 +31,28 @@ std::string chordHint(HostOs os, ChordModifiers mods, std::string_view key) {
     }
     hint += key;
     return hint;
+}
+
+std::string fullScreenChordHint(HostOs os) {
+    switch (os) {  // NO default: -- a fourth host is a clang-diagnostic-switch failure on the lint lane
+        case HostOs::MacOs:
+            return chordHint(os, {.ctrl = true, .macControl = true}, "F");
+        case HostOs::Windows:
+        case HostOs::Linux:
+            return "F11";
+    }
+    return "F11";
+}
+
+bool fullScreenChordBound(HostOs os) noexcept {
+    switch (os) {  // NO default: the modifierName shape
+        case HostOs::MacOs:
+            return false;
+        case HostOs::Windows:
+        case HostOs::Linux:
+            return true;
+    }
+    return true;
 }
 
 }  // namespace engine::editor

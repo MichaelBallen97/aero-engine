@@ -879,7 +879,9 @@ void ViewportPanel::onDraw(PanelContext& context) {
     // the camera would require clicking the viewport first, which no 3D application demands. ImGui
     // has NO "route to hovered" flag, so Shortcut() cannot express it. io.WantTextInput preserves the
     // rule's real intent (AC-15); repeat=false frames once per press, not every frame.
-    if (inputHovered && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+    // task F.2.1 (C10): F is a bare key, and a chord that contains it is never F. ImGui reports Cmd as Ctrl on macOS
+    // and Control as Super there, so Ctrl+Cmd+F, the full-screen chord, sets both.
+    if (inputHovered && !io.WantTextInput && !io.KeyCtrl && !io.KeySuper && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
         viewSnap.cancel();  // task E.1.3: F and a running snap must never fight over yaw/pitch. The
                             // snap writes both every frame; focusOn writes pivot and distance and
                             // leaves yaw/pitch alone -- so without this the camera would frame the

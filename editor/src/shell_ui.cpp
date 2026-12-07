@@ -114,6 +114,13 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_P, FILE_SHORTCUT_FLAGS)) {
         state.playChord = PlayChord::Step;
     }
+    // task F.2.1 (C10): View > Full Screen's chord where the app owns it. macOS's own Ctrl+Cmd+F belongs to SDL's menu
+    // item, so it is not bound here. No modal term: full screen touches no document, and the chord works under a
+    // modal on macOS too, so the two hosts behave alike.
+    if (state.windowManaged && fullScreenChordBound(currentHostOs()) &&
+        ImGui::Shortcut(ImGuiKey_F11, FILE_SHORTCUT_FLAGS)) {
+        state.fullScreenToggle = true;
+    }
 
     // The three I/O chords additionally require sceneIoAvailable() (D18/AC-6) -- New Scene does not,
     // because it needs no serialization at all.
@@ -137,6 +144,11 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
     const bool noModal = ImGui::GetTopMostPopupModal() == nullptr;
     if (state.editActionRequest.has_value() && canEditSelection && noModal) {
         state.editAction = state.editActionRequest;
+    }
+    // task F.2.1: View > Full Screen's request seam, outside BeginMenu("View") for the same reason, and obeying the
+    // item's predicate and an open modal.
+    if (state.fullScreenRequested && state.windowManaged && noModal) {
+        state.fullScreenToggle = true;
     }
     if (!ImGui::BeginMainMenuBar()) {
         return;  // F7: End only when Begin returned true
@@ -312,6 +324,11 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
         ImGui::Separator();
         if (ImGui::MenuItem("Reset Layout")) {
             state.applyDefaultLayout = true;
+        }
+        ImGui::Separator();
+        const std::string fullScreenHint = fullScreenChordHint(host);
+        if (ImGui::MenuItem("Full Screen", fullScreenHint.c_str(), state.windowFullScreen, state.windowManaged)) {
+            state.fullScreenToggle = true;
         }
         ImGui::EndMenu();
     }
