@@ -62,6 +62,7 @@
 #include <aero/editor/toolbar_model.hpp>        // task E.6.2 (I306): toolbarLayout / toolbarWidths, the pure answer
 #include <aero/editor/transform_command.hpp>    // task 2.4.1
 #include <aero/editor/transform_ops.hpp>        // task 2.4.1
+#include <aero/editor/viewport_options.hpp>     // task F.2.2 (I479-I483)
 #include <aero/platform/event.hpp>              // task 4.7.1 (I391): the events the game feed is handed
 #include <aero/platform/platform.hpp>
 #include <aero/reflect/material_format.hpp>  // task 3.4.2: MaterialDocument, named directly (I84)
@@ -38564,4 +38565,401 @@ TEST_CASE("editor: the full-screen chord does not frame the selection in the Vie
     REQUIRE(app->tick());
     app->requestQuit();
     CHECK(app->tick() == false);
+}
+
+// ---- task F.2.2 (I479-I483): View > Viewport, its request seam and the remembered options -------------------------
+namespace {
+
+using engine::editor::ProjectionMode;
+using engine::editor::ViewportOptions;
+
+// The options a request names: today's live ones with the four toggles, the projection, the field of view and the
+// tonemap written over them.
+[[nodiscard]] ViewportOptions f22Options(ProjectionMode projection, std::int32_t fovDegrees,
+                                         engine::render::TonemapParams tonemap, bool toggles) {
+    return ViewportOptions{.projection = projection,
+                           .fovDegrees = fovDegrees,
+                           .tonemap = tonemap,
+                           .grid = toggles,
+                           .gizmos = toggles,
+                           .viewAxis = toggles,
+                           .stats = toggles};
+}
+
+// A persisting app on `prefsFile`: no project, no managed window, the scratch layout beside the prefs.
+[[nodiscard]] std::optional<engine::editor::EditorApp> f22PersistingApp(
+    engine::rhi::Device& device, engine::platform::Window& window, engine::platform::Context& ctx,
+    const std::string& prefsFile, bool seedDefaultScene, const std::string& projectPath = {}) {
+    std::optional<engine::editor::EditorApp> app =
+        engine::editor::EditorApp::create(device, window, ctx,
+                                          {.persistLayout = true,
+                                           .seedDefaultScene = seedDefaultScene,
+                                           .unfocusedFrameCapHz = 0.0F,
+                                           .projectPath = projectPath,
+                                           .restoreLastProject = false,
+                                           .recentProjectsPath = uniqueRecentsFile(),
+                                           .layoutIniPath = prefsFile + ".ini",
+                                           .editorPrefsPath = prefsFile});
+    REQUIRE(app.has_value());
+    return app;
+}
+
+[[nodiscard]] engine::editor::EditorPrefs f22ReadPrefs(const std::string& prefsFile) {
+    bool corrupt = true;
+    const engine::editor::EditorPrefs onDisk = engine::editor::readEditorPrefs(prefsFile, corrupt);
+    CHECK_FALSE(corrupt);
+    return onDisk;
+}
+
+// The statement that starts at `code[from]`, its lines joined, and the index of the code line that ends it.
+struct F22Statement {
+    std::string text;
+    std::size_t last = 0;
+};
+
+[[nodiscard]] F22Statement f22Statement(const std::vector<std::string>& code, std::size_t from) {
+    F22Statement statement;
+    for (std::size_t i = from; i < code.size(); ++i) {
+        statement.text += code[i];
+        statement.last = i;
+        if (i442Trimmed(code[i]).ends_with(";")) {
+            break;
+        }
+    }
+    return statement;
+}
+
+}  // namespace
+
+TEST_CASE("editor: requestViewportOptions applies every option, clamped, within two ticks (task F.2.2, I479)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "viewport options i479", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    REQUIRE(app.has_value());
+    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+    REQUIRE(viewport != nullptr);
+
+    app->requestViewportOptions(f22Options(ProjectionMode::Orthographic, 60,
+                                           {.exposure = 2.0F, .curve = engine::render::TonemapOperator::Reinhard},
+                                           false));
+    e62Ticks(*app, 2);
+    CHECK(viewport->camera().projectionMode() == ProjectionMode::Orthographic);
+    CHECK(viewport->tonemapParams() ==
+          engine::render::TonemapParams{.exposure = 2.0F, .curve = engine::render::TonemapOperator::Reinhard});
+    CHECK_FALSE(viewport->gridEnabled());
+    CHECK_FALSE(viewport->gizmosEnabled());
+    CHECK_FALSE(viewport->viewAxisEnabled());
+    CHECK_FALSE(viewport->statsVisible());
+
+    app->requestViewportOptions(f22Options(ProjectionMode::Perspective, 90,
+                                           {.exposure = 1.0e30F, .curve = engine::render::TonemapOperator::AcesApprox},
+                                           true));
+    e62Ticks(*app, 2);
+    CHECK(viewport->camera().projectionMode() == ProjectionMode::Perspective);
+    CHECK(viewport->camera().fovYRadians() == engine::radians(90.0F));
+    CHECK(viewport->tonemapParams().exposure == engine::render::MAX_EXPOSURE);
+    CHECK(viewport->tonemapParams().curve == engine::render::TonemapOperator::AcesApprox);
+    CHECK(viewport->gridEnabled());
+    CHECK(viewport->gizmosEnabled());
+    CHECK(viewport->viewAxisEnabled());
+    CHECK(viewport->statsVisible());
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+}
+
+TEST_CASE(
+    "editor: a viewport-options request is dropped under a modal, applied in Play and keeps the fov in Ortho "
+    "(task F.2.2, I480)") {
+    // (a) the asset Delete modal refuses the request, and closing the modal replays nothing.
+    {
+        engine::platform::Context ctx;
+        if (!ctx.valid()) {
+            AERO_SKIP_OR_FAIL("no platform context");
+        }
+        std::optional<engine::platform::Window> window =
+            ctx.createWindow({.title = "viewport options i480a", .width = 1280, .height = 800});
+        REQUIRE(window.has_value());
+        std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+        if (!device) {
+            AERO_SKIP_OR_FAIL("no GPU device");
+        }
+        std::optional<engine::editor::EditorApp> app = e63AssetsApp(*device, *window, ctx, {"top.txt"}, 0.4F);
+        REQUIRE(app.has_value());
+        auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+        REQUIRE(viewport != nullptr);
+        const ViewportOptions before = viewport->viewportOptions();
+        const ViewportOptions wanted = f22Options(ProjectionMode::Orthographic, 60, {}, false);
+        REQUIRE(wanted != before);  // ANTI-VACUITY: the request would change something
+        app->requestAssetBrowserDelete("top.txt");
+        for (int i = 0; i < 4 && app->assetBrowserDeleteModalDrawnCount() == 0U; ++i) {
+            REQUIRE(app->tick());
+        }
+        REQUIRE(app->assetBrowserDeleteModalDrawnCount() > 0U);
+        app->requestViewportOptions(wanted);
+        REQUIRE(app->tick());
+        REQUIRE(app->assetBrowserDeleteModalDrawnCount() > 0U);  // ANTI-VACUITY: the modal was up over that drain
+        CHECK(viewport->viewportOptions() == before);
+        app->requestAssetBrowserDeleteConfirm();
+        REQUIRE(app->tick());
+        REQUIRE(app->assetBrowserDeleteModalDrawnCount() == 0U);
+        e62Ticks(*app, 2);
+        CHECK(viewport->viewportOptions() == before);  // dropped, not held
+        // Control: with no modal up the same request lands.
+        app->requestViewportOptions(wanted);
+        e62Ticks(*app, 2);
+        CHECK(viewport->viewportOptions() == wanted);
+    }
+
+    // (b) Playing, and again while Paused.
+    F15Rig rig;
+    if (!f15OpenRig(rig, "viewport options i480b")) {
+        return;
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    engine::editor::ViewportPanel& viewport = *rig.viewport;
+    e62Ticks(app, 3);
+    app.requestPlayControl(engine::editor::PlayControl::Play);
+    e62Ticks(app, 4);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Playing));
+    app.requestViewportOptions(f22Options(ProjectionMode::Orthographic, 60, {}, false));
+    e62Ticks(app, 2);
+    CHECK(viewport.camera().projectionMode() == ProjectionMode::Orthographic);
+    CHECK_FALSE(viewport.gridEnabled());
+    app.requestPlayControl(engine::editor::PlayControl::Pause);
+    e62Ticks(app, 2);
+    REQUIRE((app.playSession().mode() == engine::editor::PlayMode::Paused));
+    app.requestViewportOptions(f22Options(ProjectionMode::Perspective, 60, {}, true));
+    e62Ticks(app, 2);
+    CHECK(viewport.camera().projectionMode() == ProjectionMode::Perspective);
+    CHECK(viewport.gridEnabled());
+    app.requestPlayControl(engine::editor::PlayControl::Stop);
+    e62Ticks(app, 3);
+
+    // (c) from Perspective at 60, an Orthographic request leaves the field of view alone.
+    REQUIRE(viewport.camera().projectionMode() == ProjectionMode::Perspective);
+    REQUIRE(viewport.camera().fovYRadians() == engine::editor::viewportFovRadians(60));
+    app.requestViewportOptions(f22Options(ProjectionMode::Orthographic, 90, {}, true));
+    e62Ticks(app, 2);
+    CHECK(viewport.camera().projectionMode() == ProjectionMode::Orthographic);
+    CHECK(viewport.camera().fovYRadians() == engine::editor::viewportFovRadians(60));
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+}
+
+TEST_CASE(
+    "editor: a changed viewport option is written once, at once, beside the window keys, and restored "
+    "(task F.2.2, C8, I481)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "viewport options i481", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string prefsFile = uniqueEditorPrefsFile();
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(prefsFile), ec);
+    std::filesystem::remove(std::filesystem::path(prefsFile + ".ini"), ec);
+    const engine::editor::WindowPrefs remembered{.fullScreen = false,
+                                                 .maximized = true,
+                                                 .position = engine::platform::WindowPosition{-500, 40},
+                                                 .size = engine::platform::WindowSize{1600, 900}};
+    {
+        engine::editor::EditorPrefs saved;
+        saved.window = remembered;
+        REQUIRE(engine::editor::writeEditorPrefs(prefsFile, saved).empty());
+    }
+    {
+        std::optional<engine::editor::EditorApp> app = f22PersistingApp(*device, *window, ctx, prefsFile, true);
+        auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+        REQUIRE(viewport != nullptr);
+        e62Ticks(*app, 3);
+        REQUIRE(app->editorPrefsWriteCount() == 0U);
+        ViewportOptions wanted = viewport->viewportOptions();
+        wanted.grid = false;
+        app->requestViewportOptions(wanted);
+        e62Ticks(*app, 2);
+        CHECK(app->editorPrefsWriteCount() == 1U);  // (1)
+        e62Ticks(*app, 10);
+        CHECK(app->editorPrefsWriteCount() == 1U);                           // (2)
+        const engine::editor::EditorPrefs onDisk = f22ReadPrefs(prefsFile);  // (3)
+        CHECK_FALSE(onDisk.viewport.grid);
+        CHECK(onDisk.window == remembered);
+    }
+    {
+        std::optional<engine::editor::EditorApp> second = f22PersistingApp(*device, *window, ctx, prefsFile, true);
+        auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(second->panels().find("Viewport"));
+        REQUIRE(viewport != nullptr);
+        CHECK_FALSE(viewport->gridEnabled());  // (4): restored before the first tick
+        e62Ticks(*second, 10);
+        CHECK(second->editorPrefsWriteCount() == 0U);
+        CHECK_FALSE(viewport->gridEnabled());
+    }
+    std::filesystem::remove(std::filesystem::path(prefsFile), ec);
+    std::filesystem::remove(std::filesystem::path(prefsFile + ".ini"), ec);
+}
+
+TEST_CASE(
+    "editor: the options are written whoever changes them, the projection setter and F's camera reset included "
+    "(task F.2.2, C7, I482)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "viewport options i482", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string prefsFile = uniqueEditorPrefsFile();
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(prefsFile), ec);
+    std::filesystem::remove(std::filesystem::path(prefsFile + ".ini"), ec);
+    {
+        // A project, so the Welcome window holds no text field: a plain F is then the Viewport's own key.
+        const engine::editor::ProjectCreateOutcome created =
+            engine::editor::createProject(uniqueProjectLocation(), "MyGame", "0.1.0", TS);
+        REQUIRE(created.problem == engine::editor::CreateProblem::Ok);
+        std::optional<engine::editor::EditorApp> app =
+            f22PersistingApp(*device, *window, ctx, prefsFile, false, created.root);
+        auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
+        REQUIRE(viewport != nullptr);
+        e62Ticks(*app, 3);
+        // The project opens with its own scene: empty it, so nothing is framable and F falls through to the reset.
+        std::vector<engine::Entity> everything;
+        app->world().eachEntity([&](engine::Entity e) { everything.push_back(e); });
+        for (const engine::Entity e : everything) {
+            (void)app->world().destroy(e);
+        }
+        REQUIRE(app->world().entityCount() == 0U);
+        e62Ticks(*app, 2);
+        REQUIRE(app->editorPrefsWriteCount() == 0U);
+        REQUIRE(app->editorPrefsWriteCount() == 0U);
+
+        viewport->requestProjectionMode(ProjectionMode::Orthographic);
+        e62Ticks(*app, 2);
+        CHECK(app->editorPrefsWriteCount() == 1U);
+        CHECK(f22ReadPrefs(prefsFile).viewport.projection == ProjectionMode::Orthographic);
+
+        app->requestViewportOptions(f22Options(ProjectionMode::Perspective, 90, {}, true));
+        e62Ticks(*app, 2);
+        CHECK(app->editorPrefsWriteCount() == 2U);
+        CHECK(f22ReadPrefs(prefsFile).viewport.fovDegrees == 90);
+
+        // A plain F over the image, with nothing in the scene to frame, resets the camera: Perspective at 60.
+        if (!e63HudUnavailable(*app, *viewport)) {
+            const SDL_WindowID windowId = f13EditorWindowId();
+            REQUIRE(windowId != 0U);
+            f13Focus(*app, "Viewport");
+            if (viewport->gameImageRect().valid) {
+                const engine::editor::GameImageRect rect = viewport->gameImageRect();
+                const float centreX = (rect.min.x + rect.max.x) * 0.5F;
+                const float centreY = (rect.min.y + rect.max.y) * 0.5F;
+                SDL_Event move{};
+                move.type = SDL_EVENT_MOUSE_MOTION;
+                move.motion.windowID = windowId;
+                move.motion.which = 1;
+                move.motion.x = centreX;
+                move.motion.y = centreY;
+                REQUIRE(SDL_PushEvent(&move));
+                SDL_Event hold{};
+                hold.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+                hold.button.windowID = windowId;
+                hold.button.which = 1;
+                hold.button.button = SDL_BUTTON_X1;
+                hold.button.down = true;
+                hold.button.clicks = 1;
+                hold.button.x = centreX;
+                hold.button.y = centreY;
+                REQUIRE(SDL_PushEvent(&hold));
+                e62Ticks(*app, 4);
+                f13Press(*app, windowId, F13_F, 0);
+                e62Ticks(*app, 3);
+                CHECK(viewport->camera().fovYRadians() == engine::editor::viewportFovRadians(60));
+                CHECK(app->editorPrefsWriteCount() == 3U);
+                CHECK(f22ReadPrefs(prefsFile).viewport.fovDegrees == 60);
+                SDL_Event release = hold;
+                release.type = SDL_EVENT_MOUSE_BUTTON_UP;
+                release.button.down = false;
+                REQUIRE(SDL_PushEvent(&release));
+                REQUIRE(app->tick());
+            } else {
+                MESSAGE("the Viewport drew no image on this build: F's reset arm is not reached");
+            }
+        }
+        app->requestQuit();
+        CHECK(app->tick() == false);
+    }
+    std::filesystem::remove(std::filesystem::path(prefsFile), ec);
+    std::filesystem::remove(std::filesystem::path(prefsFile + ".ini"), ec);
+}
+
+TEST_CASE(
+    "editor: the View > Viewport seam, sliders and write path are shaped so a drag writes once (task F.2.2, I483)") {
+    // SOURCE TEXT, comment-stripped: no tier can drag an ImGui slider or open a menu.
+    const std::vector<std::string> shell = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/shell_ui.cpp");
+    // (a) the seam names its request, its availability and the modal term, and runs before the menu bar.
+    const std::size_t seam = soleLineContaining(shell, "state.viewportOptionsRequest.has_value()");
+    CHECK(shell[seam].find("state.viewportOptionsAvailable") != std::string::npos);
+    CHECK(shell[seam].find("noModal") != std::string::npos);
+    CHECK(seam < soleLineContaining(shell, "ImGui::BeginMainMenuBar()"));
+    // (b) each slider's statement is followed, within two code lines, by the held-slider record.
+    const std::size_t fovAt = soleLineContaining(shell, "ImGui::SliderInt(\"Field of View\"");
+    const std::size_t exposureAt = soleLineContaining(shell, "ImGui::SliderFloat(\"Exposure\"");
+    for (const std::size_t sliderAt : {fovAt, exposureAt}) {
+        const F22Statement statement = f22Statement(shell, sliderAt);
+        const std::size_t first = nextCodeLine(shell, statement.last + 1U);
+        const std::size_t second = nextCodeLine(shell, first + 1U);
+        const bool recorded = i442Trimmed(shell[first]) == "state.viewportSliderActive |= ImGui::IsItemActive();" ||
+                              i442Trimmed(shell[second]) == "state.viewportSliderActive |= ImGui::IsItemActive();";
+        CHECK(recorded);
+    }
+    // (c) Field of View is greyed in Orthographic and shows its degree glyph.
+    CHECK(f22Statement(shell, fovAt).text.find("AERO_GLYPH_DEGREE") != std::string::npos);
+    std::size_t disabledAt = shell.size();
+    std::size_t enabledAgainAt = shell.size();
+    for (std::size_t i = 0; i < shell.size(); ++i) {
+        if (shell[i].find("ImGui::BeginDisabled(") != std::string::npos && i < fovAt) {
+            disabledAt = i;
+        }
+        if (shell[i].find("ImGui::EndDisabled(") != std::string::npos && i > fovAt && enabledAgainAt == shell.size()) {
+            enabledAgainAt = i;
+        }
+    }
+    CHECK(disabledAt < fovAt);
+    CHECK(fovAt < enabledAgainAt);
+    CHECK(fovAt - disabledAt < 4U);  // the nearest BeginDisabled, not one of another item's
+    // (d) the dirty rule skips a held slider, and the flush keeps the committed options while one is held.
+    const std::vector<std::string> app = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/editor_app.cpp");
+    const std::size_t dirty =
+        soleLineContaining(app, "viewportPanel->viewportOptions() != editorPrefsDocument.viewport");
+    CHECK((app[dirty].find("!viewportSliderHeld") != std::string::npos ||
+           app[dirty - 1U].find("!viewportSliderHeld") != std::string::npos));
+    const std::size_t flush = soleLineContaining(app, "prefs.viewport = ");
+    CHECK(app[flush].find("!viewportSliderHeld") != std::string::npos);
+    // (e) the panel's one write path sanitises the tonemap.
+    const std::vector<std::string> panel = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    const std::size_t apply = soleLineContaining(panel, "void ViewportPanel::applyViewportOptions(");
+    bool sanitised = false;
+    for (std::size_t i = apply + 1U; i < panel.size() && panel[i] != "}"; ++i) {
+        sanitised = sanitised || panel[i].find("sanitizeTonemapParams(") != std::string::npos;
+    }
+    CHECK(sanitised);
 }

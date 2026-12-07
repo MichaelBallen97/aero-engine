@@ -500,6 +500,9 @@ std::optional<EditorApp> EditorApp::create(rhi::Device& device, platform::Window
         app.inspectorPanel->setAssetPicker(app.assetPicker.get());
         app.inspectorPanel->setThumbnails(app.thumbnails.get());
         app.viewportPanel = app.registry.emplace<ViewportPanel>(device);  // task 2.2.3 -- was a PlaceholderPanel
+        // task F.2.2: restore the remembered options. The document was read above (before any panel existed), and a
+        // run with no file holds the defaults, which this leaves as they are.
+        app.viewportPanel->applyViewportOptions(app.editorPrefsDocument.viewport);
         // task 2.2.5 -- was a PlaceholderPanel. logScope is engaged exactly when this branch runs (both
         // guards read the same const config field), but the has_value() test is NOT defensive
         // programming: bugprone-unchecked-optional-access is --warnings-as-errors on the Linux Debug lane
@@ -575,6 +578,10 @@ void EditorApp::flushEditorPrefs() {
     if (windowTracker.has_value()) {
         prefs.window = windowTracker->prefs();  // task F.2.1: an unmanaged app keeps the document's window keys
     }
+    // task F.2.2: a write for another key during a slider drag keeps the last committed options, so a slider is written
+    // only when its edit ends (docs/09 section 8.5).
+    prefs.viewport = (viewportPanel != nullptr && !viewportSliderHeld) ? viewportPanel->viewportOptions()
+                                                                       : editorPrefsDocument.viewport;
     if (!editorPrefsPath.empty()) {
         if (const std::string reason = writeEditorPrefs(editorPrefsPath, prefs); !reason.empty()) {
             AERO_LOG_WARN("editor: could not write preferences '{}' -- {}", editorPrefsPath, reason);
@@ -1526,7 +1533,10 @@ bool EditorApp::tick() {
                     .editActionRequest = pendingEditAction,
                     .windowManaged = windowTracker.has_value(),
                     .windowFullScreen = window->fullScreen(),
-                    .fullScreenRequested = pendingFullScreenToggle};
+                    .fullScreenRequested = pendingFullScreenToggle,
+                    .viewportOptionsAvailable = viewportPanel != nullptr,
+                    .viewportOptions = viewportPanel != nullptr ? viewportPanel->viewportOptions() : ViewportOptions{},
+                    .viewportOptionsRequest = pendingViewportOptions};
     // Consumed: a request never survives the tick that carried it. Unlike applyDefaultLayout below,
     // these are NOT read back out of `ui` -- drawShellUi clears them as it applies them, and reading
     // them back would re-arm the request every frame (task 2.4.1).
@@ -1543,6 +1553,7 @@ bool EditorApp::tick() {
     pendingPlayControl.reset();
     pendingEditAction.reset();
     pendingFullScreenToggle = false;
+    pendingViewportOptions.reset();
     // rebuilt per frame (D7); deltaSeconds is this frame's SPIKE-CLAMPED delta (task 2.3.1);
     // commandStack is the editor's ONE undo history (task 2.4.1 D7); rootOrder is the editor's ONE
     // display order among root entities (task 2.4.2 D10); project is the open project (task 2.6.2
@@ -1583,6 +1594,18 @@ bool EditorApp::tick() {
     pendingNewProjectAnswer = NewProjectAnswer::None;  // task E.6.4 (D27): a request dies with the tick that carried it
     pendingPlayRecoveryAnswer = PlayRecoveryAnswer::None;  // task 4.7.3: the same
     drawShellUi(registry, panelContext, ui, fileMenu);     // menu bar -> dockspace -> panels
+    // task F.2.2: the menu's edit (or the request's) reaches the panel one frame after the draw, the routing toggle's
+    // precedent. Then the persistence rule: ANY difference between the live options and the document is a change to
+    // write, whoever made it -- the menu, the view-axis badge, F's camera reset, a test setter -- except while a menu
+    // slider is held, so a drag writes once, when it ends, and never per frame.
+    if (viewportPanel != nullptr && ui.viewportOptionsEdited) {
+        viewportPanel->applyViewportOptions(ui.viewportOptions);
+    }
+    viewportSliderHeld = ui.viewportSliderActive;
+    if (viewportPanel != nullptr && !viewportSliderHeld &&
+        viewportPanel->viewportOptions() != editorPrefsDocument.viewport) {
+        editorPrefsDirty = true;
+    }
     // task F.2.1: View > Full Screen, F11 or the request. The target is SDL's flag, never the tracker's: a request that
     // agrees with a transition already running is folded into it, so a duplicate can never toggle twice.
     if (ui.fullScreenToggle && windowTracker.has_value()) {

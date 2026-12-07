@@ -18,6 +18,7 @@
 #include <aero/editor/view_axis_gizmo.hpp>    // task E.1.3: the corner widget's layout, poses and snap
 #include <aero/editor/viewport_gizmos.hpp>    // task E.2.3: the icon/gizmo walk (carries viewport_icons.hpp)
 #include <aero/editor/viewport_hud.hpp>       // task E.6.3: the HUD's layout, counts, record (pure)
+#include <aero/editor/viewport_options.hpp>   // task F.2.2: the options as one value
 #include <aero/render/debug_draw.hpp>         // task E.1.1: the panel's own world-space line renderer
 #include <aero/render/post_process.hpp>       // task 3.6.3: the owned HDR target + the fullscreen resolve
 #include <aero/render/render_target.hpp>
@@ -117,8 +118,17 @@ public:
     // requestSelectEntry family's fifth application. It calls the SAME sanitize the UI does, which is
     // what makes it a real witness rather than a second policy.
     void requestTonemapParams(const render::TonemapParams& params) noexcept {
-        tonemapParamsValue = render::sanitizeTonemapParams(params);
+        ViewportOptions next = viewportOptions();
+        next.tonemap = params;
+        applyViewportOptions(next);
     }
+
+    // task F.2.2: the viewport's options as ONE value. viewportOptions() reads the live state (the camera's projection
+    // and field of view, the tonemap, the four toggles); applyViewportOptions() is the one write path, and writes a
+    // field only when it differs from the live value, so an untouched field keeps its exact value (a field of view of
+    // 45.3 degrees stays 45.3 when only the grid changes). The six request* setters below are one-field calls of it.
+    [[nodiscard]] ViewportOptions viewportOptions() const noexcept;
+    void applyViewportOptions(const ViewportOptions& options) noexcept;
 
     // This panel's PostProcess, joining sceneForwardRenderer() / sceneAssetBindings() as a test seam.
     // NULL when the panel is Unavailable.
@@ -172,7 +182,11 @@ public:
     // CAN CLICK AN ImGui CHECKBOX, so without it the toggle is undrivable and its effect
     // unassertable -- the requestViewMode / requestSearchQuery / requestKindFilter /
     // requestSelectEntry / requestTonemapParams family's sixth application. I112 is what it buys.
-    void requestGridEnabled(bool enabled) noexcept { gridEnabledValue = enabled; }
+    void requestGridEnabled(bool enabled) noexcept {
+        ViewportOptions next = viewportOptions();
+        next.grid = enabled;
+        applyViewportOptions(next);
+    }
 
     // ---- task E.2.3 -------------------------------------------------------------------------------
     // The gizmo toggle: ONE checkbox covering the light/camera ICONS and the selected light's GIZMO,
@@ -183,7 +197,11 @@ public:
     // Records exactly what drawViewOptions' checkbox records. It exists because NO TIER IN THIS TREE
     // CAN CLICK AN ImGui CHECKBOX -- the requestGridEnabled family's tenth application. I128 is what
     // it buys, and it is ALSO what keeps I108/I109/I112's magnitudes unrestated.
-    void requestGizmosEnabled(bool enabled) noexcept { gizmosEnabledValue = enabled; }
+    void requestGizmosEnabled(bool enabled) noexcept {
+        ViewportOptions next = viewportOptions();
+        next.gizmos = enabled;
+        applyViewportOptions(next);
+    }
 
     // ---- task E.2.4 -------------------------------------------------------------------------------
     // The view-options popover: ONE button on the strip, the view chip, opening a popup that holds every
@@ -209,7 +227,11 @@ public:
     // (E.1.3's D16). A snap ALREADY IN FLIGHT is the camera's animation, not the widget's, and
     // continues. The family's TWELFTH application; I139 is what it buys.
     [[nodiscard]] bool viewAxisEnabled() const noexcept { return viewAxisEnabledValue; }
-    void requestViewAxisEnabled(bool enabled) noexcept { viewAxisEnabledValue = enabled; }
+    void requestViewAxisEnabled(bool enabled) noexcept {
+        ViewportOptions next = viewportOptions();
+        next.viewAxis = enabled;
+        applyViewportOptions(next);
+    }
 
     // ---- task E.1.3: the view-axis gizmo's seams --------------------------------------------------
     // The requestTonemapParams / requestGridEnabled family's eighth and ninth applications. No tier in
@@ -218,7 +240,11 @@ public:
     // click uses -- so the seam and a click are indistinguishable downstream (the pickAt / drop-drain
     // precedent above).
     void requestViewSnap(ViewAxis axis) noexcept { beginViewSnap(axis); }
-    void requestProjectionMode(ProjectionMode mode) noexcept { editorCamera.setProjectionMode(mode); }
+    void requestProjectionMode(ProjectionMode mode) noexcept {
+        ViewportOptions next = viewportOptions();
+        next.projection = mode;
+        applyViewportOptions(next);
+    }
     [[nodiscard]] bool viewSnapActive() const noexcept { return viewSnap.active(); }
     // task F.1.4: the layout and hover the last drawn frame painted from (the step that picks them wrote them, the
     // step that draws read them).

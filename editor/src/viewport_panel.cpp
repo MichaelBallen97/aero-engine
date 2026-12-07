@@ -959,6 +959,35 @@ void ViewportPanel::onDraw(PanelContext& context) {
     renderRequested = true;
 }
 
+ViewportOptions ViewportPanel::viewportOptions() const noexcept {
+    return ViewportOptions{.projection = editorCamera.projectionMode(),
+                           .fovDegrees = viewportFovDegrees(editorCamera.fovYRadians()),
+                           .tonemap = tonemapParamsValue,
+                           .grid = gridEnabledValue,
+                           .gizmos = gizmosEnabledValue,
+                           .viewAxis = viewAxisEnabledValue,
+                           .stats = statsVisibleValue};
+}
+
+void ViewportPanel::applyViewportOptions(const ViewportOptions& options) noexcept {
+    // Each field is written only when it differs from the live state, so an untouched field keeps its exact value: a
+    // camera field of view of 45.3 degrees reads as 45 and is NOT rewritten as 45 when only the grid changes.
+    const ViewportOptions live = viewportOptions();
+    if (options.projection != live.projection) {
+        editorCamera.setProjectionMode(options.projection);
+    }
+    if (options.fovDegrees != live.fovDegrees) {
+        editorCamera.setFovYRadians(viewportFovRadians(options.fovDegrees));
+    }
+    if (options.tonemap != live.tonemap) {
+        tonemapParamsValue = render::sanitizeTonemapParams(options.tonemap);
+    }
+    gridEnabledValue = options.grid;
+    gizmosEnabledValue = options.gizmos;
+    viewAxisEnabledValue = options.viewAxis;
+    statsVisibleValue = options.stats;
+}
+
 void ViewportPanel::focusSelection(PanelContext& context) {
     // task 3.1.5, corrected by E.1.4: `meshBounds` reaches BOTH remaining consumers -- this one and
     // pickAt's PickRequest, which the click and both drop paths read -- or neither of them (INV-D6). The

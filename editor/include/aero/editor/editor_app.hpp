@@ -41,6 +41,7 @@
 #include <aero/editor/project_ui_view.hpp>       // task E.6.4 -- a VALUE member (projectUiRecordValue); PURE
 #include <aero/editor/shell_chrome_record.hpp>   // task E.6.2 -- a VALUE member (chromeRecord); PURE
 #include <aero/editor/status_bar.hpp>            // task E.6.2 -- a VALUE member (frameReadout); PURE
+#include <aero/editor/viewport_options.hpp>      // task F.2.2 -- the pending request, by value; PURE
                                                  // the definition, the asset_database.hpp precedent.
                                                  // ImGui-free, render-free and GPU-free, so this
                                                  // header's ImGui-FREE-BY-RULE contract is intact; it
@@ -866,6 +867,10 @@ public:
     void requestFullScreenToggle() noexcept { pendingFullScreenToggle = true; }
     // How many toggles were applied to the window: "refused" and "never arrived" differ by this count.
     [[nodiscard]] std::size_t fullScreenToggleCount() const noexcept { return fullScreenToggles; }
+    // task F.2.2: View > Viewport's click-equivalent, the same one-tick shape: copied into the next tick's
+    // ShellUiState, resolved (the field of view only in Perspective, the tonemap sanitised) and applied only while a
+    // Viewport panel exists and no modal is up, DROPPED otherwise -- never held to a later tick.
+    void requestViewportOptions(const ViewportOptions& options) { pendingViewportOptions = options; }
     // D4: how many requests the scene lock refused while a game played -- an undo, a redo, a create, a drop, and any
     // file action but Quit. "Refused" and "never arrived" differ by this count.
     [[nodiscard]] std::size_t playLockRefusalCount() const noexcept { return playLockRefusals; }
@@ -1246,9 +1251,11 @@ private:
     std::size_t playAutosaveRefusals = 0;  // playAutosaveRefusalCount()'s value
     std::size_t playModalRefusals = 0;     // playModalRefusalCount()'s value
     std::optional<PlayControl> pendingPlayControl;
-    std::optional<EditAction> pendingEditAction;  // task F.1.3: requestEditAction's request, one tick
-    bool pendingFullScreenToggle = false;         // task F.2.1: requestFullScreenToggle's request, one tick
-    std::size_t fullScreenToggles = 0;            // fullScreenToggleCount()'s value
+    std::optional<EditAction> pendingEditAction;            // task F.1.3: requestEditAction's request, one tick
+    bool pendingFullScreenToggle = false;                   // task F.2.1: requestFullScreenToggle's request, one tick
+    std::size_t fullScreenToggles = 0;                      // fullScreenToggleCount()'s value
+    std::optional<ViewportOptions> pendingViewportOptions;  // task F.2.2: requestViewportOptions' request, one tick
+    bool viewportSliderHeld = false;  // task F.2.2: a View-menu slider was held in the last drawn frame
     std::vector<platform::Event> pendingGameEvents;
     std::size_t playLockRefusals = 0;                       // playLockRefusalCount()'s value
     ShellChromeRecord chromeRecord;                         // shellChromeRecord()'s value, named apart from it
