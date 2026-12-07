@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -315,4 +316,86 @@ TEST_CASE("editor window: the managed minimum is scaled, then fitted to the disp
 
     CHECK(ed::managedMinimumWindowSize(2.0F, std::nullopt, std::span<const pf::DisplayInfo>{}) ==
           pf::WindowSize{2048, 1280});
+}
+
+TEST_CASE("editor window: a side the usable area does not report leaves the minimum alone (WS14)") {
+    constexpr pf::WindowSize MIN{1024, 640};
+    CHECK(ed::effectiveMinimumWindowSize(MIN, {0, 0, 0, 0}) == MIN);
+    CHECK(ed::effectiveMinimumWindowSize(MIN, {0, 0, 0, 500}) == pf::WindowSize{1024, 500});
+    CHECK(ed::effectiveMinimumWindowSize(MIN, {0, 0, 800, 0}) == pf::WindowSize{800, 640});
+    CHECK(ed::effectiveMinimumWindowSize(MIN, {0, 0, -30, -40}) == MIN);
+    CHECK(ed::effectiveMinimumWindowSize(MIN, {0, 0, 800, 500}) == pf::WindowSize{800, 500});
+}
+
+TEST_CASE("editor window: a display with no usable area is placed by its bounds (WS15)") {
+    pf::DisplayInfo bare = display({0, 0, 3440, 1440}, true);
+    bare.usableBounds = {0, 0, 0, 0};
+    const std::vector<pf::DisplayInfo> noWidth{bare};
+    const ed::EditorWindowStart a = resolve(ed::WindowPrefs{}, noWidth);
+    CHECK(a.position == std::optional<pf::WindowPosition>{pf::WindowPosition{760, 180}});
+    CHECK(a.size == pf::WindowSize{1920, 1080});
+
+    // Either side alone being zero is enough: the area is "not reported" when it is not positive in both.
+    pf::DisplayInfo flat = display({0, 0, 3440, 1440}, true);
+    flat.usableBounds = {0, 25, 3440, 0};
+    const std::vector<pf::DisplayInfo> noHeight{flat};
+    const ed::EditorWindowStart b = resolve(ed::WindowPrefs{}, noHeight);
+    CHECK(b.position == std::optional<pf::WindowPosition>{pf::WindowPosition{760, 180}});
+    CHECK(b.size == pf::WindowSize{1920, 1080});
+
+    // The managed minimum fits to the bounds the same way.
+    pf::DisplayInfo small = display({0, 0, 1280, 720}, true);
+    small.usableBounds = {0, 0, 0, 0};
+    const std::vector<pf::DisplayInfo> smallDisplays{small};
+    CHECK(ed::managedMinimumWindowSize(1.5F, std::nullopt, std::span<const pf::DisplayInfo>(smallDisplays)) ==
+          pf::WindowSize{1280, 720});
+}
+
+TEST_CASE("editor window: a centre on a display's far edge belongs to the next display, not that one (WS16)") {
+    const std::vector<pf::DisplayInfo> displays = twoDisplays();  // portrait [-1080, 0) x [-213, 1707), main [0, 3440)
+    const std::span<const pf::DisplayInfo> all(displays);
+    // The centre {0, 500}: the portrait display's right edge, the main display's left edge.
+    CHECK(ed::displayIndexHolding({-100, 400, 200, 200}, all) == std::optional<std::size_t>{1});
+    // The centre {-1080, 500}: the portrait display's left edge is its own.
+    CHECK(ed::displayIndexHolding({-1180, 400, 200, 200}, all) == std::optional<std::size_t>{0});
+    // The centre {500, 1440}: the main display's bottom edge, and the portrait display is out of x.
+    CHECK(ed::displayIndexHolding({400, 1340, 200, 200}, all) == std::nullopt);
+    // The centre {500, 1439}: the last row inside.
+    CHECK(ed::displayIndexHolding({400, 1339, 200, 200}, all) == std::optional<std::size_t>{1});
+    // The centre {500, -1}: one row above the main display, and the portrait display is out of x.
+    CHECK(ed::displayIndexHolding({400, -101, 200, 200}, all) == std::nullopt);
+    // The centre {500, 0}: its top row.
+    CHECK(ed::displayIndexHolding({400, -100, 200, 200}, all) == std::optional<std::size_t>{1});
+}
+
+TEST_CASE("editor window: a rect below a display is not on it, however well its x fits (WS17)") {
+    const std::vector<pf::DisplayInfo> displays = twoDisplays();
+    const std::span<const pf::DisplayInfo> all(displays);
+    // x inside the main display, the centre y 1500 under its bottom edge 1440 (and the portrait display's x is out).
+    CHECK(ed::displayIndexHolding({400, 1400, 200, 200}, all) == std::nullopt);
+    // the saved rect is stale, so the first run's answer.
+    const ed::EditorWindowStart below = resolve(placed(400, 1400, 1200, 800), displays);
+    CHECK(below == resolve(ed::WindowPrefs{}, displays));
+}
+
+TEST_CASE("editor window: a widened window's position is clamped by the widened size (WS18)") {
+    const std::vector<pf::DisplayInfo> displays = twoDisplays();
+    // 600 x 400 is widened to the 1024 x 640 minimum. The centre {3300, 1400} is on the main display, 3440 x 1440.
+    const ed::EditorWindowStart s = resolve(placed(3000, 1200, 600, 400), displays);
+    CHECK(s.size == pf::WindowSize{1024, 640});
+    CHECK(s.position == std::optional<pf::WindowPosition>{pf::WindowPosition{2416, 800}});
+}
+
+TEST_CASE("editor window: a maximize straight out of a minimize is a maximized window (WS19)") {
+    ed::WindowStateTracker t(startAt(100, 100, 1280, 800));
+    t.observe(typed(pf::EventType::WindowMinimized));
+    CHECK_FALSE(t.prefs().maximized);
+    t.observe(typed(pf::EventType::WindowMaximized));  // no Restore between them
+    CHECK(t.prefs().maximized);
+    t.observe(moved(0, 25));
+    t.observe(resized(3440, 1340));
+    CHECK(t.prefs().position == std::optional<pf::WindowPosition>{pf::WindowPosition{100, 100}});
+    CHECK(t.prefs().size == std::optional<pf::WindowSize>{pf::WindowSize{1280, 800}});
+    t.observe(typed(pf::EventType::WindowRestored));
+    CHECK_FALSE(t.prefs().maximized);
 }
