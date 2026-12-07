@@ -38082,3 +38082,122 @@ TEST_CASE("editor: the inset is a one-dp outline over its image, with no caption
     }
     CHECK(outlines == 1U);
 }
+
+TEST_CASE(
+    "editor: a write about one preference keeps the window keys it did not read from the app, and has one writer "
+    "(task F.2.1, C8, I474)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "prefs i474", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+
+    const std::string prefsFile = uniqueEditorPrefsFile();
+    const std::string iniPath = prefsFile + ".ini";
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(iniPath), ec);
+    const engine::editor::WindowPrefs savedWindow{.fullScreen = false,
+                                                  .maximized = true,
+                                                  .position = engine::platform::WindowPosition{-500, 40},
+                                                  .size = engine::platform::WindowSize{1600, 900}};
+    {
+        engine::editor::EditorPrefs saved;
+        saved.window = savedWindow;
+        REQUIRE(engine::editor::writeEditorPrefs(prefsFile, saved).empty());
+    }
+    {
+        std::optional<engine::editor::EditorApp> app =
+            engine::editor::EditorApp::create(*device, *window, ctx,
+                                              {.persistLayout = true,
+                                               .unfocusedFrameCapHz = 0.0F,
+                                               .restoreLastProject = false,
+                                               .recentProjectsPath = uniqueRecentsFile(),
+                                               .layoutIniPath = iniPath,
+                                               .editorPrefsPath = prefsFile});
+        REQUIRE(app.has_value());
+        REQUIRE(app->tick());
+        CHECK(app->editorPrefsWriteCount() == 0U);  // a launch that changes nothing writes nothing
+        app->setFocusRoutingEnabled(false);
+        REQUIRE(app->tick());
+        REQUIRE(app->tick());
+        CHECK(app->editorPrefsWriteCount() == 1U);  // once, for the one change
+        app->requestQuit();
+        CHECK(app->tick() == false);
+        CHECK(app->editorPrefsWriteCount() == 1U);  // and the quitting tick wrote nothing more
+    }
+    bool corrupt = true;
+    const engine::editor::EditorPrefs after = engine::editor::readEditorPrefs(prefsFile, corrupt);
+    CHECK_FALSE(corrupt);
+    CHECK_FALSE(after.focusFollowsSelection);  // the change itself was written
+    CHECK(after.window == savedWindow);        // THE POINT: a fresh EditorPrefs would have reset all of it
+
+    // A second session over the file that session one wrote: it reads the change and keeps the window keys.
+    {
+        std::optional<engine::editor::EditorApp> app =
+            engine::editor::EditorApp::create(*device, *window, ctx,
+                                              {.persistLayout = true,
+                                               .unfocusedFrameCapHz = 0.0F,
+                                               .restoreLastProject = false,
+                                               .recentProjectsPath = uniqueRecentsFile(),
+                                               .layoutIniPath = iniPath,
+                                               .editorPrefsPath = prefsFile});
+        REQUIRE(app.has_value());
+        CHECK_FALSE(app->focusRoutingEnabled());
+        REQUIRE(app->tick());
+        app->setFocusRoutingEnabled(true);
+        REQUIRE(app->tick());
+        app->requestQuit();
+        CHECK(app->tick() == false);
+    }
+    const engine::editor::EditorPrefs secondWritten = engine::editor::readEditorPrefs(prefsFile, corrupt);
+    CHECK_FALSE(corrupt);
+    CHECK(secondWritten.focusFollowsSelection);
+    CHECK(secondWritten.window == savedWindow);
+
+    // ONE WRITER: writeEditorPrefs( is called from exactly one line of editor/src, inside flushEditorPrefs.
+    // editor_prefs.cpp holds the definition and is the anti-vacuity witness that the scan sees it.
+    std::size_t callLines = 0;
+    std::size_t definitionLines = 0;
+    std::size_t flushAt = 0;
+    std::size_t flushEnd = 0;
+    std::size_t callAt = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(AERO_EDITOR_SRC_DIR))) {
+        if (entry.path().extension() != ".cpp") {
+            continue;
+        }
+        const std::vector<std::string> code = editorSourceCodeLines(entry.path().string());
+        const bool isPrefsTu = entry.path().filename() == "editor_prefs.cpp";
+        const bool isAppTu = entry.path().filename() == "editor_app.cpp";
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            if (code[i].find("writeEditorPrefs(") == std::string::npos) {
+                continue;
+            }
+            if (isPrefsTu) {
+                ++definitionLines;
+            } else {
+                ++callLines;
+                callAt = isAppTu ? i : 0U;
+            }
+        }
+        if (isAppTu) {
+            flushAt = soleLineContaining(code, "void EditorApp::flushEditorPrefs() {");
+            flushEnd = flushAt;
+            while (flushEnd < code.size() && code[flushEnd] != "}") {
+                ++flushEnd;
+            }
+        }
+    }
+    CHECK(definitionLines == 1U);
+    CHECK(callLines == 1U);
+    REQUIRE(flushAt > 0U);
+    CHECK(callAt > flushAt);
+    CHECK(callAt < flushEnd);
+    std::filesystem::remove(std::filesystem::path(prefsFile), ec);
+    std::filesystem::remove(std::filesystem::path(iniPath), ec);
+}

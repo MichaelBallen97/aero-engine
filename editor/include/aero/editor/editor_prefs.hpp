@@ -34,7 +34,7 @@ namespace engine::editor {
 
 inline constexpr int EDITOR_PREFS_FORMAT_VERSION = 1;
 
-// task F.2.1: the editor window's remembered state. The keys come with the parser (a later step of the task).
+// task F.2.1: the editor window's remembered state, six keys of editor_prefs.json (docs/09 section 8.5).
 struct WindowPrefs {
     bool fullScreen = true;  // windowFullScreen: absent is true, so a first run is full screen
     bool maximized = false;  // windowMaximized
@@ -56,6 +56,9 @@ struct EditorPrefs {
     float snapTranslateStep = 0.5F;
     float snapRotateStepDegrees = 15.0F;
     float snapScaleStep = 0.1F;
+    // task F.2.1: windowFullScreen, windowMaximized, windowX/windowY and windowWidth/windowHeight. An ABSENT
+    // windowFullScreen is TRUE (a first run opens full screen); a position or a size is both of its keys or neither.
+    WindowPrefs window{};
 };
 
 // nullopt on unparseable JSON, a non-object root, a wrong "version", a PRESENT-but-non-bool value, or (task

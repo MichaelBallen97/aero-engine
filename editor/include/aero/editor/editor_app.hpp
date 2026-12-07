@@ -31,6 +31,7 @@
                                            // ImGui-FREE-BY-RULE contract is intact.
 #include <aero/editor/create_menu.hpp>     // task E.5.2 -- CreateKind by value in two seams; PURE
 #include <aero/editor/edit_actions.hpp>    // task F.1.3 -- EditAction, by value in the request seam
+#include <aero/editor/editor_prefs.hpp>    // task F.2.1 -- a VALUE member (editorPrefsDocument); PURE
 #include <aero/editor/editor_theme.hpp>    // task E.6.1 -- EditorAppConfig's clear reads the theme; PURE
 #include <aero/editor/entity_ops.hpp>      // a VALUE member (rootOrder) needs RootOrder's definition
 #include <aero/editor/gizmo.hpp>           // task E.6.2 -- a VALUE member (transformTools); PURE and ImGui-free
@@ -1021,6 +1022,9 @@ private:
     // extra write at most, and the pending fields are cleared whether or not anything was written.
     // This method stays the ONLY place in the tree that writes editor-state.json.
     void persistProjectState();
+    // task F.2.1: the ONE writer of editor_prefs.json. It starts from editorPrefsDocument, assigns the keys this app
+    // owns, writes when the path is non-empty and keeps the result as the document, whether or not the write held.
+    void flushEditorPrefs();
 
     // BY VALUE + move (task 2.2.4): EditorAppConfig gained a std::string field, so it is no longer
     // trivially copyable and modernize-pass-by-value (--warnings-as-errors in CI) requires this shape.
@@ -1199,6 +1203,9 @@ private:
     // The recentsDirty idiom (projectFlow.recentsDirty), a second instance: the file is written ONLY
     // when a value changed, never per frame.
     bool editorPrefsDirty = false;
+    // task F.2.1 (C8): the preferences document as last read or written. A write starts from it, assigns the keys
+    // this app owns and keeps every other one, so no writer resets a key it does not own.
+    EditorPrefs editorPrefsDocument{};
     std::size_t editorPrefsWrites = 0;  // task E.6.2: editorPrefsWriteCount()'s value, named apart from it
     // ---- task E.6.2 -----------------------------------------------------------------------------------
     FrameTimeReadout frameReadout;  // D14: fed once per tick, on the statement after frameClock.tick()

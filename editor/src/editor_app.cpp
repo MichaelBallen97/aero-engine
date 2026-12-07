@@ -449,6 +449,7 @@ std::optional<EditorApp> EditorApp::create(rhi::Device& device, platform::Window
             // launch. The wording mirrors the tool-preferences WARN at :1834.
             AERO_LOG_WARN("editor: preferences '{}' are corrupt or unsupported; using defaults", app.editorPrefsPath);
         }
+        app.editorPrefsDocument = prefs;  // task F.2.1 (C8): kept past the read, so a write keeps its other keys
         app.contextRouter.setEnabled(prefs.focusFollowsSelection);
         // task E.6.2 (D7): the snap toggle and steps -- the file's, or EditorPrefs{}'s when it is missing or refused,
         // which are GIZMO_SNAP_*. The app's own write of the tool state; the toolbar and the keys are the others.
@@ -553,6 +554,27 @@ std::optional<EditorApp> EditorApp::create(rhi::Device& device, platform::Window
     AERO_LOG_INFO("editor: shell ready ({} panels, {} entities, layout: {})", app.registry.count(),
                   app.sceneWorld.entityCount(), app.applyDefaultLayout ? "default" : "restored");
     return app;
+}
+
+void EditorApp::flushEditorPrefs() {
+    // The old top-of-tick body, with two changes (task F.2.1). It starts from the document last read or written
+    // rather than from a fresh EditorPrefs, so a key this app does not own is written as it was read (C8); and the
+    // document is replaced whether or not the write held, so a read-only file costs one WARN per change and not one
+    // per frame (E.4.1's rule 4). An EMPTY editorPrefsPath means this instance does not persist preferences (D14).
+    EditorPrefs prefs = editorPrefsDocument;
+    prefs.focusFollowsSelection = contextRouter.enabled();
+    prefs.snapEnabled = transformTools.snap.enabled;
+    prefs.snapTranslateStep = transformTools.snap.translateStep;
+    prefs.snapRotateStepDegrees = transformTools.snap.rotateStepDegrees;
+    prefs.snapScaleStep = transformTools.snap.scaleStep;
+    if (!editorPrefsPath.empty()) {
+        if (const std::string reason = writeEditorPrefs(editorPrefsPath, prefs); !reason.empty()) {
+            AERO_LOG_WARN("editor: could not write preferences '{}' -- {}", editorPrefsPath, reason);
+        } else {
+            ++editorPrefsWrites;  // task E.6.2: SUCCESSFUL writes only -- an assertion about the disk
+        }
+    }
+    editorPrefsDocument = prefs;
 }
 
 void EditorApp::persistProjectState() {
@@ -1419,18 +1441,7 @@ bool EditorApp::tick() {
     // instance does not re-attempt a write it will never perform.
     if (editorPrefsDirty) {
         editorPrefsDirty = false;
-        if (!editorPrefsPath.empty()) {
-            const EditorPrefs prefs{.focusFollowsSelection = contextRouter.enabled(),
-                                    .snapEnabled = transformTools.snap.enabled,
-                                    .snapTranslateStep = transformTools.snap.translateStep,
-                                    .snapRotateStepDegrees = transformTools.snap.rotateStepDegrees,
-                                    .snapScaleStep = transformTools.snap.scaleStep};
-            if (const std::string reason = writeEditorPrefs(editorPrefsPath, prefs); !reason.empty()) {
-                AERO_LOG_WARN("editor: could not write preferences '{}' -- {}", editorPrefsPath, reason);
-            } else {
-                ++editorPrefsWrites;  // task E.6.2: SUCCESSFUL writes only -- an assertion about the disk
-            }
-        }
+        flushEditorPrefs();
     }
 
     // task E.6.2 (D3): the Viewport's pointer to THE transform-tool state, re-handed EVERY tick -- never once in
@@ -1769,6 +1780,12 @@ bool EditorApp::tick() {
         // File > Exit / Ctrl+Q / the window [X] -- all AFTER the guard said yes (task 2.5.1 D1). This
         // frame still completed, so Render stays balanced (AC-28).
         running = false;
+    }
+    // task F.2.1 (A11): the end-of-tick slot's second tenant. A change made in the quitting tick has no next tick to
+    // flush it at the top of, so it is written here. It extends the slot rather than twinning it.
+    if (!running && editorPrefsDirty) {
+        editorPrefsDirty = false;
+        flushEditorPrefs();
     }
     AERO_PROFILE_FRAME_MARK;
 

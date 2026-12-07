@@ -17,6 +17,7 @@
 using engine::editor::EditorPrefs;
 using engine::editor::parseEditorPrefs;
 using engine::editor::readEditorPrefs;
+using engine::editor::WindowPrefs;
 using engine::editor::writeEditorPrefs;
 using engine::editor::writeEditorPrefsText;
 
@@ -360,7 +361,8 @@ TEST_CASE("editor: the snap keys round-trip as these exact bytes, in this order 
     // The canonical form EP2 pins in fragments, whole: pretty, 2-space, ", " never -- JsonWriter's ",\n".
     const std::string expected =
         "{\n  \"version\": 1,\n  \"focusFollowsSelection\": false,\n  \"snapEnabled\": true,\n"
-        "  \"snapTranslateStep\": 2.5,\n  \"snapRotateStepDegrees\": 30,\n  \"snapScaleStep\": 0.25\n}\n";
+        "  \"snapTranslateStep\": 2.5,\n  \"snapRotateStepDegrees\": 30,\n  \"snapScaleStep\": 0.25,\n"
+        "  \"windowFullScreen\": true,\n  \"windowMaximized\": false\n}\n";
     CHECK(text == expected);
     const std::optional<EditorPrefs> read = parseEditorPrefs(text);
     REQUIRE(read.has_value());
@@ -416,4 +418,130 @@ TEST_CASE("editor: an integral number is legal for a step (task E.6.2, EP18)") {
     CHECK(parsed->snapTranslateStep == 1.0F);
     CHECK(parsed->snapRotateStepDegrees == 30.0F);
     CHECK(parsed->snapScaleStep == 2.0F);
+}
+
+TEST_CASE("editor: absent window keys are the first-run window: full screen, no position, no size (task F.2.1, EP19)") {
+    const std::optional<EditorPrefs> parsed =
+        parseEditorPrefs(R"({"version":1,"focusFollowsSelection":true,"snapEnabled":false,)"
+                         R"("snapTranslateStep":0.5,"snapRotateStepDegrees":15,"snapScaleStep":0.1})");
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->window == WindowPrefs{});
+    CHECK(parsed->window.fullScreen);
+    CHECK_FALSE(parsed->window.maximized);
+    CHECK_FALSE(parsed->window.position.has_value());
+    CHECK_FALSE(parsed->window.size.has_value());
+    const std::optional<EditorPrefs> windowed = parseEditorPrefs(R"({"version":1,"windowFullScreen":false})");
+    REQUIRE(windowed.has_value());
+    CHECK_FALSE(windowed->window.fullScreen);
+    CHECK_FALSE(windowed->window.maximized);
+    CHECK_FALSE(windowed->window.position.has_value());
+    CHECK_FALSE(windowed->window.size.has_value());
+    CHECK(windowed->focusFollowsSelection);
+}
+
+TEST_CASE("editor: the window keys write in this order, as pairs, and read back equal (task F.2.1, EP20)") {
+    const EditorPrefs written{.focusFollowsSelection = false,
+                              .snapEnabled = true,
+                              .snapTranslateStep = 2.5F,
+                              .snapRotateStepDegrees = 30.0F,
+                              .snapScaleStep = 0.25F,
+                              .window = WindowPrefs{.fullScreen = false,
+                                                    .maximized = true,
+                                                    .position = engine::platform::WindowPosition{-1080, -213},
+                                                    .size = engine::platform::WindowSize{1920, 1080}}};
+    const std::string text = writeEditorPrefsText(written);
+    const std::string anchor = "\"snapScaleStep\": 0.25,\n  ";
+    const std::size_t at = text.find(anchor);
+    REQUIRE(at != std::string::npos);
+    const std::string fragment = text.substr(at + anchor.size());
+    CHECK(fragment ==
+          "\"windowFullScreen\": false,\n  \"windowMaximized\": true,\n  \"windowX\": -1080,\n"
+          "  \"windowY\": -213,\n  \"windowWidth\": 1920,\n  \"windowHeight\": 1080\n}\n");
+    const std::optional<EditorPrefs> read = parseEditorPrefs(text);
+    REQUIRE(read.has_value());
+    CHECK(read->window == written.window);
+    CHECK(read->window.position.has_value());
+    CHECK(read->window.size.has_value());
+
+    // An absent pair is four keys absent, never zeros.
+    EditorPrefs bare = written;
+    bare.window.position.reset();
+    bare.window.size.reset();
+    const std::string bareText = writeEditorPrefsText(bare);
+    CHECK(bareText.find("\"windowX\"") == std::string::npos);
+    CHECK(bareText.find("\"windowY\"") == std::string::npos);
+    CHECK(bareText.find("\"windowWidth\"") == std::string::npos);
+    CHECK(bareText.find("\"windowHeight\"") == std::string::npos);
+    CHECK(bareText.find("\"windowMaximized\": true\n}\n") != std::string::npos);
+    const std::optional<EditorPrefs> bareRead = parseEditorPrefs(bareText);
+    REQUIRE(bareRead.has_value());
+    CHECK(bareRead->window == bare.window);
+
+    // One pair engaged, the other not: only the engaged pair is written.
+    EditorPrefs onlySize = bare;
+    onlySize.window.size = engine::platform::WindowSize{800, 600};
+    const std::string sizeText = writeEditorPrefsText(onlySize);
+    CHECK(sizeText.find("\"windowX\"") == std::string::npos);
+    CHECK(sizeText.find("\"windowMaximized\": true,\n  \"windowWidth\": 800,\n  \"windowHeight\": 600\n}\n") !=
+          std::string::npos);
+    const std::optional<EditorPrefs> sizeRead = parseEditorPrefs(sizeText);
+    REQUIRE(sizeRead.has_value());
+    CHECK(sizeRead->window == onlySize.window);
+}
+
+TEST_CASE("editor: half a window pair is a MISS for the document (task F.2.1, EP21)") {
+    CHECK_FALSE(parseEditorPrefs(R"({"version":1,"windowX":10})").has_value());
+    CHECK_FALSE(parseEditorPrefs(R"({"version":1,"windowY":10})").has_value());
+    CHECK_FALSE(parseEditorPrefs(R"({"version":1,"windowWidth":800})").has_value());
+    CHECK_FALSE(parseEditorPrefs(R"({"version":1,"windowHeight":600})").has_value());
+    // The whole document is lost, not just the window: a read focus value is not kept.
+    CHECK_FALSE(parseEditorPrefs(R"({"version":1,"focusFollowsSelection":false,"windowX":10})").has_value());
+    // ANTI-VACUITY: the same keys as complete pairs parse.
+    const std::optional<EditorPrefs> whole =
+        parseEditorPrefs(R"({"version":1,"windowX":10,"windowY":20,"windowWidth":800,"windowHeight":600})");
+    REQUIRE(whole.has_value());
+    REQUIRE(whole->window.position.has_value());
+    REQUIRE(whole->window.size.has_value());
+    CHECK(whole->window.position->x == 10);
+    CHECK(whole->window.position->y == 20);
+    CHECK(whole->window.size->width == 800);
+    CHECK(whole->window.size->height == 600);
+}
+
+TEST_CASE("editor: the window keys' ranges are inclusive and integral (task F.2.1, EP22)") {
+    for (const char* const key : {"windowX", "windowY"}) {
+        CAPTURE(key);
+        const std::string other = std::string(key) == "windowX" ? "windowY" : "windowX";
+        const auto doc = [&](const std::string& value) {
+            return "{\"version\":1,\"" + std::string(key) + "\":" + value + ",\"" + other + "\":0}";
+        };
+        CHECK(parseEditorPrefs(doc("-32768")).has_value());
+        CHECK(parseEditorPrefs(doc("32768")).has_value());
+        CHECK_FALSE(parseEditorPrefs(doc("-32769")).has_value());
+        CHECK_FALSE(parseEditorPrefs(doc("32769")).has_value());
+        CHECK_FALSE(parseEditorPrefs(doc("1.5")).has_value());
+        CHECK_FALSE(parseEditorPrefs(doc("1920.0")).has_value());
+        CHECK_FALSE(parseEditorPrefs(doc("\"10\"")).has_value());
+    }
+    for (const char* const key : {"windowWidth", "windowHeight"}) {
+        CAPTURE(key);
+        const std::string other = std::string(key) == "windowWidth" ? "windowHeight" : "windowWidth";
+        const auto doc = [&](const std::string& value) {
+            return "{\"version\":1,\"" + std::string(key) + "\":" + value + ",\"" + other + "\":800}";
+        };
+        CHECK(parseEditorPrefs(doc("1")).has_value());
+        CHECK(parseEditorPrefs(doc("32768")).has_value());
+        CHECK_FALSE(parseEditorPrefs(doc("0")).has_value());
+        CHECK_FALSE(parseEditorPrefs(doc("-1")).has_value());
+        CHECK_FALSE(parseEditorPrefs(doc("32769")).has_value());
+        CHECK_FALSE(parseEditorPrefs(doc("1920.0")).has_value());
+    }
+}
+
+TEST_CASE("editor: a window flag of the wrong JSON type is a MISS for the document (task F.2.1, EP23)") {
+    CHECK_FALSE(parseEditorPrefs(R"({"version":1,"windowFullScreen":"true"})").has_value());
+    CHECK_FALSE(parseEditorPrefs(R"({"version":1,"windowFullScreen":1})").has_value());
+    CHECK_FALSE(parseEditorPrefs(R"({"version":1,"windowMaximized":null})").has_value());
+    // ANTI-VACUITY: the right type parses.
+    CHECK(parseEditorPrefs(R"({"version":1,"windowFullScreen":true,"windowMaximized":false})").has_value());
 }

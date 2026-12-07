@@ -1279,7 +1279,8 @@ would hand every teammate a taste. It is a **separate file from `editor_tools.js
 second key in it, because `BlenderService::setOverridePath` writes that file whole from a fresh
 struct, so any second key there is reset to its default by every `Locate…` and every `Re-detect`.
 
-**Envelope.** Six root keys, in this exact order on save.
+**Envelope.** Twelve root keys, in this exact order on save; the four position and size keys are written only when
+the window has one.
 
 | Key | Kind | Required | Rule |
 |---|---|---|---|
@@ -1289,6 +1290,12 @@ struct, so any second key there is reset to its default by every `Locate…` and
 | `snapTranslateStep` | number | no | absent means `0.5` (world units). Must be finite and in `[0.001, 1000]`; an out-of-range, zero, negative or non-number value is a parse failure, never a clamped value |
 | `snapRotateStepDegrees` | number | no | absent means `15` (degrees). Must be finite and in `[0.1, 180]`; otherwise a parse failure |
 | `snapScaleStep` | number | no | absent means `0.1`. Must be finite and in `[0.001, 100]`; otherwise a parse failure |
+| `windowFullScreen` | bool | no | absent means `true` (task F.2.1): a first run opens full screen. A non-bool is a parse failure |
+| `windowMaximized` | bool | no | absent means `false`. Only meaningful with `windowFullScreen` `false`. A non-bool is a parse failure |
+| `windowX` | number, integral | no | absent means no remembered position. Paired with `windowY`: one without the other is a parse failure. In `[-32768, 32768]`; a float lexeme such as `1920.0`, a string or an out-of-range value is a parse failure |
+| `windowY` | number, integral | no | as `windowX` |
+| `windowWidth` | number, integral | no | absent means no remembered size. Paired with `windowHeight`. In `[1, 32768]`; otherwise a parse failure |
+| `windowHeight` | number, integral | no | as `windowWidth` |
 
 A **missing file** is default preferences, **silently** — the normal state on a machine where the
 user has never opened the View menu. A file that **exists but does not parse**, or carries a wrong
