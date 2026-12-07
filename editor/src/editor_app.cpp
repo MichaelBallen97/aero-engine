@@ -593,6 +593,9 @@ void EditorApp::flushEditorPrefs() {
 }
 
 void EditorApp::applyWindowMinimum() {
+    if (!windowTracker.has_value()) {
+        return;
+    }
     const platform::WindowSize size =
         managedMinimumWindowSize(layer.uiScale(), windowTracker->windowedRect(), ctx->displays());
     window->setMinimumSize(size.width, size.height);
@@ -1662,9 +1665,6 @@ bool EditorApp::tick() {
     }
     if (assetBrowserPanel != nullptr) {
         assetBrowserPanel->expireNavigate();
-    }
-    if (viewportPanel != nullptr) {
-        viewportPanel->expireStatsVisible();
     }
     if (consolePanel != nullptr) {
         consolePanel->expireLogScrollX();

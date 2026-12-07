@@ -144,7 +144,7 @@ ViewAxisLayout viewAxisLayout(const EditorCamera& camera, Vec2 imageOriginPoints
 void viewAxisRect(Vec2 imageOriginPoints, Vec2 imageSizePoints, float uiScale, Vec2& outMin, Vec2& outMax) noexcept {
     if (!viewAxisVisible(imageOriginPoints, imageSizePoints, uiScale)) {
         // DEGENERATE, which is what makes "an empty rect owns nothing" hold in overlayOwnsPress with
-        // no second predicate -- the same shape overlayRowTopLeft/BottomRight already relies on.
+        // no second predicate.
         outMin = Vec2::zero();
         outMax = Vec2::zero();
         return;

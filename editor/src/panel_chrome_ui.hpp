@@ -101,18 +101,7 @@ public:
 void segmentGroupBackground(ImDrawList* list, ImVec2 min, ImVec2 max);  // E.6.2's groupBackground, hoisted
 
 // ---- chips, fills, outlines, marks --------------------------------------------------------------------------
-struct ChipDraw {
-    bool pressed = false;
-    bool hovered = false;
-    ImVec2 min{0.0F, 0.0F};
-    ImVec2 max{0.0F, 0.0F};
-    const ImFont* font = nullptr;  // the face the label was drawn in -- a record copies its debug name
-    float fontSize = 0.0F;
-};
 [[nodiscard]] ImVec2 chipSize(std::string_view label, std::string_view trailingIcon);
-// An InvisibleButton with a drawn frame and its label and icon in PanelFace::BodySmall -- never Mono, which carries
-// no icons and would draw U+FFFD (D9).
-[[nodiscard]] ChipDraw chipButton(const char* strId, std::string_view label, std::string_view trailingIcon);
 void chipFrame(ImDrawList* list, ImVec2 min, ImVec2 max, ChromeRole fill);  // + a divider outline, frameRounding
 void roleFill(ImDrawList* list, ImVec2 min, ImVec2 max, ChromeRole role, float rounding);
 void roleOutline(ImDrawList* list, ImVec2 min, ImVec2 max, ChromeRole role, float rounding, float thickness);

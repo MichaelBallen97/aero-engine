@@ -522,7 +522,14 @@ TEST_CASE("editor: the window keys' ranges are inclusive and integral (task F.2.
         CAPTURE(key);
         const std::string other = std::string(key) == "windowX" ? "windowY" : "windowX";
         const auto doc = [&](const std::string& value) {
-            return "{\"version\":1,\"" + std::string(key) + "\":" + value + ",\"" + other + "\":0}";
+            std::string out = R"({"version":1,")";
+            out += key;
+            out += R"(":)";
+            out += value;
+            out += R"(,")";
+            out += other;
+            out += R"(":0})";
+            return out;
         };
         CHECK(parseEditorPrefs(doc("-32768")).has_value());
         CHECK(parseEditorPrefs(doc("32768")).has_value());
@@ -536,7 +543,14 @@ TEST_CASE("editor: the window keys' ranges are inclusive and integral (task F.2.
         CAPTURE(key);
         const std::string other = std::string(key) == "windowWidth" ? "windowHeight" : "windowWidth";
         const auto doc = [&](const std::string& value) {
-            return "{\"version\":1,\"" + std::string(key) + "\":" + value + ",\"" + other + "\":800}";
+            std::string out = R"({"version":1,")";
+            out += key;
+            out += R"(":)";
+            out += value;
+            out += R"(,")";
+            out += other;
+            out += R"(":800})";
+            return out;
         };
         CHECK(parseEditorPrefs(doc("1")).has_value());
         CHECK(parseEditorPrefs(doc("32768")).has_value());
@@ -636,7 +650,7 @@ TEST_CASE("editor: a projection or curve spelled any other way, and a non-bool t
 }
 
 TEST_CASE("editor: the viewport's field of view is an integer in [10, 120] (task F.2.2, EP27)") {
-    const auto doc = [](const std::string& value) { return "{\"version\":1,\"viewportFovDegrees\":" + value + "}"; };
+    const auto doc = [](const std::string& value) { return R"({"version":1,"viewportFovDegrees":)" + value + "}"; };
     const std::optional<EditorPrefs> low = parseEditorPrefs(doc("10"));
     REQUIRE(low.has_value());
     CHECK(low->viewport.fovDegrees == 10);
@@ -652,7 +666,7 @@ TEST_CASE("editor: the viewport's field of view is an integer in [10, 120] (task
 
 TEST_CASE(
     "editor: the viewport's exposure is a number in [2^-6, 2^6], validated and never clamped (task F.2.2, EP28)") {
-    const auto doc = [](const std::string& value) { return "{\"version\":1,\"viewportExposure\":" + value + "}"; };
+    const auto doc = [](const std::string& value) { return R"({"version":1,"viewportExposure":)" + value + "}"; };
     const std::optional<EditorPrefs> low = parseEditorPrefs(doc("0.015625"));
     REQUIRE(low.has_value());
     CHECK(low->viewport.tonemap.exposure == engine::render::MIN_EXPOSURE);

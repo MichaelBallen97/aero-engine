@@ -483,7 +483,6 @@ TEST_CASE("ui scale: each E.6.3 layout treats a bad scale as 1 (task E.6.3, US11
         REQUIRE(badFooter.right.size() == 2U);
         CHECK(badFooter.right[0].x == oneFooter.right[0].x);  // the segment gap is the one scaled length
         ed::ViewportHudInputs hud;
-        hud.chipSize = Vec2{140.0F, 24.0F};
         hud.statsRows = 6;
         const ed::ViewportHudLayout hudBad = ed::viewportHudLayout(Vec2{0.0F, 0.0F}, Vec2{800.0F, 600.0F}, hud, bad);
         CHECK((hudBad == ed::viewportHudLayout(Vec2{0.0F, 0.0F}, Vec2{800.0F, 600.0F}, hud, 1.0F)));

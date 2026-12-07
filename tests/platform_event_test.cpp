@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>  // WHITE-BOX: this TU drives the backend directly to inject events.
 #include <doctest/doctest.h>
 
+#include <array>
 #include <optional>
 #include <ostream>  // MSVC: a CHECK over a std::string_view needs the complete std::ostream
 #include <string_view>
@@ -239,9 +240,10 @@ TEST_CASE("pump translates maximize and the two full-screen changes, each to its
         SDL_EventType in;
         engine::platform::EventType out;
     };
-    const Row rows[] = {{SDL_EVENT_WINDOW_MAXIMIZED, engine::platform::EventType::WindowMaximized},
-                        {SDL_EVENT_WINDOW_ENTER_FULLSCREEN, engine::platform::EventType::WindowEnteredFullScreen},
-                        {SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, engine::platform::EventType::WindowLeftFullScreen}};
+    const std::array<Row, 3> rows{
+        Row{SDL_EVENT_WINDOW_MAXIMIZED, engine::platform::EventType::WindowMaximized},
+        Row{SDL_EVENT_WINDOW_ENTER_FULLSCREEN, engine::platform::EventType::WindowEnteredFullScreen},
+        Row{SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, engine::platform::EventType::WindowLeftFullScreen}};
     engine::platform::Context ctx{{.headless = true}};
     for (const Row& row : rows) {
         SDL_Event e{};
@@ -277,7 +279,7 @@ TEST_CASE("the menu-bar hint is set on every Context built with the flag, and on
 }
 
 TEST_CASE("a headless Context reports one primary display, and usable bounds from SDL's own hint (task F.2.1, WN6)") {
-    engine::platform::Context ctx{{.headless = true}};
+    const engine::platform::Context ctx{{.headless = true}};
     const std::vector<engine::platform::DisplayInfo> displays = ctx.displays();
     REQUIRE(displays.size() == 1);
     CHECK(displays[0].primary);

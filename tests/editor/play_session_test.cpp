@@ -766,7 +766,7 @@ TEST_CASE("play feed: a window move, maximize or full-screen change leaves the g
 }
 
 TEST_CASE("play feed: the full-screen chord is the window's and never the game's (task F.2.1, GI15)") {
-    constexpr auto bitsOf = [](KeyMod a, KeyMod b = KeyMod::None, KeyMod c = KeyMod::None) {
+    const auto bitsOf = [](KeyMod a, KeyMod b = KeyMod::None, KeyMod c = KeyMod::None) {
         return static_cast<KeyMod>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b) |
                                    static_cast<std::uint16_t>(c));
     };

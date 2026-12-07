@@ -8656,63 +8656,27 @@ TEST_CASE("editor: the tonemap wiring's three source-text invariants hold (task 
         CHECK(forwardsViewportParams);
     }
 
-    SUBCASE("(b) drawViewOptions follows the row's start, the gizmo bar is gone, and it opens no disabled scope") {
-        // task E.6.2 (D18): the toolbar took T / R / S and Local / World, so the row is `View` alone. Decidable from
-        // source text: the call is the first statement after the row's start is captured, and NO editor source
-        // names drawGizmoBar any more (a set claim of zero files, comment-stripped). Validation row 15 is the
-        // behavioural witness.
-        const std::size_t rowStartAt = soleLineContaining(viewportCode, "const ImVec2 rowStart");
-        const std::size_t optionsCallAt = soleLineContaining(viewportCode, "drawViewOptions();");
-        // task 4.7.1: the call sits inside the play gate, which is the first statement after the row's start.
-        const std::size_t playGateAt = nextCodeLine(viewportCode, rowStartAt + 1U);
-        CHECK(viewportCode[playGateAt].find("if (!inPlay) {") != std::string::npos);
-        CHECK(nextCodeLine(viewportCode, playGateAt + 1U) == optionsCallAt);
+    SUBCASE("(b) no editor source names drawGizmoBar") {
+        // task E.6.2 (D18): the toolbar took T / R / S and Local / World, and NO editor source names drawGizmoBar any
+        // more (a set claim of zero files, comment-stripped). Validation row 15 is the behavioural witness. The
+        // popover's body and its sanitize are gone with the popover (task F.2.2): the clamp is I479's and I483's.
         const auto namesGizmoBar = [](const std::string& l) { return l.find("drawGizmoBar") != std::string::npos; };
         std::size_t namingGizmoBar = 0;
+        std::size_t filesRead = 0;
         std::error_code walkError;
         for (const auto& entry :
              std::filesystem::directory_iterator(std::filesystem::path(AERO_EDITOR_SRC_DIR), walkError)) {
             if (!entry.is_regular_file()) {
                 continue;
             }
+            ++filesRead;
             if (std::ranges::any_of(editorSourceCodeLines(entry.path().string()), namesGizmoBar)) {
                 ++namingGizmoBar;
             }
         }
         REQUIRE_FALSE(walkError);
+        CHECK(filesRead > 0U);
         CHECK(namingGizmoBar == 0U);
-
-        // The body: from `void ViewportPanel::drawViewOptions() {` to the next column-0 `}`.
-        const std::size_t bodyStart = soleLineContaining(viewportCode, "void ViewportPanel::drawViewOptions()");
-        std::size_t bodyEnd = viewportCode.size();
-        for (std::size_t i = bodyStart + 1U; i < viewportCode.size(); ++i) {
-            if (viewportCode[i].starts_with('}')) {
-                bodyEnd = i;
-                break;
-            }
-        }
-        REQUIRE(bodyEnd > bodyStart);
-        REQUIRE(bodyEnd < viewportCode.size());  // the body was actually delimited, not run off the end
-        bool opensDisabled = false;
-        bool pushesId = false;
-        bool popsId = false;
-        bool sanitizes = false;
-        for (std::size_t i = bodyStart; i <= bodyEnd; ++i) {
-            opensDisabled = opensDisabled || viewportCode[i].find("BeginDisabled") != std::string::npos;
-            pushesId = pushesId || viewportCode[i].find("ImGui::PushID(") != std::string::npos;
-            popsId = popsId || viewportCode[i].find("ImGui::PopID(") != std::string::npos;
-            sanitizes = sanitizes || viewportCode[i].find("sanitizeTonemapParams(") != std::string::npos;
-        }
-        CHECK_FALSE(opensDisabled);
-        CHECK(pushesId);  // 1:1 with the pop below -- the editor rules' balance requirement
-        CHECK(popsId);
-        // THE UI HALF OF THE CLAMP, which I105 CANNOT see: I105 drives requestTonemapParams, so
-        // deleting the sanitize from this body alone leaves it green. That matters because ImGui
-        // permits a Ctrl+Click-TYPED value past a slider's v_min/v_max unless
-        // ImGuiSliderFlags_AlwaysClamp is set, and no tier in this tree can perform that click -- so a
-        // typed 1e30 or nan would reach packTonemapFragment and the uniform unsanitized. This body is
-        // the only place that can stop it, and this is the only thing that watches this body.
-        CHECK(sanitizes);
     }
 
     SUBCASE("(c) both consumers resize the HDR target on the line IMMEDIATELY above the output's") {
@@ -8745,7 +8709,7 @@ TEST_CASE("editor: the tonemap wiring's three source-text invariants hold (task 
 
     SUBCASE("(d) the overlay's claim on a click is a RECT TEST, and ImGui's ActiveId is not consulted") {
         // REWRITTEN AFTER THE FIRST VERSION PASSED ON BROKEN CODE. It pinned that a disarm line
-        // existed and sat after drawViewOptions() -- the INTENTION -- and the disarm it was pinning
+        // existed and sat after the strip's draw call -- the INTENTION -- and the disarm it was pinning
         // was ImGui::IsAnyItemActive(), which DISABLED SCENE PICKING ENTIRELY and shipped. A pin that
         // passes on defective code is worse than no pin, so this one encodes the MECHANISM instead.
         //
@@ -8776,11 +8740,6 @@ TEST_CASE("editor: the tonemap wiring's three source-text invariants hold (task 
                 armsOnClick || viewportCode[i].find("IsMouseClicked(ImGuiMouseButton_Left)") != std::string::npos;
         }
         CHECK(armsOnClick);
-
-        // The rect is RECORDED where the strip is drawn, after the whole interactive row.
-        const std::size_t optionsCallAt = soleLineContaining(viewportCode, "drawViewOptions();");
-        const std::size_t recordAt = soleLineContaining(viewportCode, "overlayRowBottomRight = Vec2{");
-        CHECK(optionsCallAt < recordAt);
     }
 }
 
@@ -8796,7 +8755,7 @@ namespace {
 
 }  // namespace
 
-TEST_CASE("editor: the overlay claims its own strip and NOTHING else (task 3.6.3 regression, I107)") {
+TEST_CASE("editor: the overlay claims the HUD's shown rects and NOTHING else (task 3.6.3 regression, I107)") {
     // THE CASE THAT WOULD HAVE CAUGHT THE SHIPPED REGRESSION, and the reason it can is that it asks
     // about the EFFECT -- would a press at this point arm a scene pick? -- rather than about the
     // presence of a guard. The first fix disarmed on ImGui::IsAnyItemActive(), which is true for a
@@ -8805,7 +8764,7 @@ TEST_CASE("editor: the overlay claims its own strip and NOTHING else (task 3.6.3
     // entirely while I106(d) stayed green.
     //
     // WHAT THIS CANNOT DO, stated plainly: no tier in this tree can synthesise a mouse click, so it
-    // cannot press the button and read the Selection afterwards. What it CAN do is drive REAL frames,
+    // cannot press the image and read the Selection afterwards. What it CAN do is drive REAL frames,
     // so the strip is really drawn and its rect really recorded, and then ask the panel the SAME
     // question updatePick's ARM step asks, at real coordinates derived from the real image rect. That
     // covers everything except the OS event. The remaining half is validation row 2b.
@@ -8850,58 +8809,49 @@ TEST_CASE("editor: the overlay claims its own strip and NOTHING else (task 3.6.3
     constexpr engine::Vec2 NO_WIDGET_SIZE{};
 
 #if AERO_SHADER_TOOLS_ENABLED
-    // task E.6.3 (D9): the HUD claims its own SCREEN rects, which a zero image rect does not switch off. So the stats
-    // card is hidden first (shown at the default pose -- a WARN, since a runner's short window may lay it out of the
-    // image), and every "owned by nothing" probe below is derived from the RECORDED rects and REQUIRED outside every
-    // shown one before its CHECK_FALSE. I327 owns the positive "the card draws, and the toggle hides it" claim.
-    WARN(viewport->hudRecord().layout.stats.shown);
+    // task F.2.2: the strip is gone with the chip, so what the overlay claims is the HUD's shown rects and the
+    // widget's circle, and nothing else. The HUD claims SCREEN rects, which a zero image rect does not switch off, so
+    // every "owned by nothing" probe below is derived from the RECORDED rects and REQUIRED outside every shown one
+    // before its CHECK_FALSE.
+    const engine::editor::ViewportHudRecord& hud = viewport->hudRecord();
+    // The card is shown at the default pose -- a WARN, since a runner's short window may lay it out of the image.
+    WARN(hud.layout.stats.shown);
+    const std::array<const engine::editor::HudRect*, 4> shownRects{&hud.layout.stats, &hud.layout.hints[0],
+                                                                   &hud.layout.hints[1], &hud.layout.cameraPreview};
+    std::size_t claimed = 0;
+    for (const engine::editor::HudRect* rect : shownRects) {
+        if (!rect->shown) {
+            continue;
+        }
+        ++claimed;
+        // (1) A SHOWN RECT OWNS ITS INTERIOR: its centre and its top-left corner (half-open at min).
+        const engine::Vec2 centre{(rect->min.x + rect->max.x) * 0.5F, (rect->min.y + rect->max.y) * 0.5F};
+        CHECK(viewport->overlayOwnsPress(centre, NO_WIDGET_ORIGIN, NO_WIDGET_SIZE));
+        CHECK(viewport->overlayOwnsPress(rect->min, NO_WIDGET_ORIGIN, NO_WIDGET_SIZE));
+    }
+    // ANTI-VACUITY: the loop above claimed something, or every arm in it was skipped.
+    WARN(claimed > 0U);
+
+    // The stats card is hidden next, so the top-right corner is empty too. The setter writes directly.
     viewport->requestStatsVisible(false);
-    REQUIRE(app->tick());  // drained under its gate, then laid out without the card
+    REQUIRE(app->tick());  // laid out without the card
     REQUIRE(app->tick());  // ...and that layout latched for the press claims
     REQUIRE_FALSE(viewport->statsVisible());
-    const engine::editor::ViewportHudRecord& hud = viewport->hudRecord();
     REQUIRE_FALSE(hud.layout.stats.shown);
 
-    const engine::Vec2 rowMin = viewport->overlayRowMin();
-    const engine::Vec2 rowMax = viewport->overlayRowMax();
-    // ANTI-VACUITY: an EMPTY rect owns nothing, so every "does not own" below would pass on a panel that recorded
-    // nothing. The rect must be REAL -- and it IS the view chip's (the overlay claims its own strip and the HUD's
-    // shown rects, and nothing else).
-    CHECK(rowMax.x > rowMin.x);
-    CHECK(rowMax.y > rowMin.y);
-    CHECK(rowMax.x - rowMin.x >= 40.0F);  // task E.6.3: the view chip, "Perspective 60" + a chevron
-    CHECK(rowMax.y - rowMin.y >= 8.0F);
-    CHECK((rowMin == hud.layout.chip.min));
-    CHECK((rowMax == hud.layout.chip.max));
-
-    // (1) THE STRIP OWNS ITS OWN CLICKS. Its centre, and a point just inside each corner.
-    const engine::Vec2 centre{(rowMin.x + rowMax.x) * 0.5F, (rowMin.y + rowMax.y) * 0.5F};
-    CHECK(viewport->overlayOwnsPress(centre, NO_WIDGET_ORIGIN, NO_WIDGET_SIZE));
-    CHECK(viewport->overlayOwnsPress(rowMin, NO_WIDGET_ORIGIN,
-                                     NO_WIDGET_SIZE));  // half-open at min: the top-left corner IS inside
-    CHECK(viewport->overlayOwnsPress(engine::Vec2{rowMax.x - 1.0F, rowMax.y - 1.0F}, NO_WIDGET_ORIGIN, NO_WIDGET_SIZE));
-
-    // (2) AND NOTHING ELSE. Each probe from the RECORDED geometry: rowMax itself (half-open); between the chip and the
-    // image's right edge at the row's centre y; between the row and the hints below it; above and left of the image.
+    // (2) AND NOTHING ELSE. Each probe from the RECORDED geometry. The corner where the chip used to sit is the one
+    // this task freed: `imageMin + {inset + 1, inset + 1}`, owned by nothing, so a press there arms the pick.
     const auto ownedByNothing = [&](engine::Vec2 p) {
         REQUIRE(e63OutsideHud(*viewport, p));
         CHECK_FALSE(viewport->overlayOwnsPress(p, NO_WIDGET_ORIGIN, NO_WIDGET_SIZE));
     };
-    ownedByNothing(rowMax);
-    ownedByNothing(engine::Vec2{(rowMax.x + hud.imageMax.x) * 0.5F, centre.y});
-    float hintsTop = hud.imageMax.y;
-    for (const engine::editor::HudRect& hint : hud.layout.hints) {
-        if (hint.shown) {
-            hintsTop = std::min(hintsTop, hint.min.y);
-        }
-    }
-    if (hintsTop - rowMax.y >= 2.0F) {
-        ownedByNothing(engine::Vec2{centre.x, (rowMax.y + hintsTop) * 0.5F});
-    } else {
-        WARN(hintsTop - rowMax.y >= 2.0F);  // #111's rule: a recorded gap too small to hold a probe is geometry
-    }
-    ownedByNothing(engine::Vec2{centre.x, hud.imageMin.y - 50.0F});  // above the image
-    ownedByNothing(engine::Vec2{hud.imageMin.x - 50.0F, centre.y});  // left of the image
+    const float inset = engine::editor::EDITOR_THEME.panels.hudInset * app->uiScale();
+    ownedByNothing(engine::Vec2{hud.imageMin.x + inset + 1.0F, hud.imageMin.y + inset + 1.0F});
+    ownedByNothing(engine::Vec2{hud.imageMax.x - inset - 1.0F, hud.imageMin.y + inset + 1.0F});  // where the card was
+    ownedByNothing(engine::Vec2{hud.imageMin.x + 1.0F, hud.imageMin.y + 1.0F});  // the image's own corner
+    ownedByNothing(engine::Vec2{hud.imageMin.x + (inset * 0.5F), (hud.imageMin.y + hud.imageMax.y) * 0.5F});
+    ownedByNothing(engine::Vec2{(hud.imageMin.x + hud.imageMax.x) * 0.5F, hud.imageMin.y - 50.0F});  // above the image
+    ownedByNothing(engine::Vec2{hud.imageMin.x - 50.0F, (hud.imageMin.y + hud.imageMax.y) * 0.5F});  // left of it
 
     // (3) THE ORDINARY PICK, which is what actually broke: the image's centre, inside the image and outside the HUD,
     // is exactly where a user clicks empty space to clear a selection. It must be admitted.
@@ -8910,14 +8860,12 @@ TEST_CASE("editor: the overlay claims its own strip and NOTHING else (task 3.6.3
     // (4) TOTAL and NaN-safe.
     const float nan = std::numeric_limits<float>::quiet_NaN();
     CHECK_FALSE(viewport->overlayOwnsPress(engine::Vec2{nan, nan}, NO_WIDGET_ORIGIN, NO_WIDGET_SIZE));
-    CHECK_FALSE(viewport->overlayOwnsPress(engine::Vec2{centre.x, nan}, NO_WIDGET_ORIGIN, NO_WIDGET_SIZE));
+    CHECK_FALSE(viewport->overlayOwnsPress(engine::Vec2{hud.imageMin.x, nan}, NO_WIDGET_ORIGIN, NO_WIDGET_SIZE));
 #else
-    // -DAERO_SHADER_TOOLS=OFF: the viewport latches Unavailable and onDraw returns at step 4, so
-    // step 9b never runs and the rect stays EMPTY. Asserted rather than skipped (the 3.4.2 near-miss
-    // rule): an empty rect must own NOTHING, so picking degrades to its pre-overlay behaviour rather
-    // than to "every press is refused".
-    CHECK(viewport->overlayRowMin() == engine::Vec2{});
-    CHECK(viewport->overlayRowMax() == engine::Vec2{});
+    // -DAERO_SHADER_TOOLS=OFF: the viewport latches Unavailable and onDraw returns at step 4, so no HUD is ever
+    // laid out and the latched layout stays EMPTY. Asserted rather than skipped (the 3.4.2 near-miss rule): an empty
+    // layout must own NOTHING, so picking degrades to its pre-overlay behaviour rather than to "every press is
+    // refused".
     CHECK_FALSE(viewport->overlayOwnsPress(engine::Vec2{10.0F, 10.0F}, NO_WIDGET_ORIGIN, NO_WIDGET_SIZE));
     CHECK_FALSE(viewport->overlayOwnsPress(engine::Vec2{}, NO_WIDGET_ORIGIN, NO_WIDGET_SIZE));
 #endif
@@ -11044,20 +10992,13 @@ TEST_CASE("editor: the widget's press claim and the SetOrthographic call site (t
         CHECK(viewport->overlayOwnsPress(rectMin, origin, size));  // half-open at min
         // task E.6.3 (the code-review round): the divider circle reaches viewAxisCircleGap past the rect at the middle
         // of each side, drawn over the scene -- a press there, half the gap out, is chrome too. Each probe is asserted
-        // outside the row and every HUD rect first, so only the widget's arm can own it.
+        // outside every HUD rect first, so only the widget's arm can own it.
         const float gap = engine::editor::EDITOR_THEME.panels.viewAxisCircleGap * app->uiScale();
-        const engine::Vec2 rowMin = viewport->overlayRowMin();
-        const engine::Vec2 rowMax = viewport->overlayRowMax();
-        REQUIRE(rowMax.x > rowMin.x);  // anti-vacuity: an empty row rect proves nothing about the row's arm
-        const auto outsideRow = [rowMin, rowMax](engine::Vec2 point) {
-            return point.x < rowMin.x || point.x >= rowMax.x || point.y < rowMin.y || point.y >= rowMax.y;
-        };
         const engine::Vec2 leftOfRect{rectMin.x - (0.5F * gap), centre.y};
         const engine::Vec2 aboveRect{centre.x, rectMin.y - (0.5F * gap)};
         for (const engine::Vec2 inCircle : {leftOfRect, aboveRect}) {
             CAPTURE(inCircle.x);
             CAPTURE(inCircle.y);
-            REQUIRE(outsideRow(inCircle));
             REQUIRE(e63OutsideHud(*viewport, inCircle));
             CHECK(viewport->overlayOwnsPress(inCircle, origin, size));
         }
@@ -11074,29 +11015,16 @@ TEST_CASE("editor: the widget's press claim and the SetOrthographic call site (t
         const engine::Vec2 justOutside{rectMin.x - gap - 1.0F, centreY.y};
         const engine::Vec2 circleBoxMax{rectMax.x + gap, rectMax.y + gap};  // the claim's max, inside the image
 
-        // THE TWO ARMS OF overlayOwnsPress REPORT IN DIFFERENT SPACES HERE, AND THAT IS WHY THIS
-        // GUARD EXISTS. viewAxisRectMin/Max are IMAGE-RELATIVE (the accessors say so: no image origin
-        // is latched anywhere, so they answer with the origin at {0,0}), while overlayRowMin/Max are
-        // the LAST DRAWN FRAME'S SCREEN points. In production both arms are screen-space, because
-        // updatePick hands overlayOwnsPress the real image origin; here the widget half is driven in
-        // image space on purpose, so the row half is being asked about a point in the other space.
-        //
-        // A CHECK_FALSE that passes because the two rects happen not to overlap at 900x600 is
-        // asserting nothing about the widget. So the disjointness is ASSERTED rather than relied on:
-        // if a future layout ever put the row under these points, this fails loudly instead of
-        // turning the two arms below into a coincidence.
-        const engine::Vec2 rowMin = viewport->overlayRowMin();
-        const engine::Vec2 rowMax = viewport->overlayRowMax();
-        CHECK(rowMax.x > rowMin.x);  // anti-vacuity: an empty row rect owns nothing and proves nothing
-        CHECK(rowMax.y > rowMin.y);
-        const auto outsideRow = [rowMin, rowMax](engine::Vec2 point) {
-            return point.x < rowMin.x || point.x >= rowMax.x || point.y < rowMin.y || point.y >= rowMax.y;
-        };
-        CHECK(outsideRow(justOutside));
-        CHECK(outsideRow(circleBoxMax));
+        // THE TWO ARMS OF overlayOwnsPress REPORT IN DIFFERENT SPACES HERE, AND THAT IS WHY THIS GUARD EXISTS.
+        // viewAxisRectMin/Max are IMAGE-RELATIVE (the accessors say so: no image origin is latched anywhere, so
+        // they answer with the origin at {0,0}), while the HUD's rects are the LAST DRAWN FRAME'S SCREEN points. In
+        // production both arms are screen-space, because updatePick hands overlayOwnsPress the real image origin;
+        // here the widget half is driven in image space on purpose, so the HUD half is queried with a point in
+        // the other space. A CHECK_FALSE that passes because the two happen not to overlap at 900x600 asserts
+        // nothing about the widget, so the disjointness is ASSERTED rather than relied on, below.
         // task E.6.3 (D9): and outside every HUD rect -- the HUD's arm answers in SCREEN space too.
         const engine::editor::ViewportHudRecord& hud = viewport->hudRecord();
-        REQUIRE((hud.layout.chip.shown || hud.layout.stats.shown || hud.layout.hints[0].shown));  // anti-vacuity
+        REQUIRE((hud.layout.stats.shown || hud.layout.hints[0].shown));  // anti-vacuity
         CHECK(e63OutsideHud(*viewport, justOutside));
         CHECK(e63OutsideHud(*viewport, circleBoxMax));
 
@@ -11287,16 +11215,15 @@ TEST_CASE("editor: the view-axis widget draws LAST, over everything (task E.1.3,
     REQUIRE_FALSE(code.empty());
 
     // The CALL, not the definition: `drawViewAxisGizmo() const {` does not contain the trailing
-    // semicolon, which is the drawGizmoBar(); / drawViewOptions(); idiom I106 already uses.
+    // semicolon, which is the call-site idiom I106 used for the strip's draws.
     const std::size_t drawAt = soleLineContaining(code, "drawViewAxisGizmo();");
 
-    SUBCASE("it runs AFTER step 9b's rect record and BEFORE step 10") {
-        // step 9b records the interactive row's rect; step 10 records the render request LAST, after
-        // everything succeeded. The widget sits between them, which is what makes it the last thing
-        // submitted in the frame.
-        const std::size_t recordAt = soleLineContaining(code, "overlayRowBottomRight = Vec2{");
+    SUBCASE("it runs AFTER the HUD's draw and BEFORE step 10") {
+        // step 9 draws the HUD; step 10 records the render request LAST, after everything succeeded. The widget
+        // sits between them, which is what makes it the last thing submitted in the frame.
+        const std::size_t hudAt = soleLineContaining(code, "drawHud(context,");
         const std::size_t requestAt = soleLineContaining(code, "renderRequested = true;");
-        CHECK(recordAt < drawAt);
+        CHECK(hudAt < drawAt);
         CHECK(drawAt < requestAt);
     }
 
@@ -12831,156 +12758,6 @@ TEST_CASE(
         // ...and the search can say NO.
         CHECK(countLinesContaining(code, "AmbientMode::DoesNotExist") == 0U);
     }
-
-    SUBCASE("(c) the View popover's own source text, and the strip's emptiness") {
-        // NOTHING IN tests/ CAN CLICK A BUTTON OR PRESS A KEY, so the popup's anchor, its Escape
-        // binding and the ImGuizmo term it must carry have no runtime witness anywhere. They are
-        // pinned here and judged on the validation page (rows 7 and 8).
-        const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
-        REQUIRE_FALSE(code.empty());
-        // The body, delimited exactly as I106(b) delimits it: from the signature to the next column-0
-        // closing brace.
-        const std::size_t bodyStart = soleLineContaining(code, "void ViewportPanel::drawViewOptions()");
-        std::size_t bodyEnd = code.size();
-        for (std::size_t i = bodyStart + 1U; i < code.size(); ++i) {
-            if (code[i].starts_with('}')) {
-                bodyEnd = i;
-                break;
-            }
-        }
-        REQUIRE(bodyEnd > bodyStart);
-        REQUIRE(bodyEnd < code.size());
-        const std::vector<std::string> body(code.begin() + static_cast<std::ptrdiff_t>(bodyStart),
-                                            code.begin() + static_cast<std::ptrdiff_t>(bodyEnd));
-
-        const std::array<std::string_view, 14> needles{"chipButton(\"##viewoptions_chip\"",
-                                                       "OpenPopup(\"##viewoptions\")",
-                                                       "SetNextWindowPos(",
-                                                       "BeginPopup(\"##viewoptions\")",
-                                                       "EndPopup()",
-                                                       "IsKeyPressed(ImGuiKey_Escape",
-                                                       "CloseCurrentPopup()",
-                                                       "RadioButton(\"Perspective\"",
-                                                       "RadioButton(\"Orthographic\"",
-                                                       "Checkbox(\"Grid\"",
-                                                       "Checkbox(\"Gizmos\"",
-                                                       "Checkbox(\"View axis\"",
-                                                       "BeginCombo(",
-                                                       "SliderFloat(\"Exposure\""};
-        for (const std::string_view needle : needles) {
-            CAPTURE(needle);
-            CHECK(countLinesContaining(body, needle) > 0U);
-        }
-        // ...and the search can say NO, so a body that matched everything could not fake the fourteen.
-        CHECK(countLinesContaining(body, "Checkbox(\"DoesNotExist\"") == 0U);
-
-        // THE ROW RECT IS CAPTURED BEFORE THE POPUP. Reversed, an open popover moves the rect
-        // overlayOwnsPress reads -- seed S20's shape, and I138's runtime arm.
-        const std::size_t captureAt = soleLineContaining(body, "viewOptionsButtonMax = Vec2{");
-        const std::size_t popupAt = soleLineContaining(body, "BeginPopup(\"##viewoptions\")");
-        CHECK(captureAt < popupAt);
-
-        // THE ImGuizmo TERM. The dismissing click lands on the image with ImGui's hover inhibition
-        // active, so ImGuizmo's own CanActivate cannot see the popup; this is what tells it.
-        const std::size_t enableAt = soleLineContaining(code, "ImGuizmo::Enable(gesture.gesture");
-        CHECK(code[enableAt].find("viewOptionsOpenValue") != std::string::npos);
-
-        // THE STRIP KEEPS ONLY MODE CONTROLS, as source text: neither the Grid checkbox nor the
-        // Exposure slider is submitted anywhere in this file OUTSIDE the popup body.
-        CHECK(countLinesContaining(code, "Checkbox(\"Grid\"") == countLinesContaining(body, "Checkbox(\"Grid\""));
-        CHECK(countLinesContaining(code, "SliderFloat(\"Exposure\"") ==
-              countLinesContaining(body, "SliderFloat(\"Exposure\""));
-    }
-}
-
-TEST_CASE("editor: the View popover opens, closes, and MOVES NO RECT (task E.2.4, I138)") {
-    // The seam exists because NO TIER IN THIS TREE CAN CLICK A BUTTON. What it buys is the one claim
-    // that matters structurally: the recorded interactive-row rect -- the rect overlayOwnsPress reads,
-    // which decides whether a click on the strip deselects the scene entity behind it -- is IDENTICAL
-    // whether the popover is open or closed.
-    //
-    // WHAT THIS ARM IS AND IS NOT, MEASURED. It is a REGRESSION GUARD, not a witness for today's
-    // code: ImGui::End() restores the parent window's last-item data at EndPopup (imgui.cpp:8848 in
-    // the pinned tree), so reading the last-item rect in step 9b would name the SAME button and the
-    // two spellings are indistinguishable here -- sabotage seed S20 is green for exactly that reason,
-    // and is recorded as a redundancy rather than a hole. What the arm still catches is the day that
-    // stops being true (an ImGui bump, or a stray item submitted between the popup and step 9b),
-    // which is silent everywhere else.
-    engine::platform::Context ctx;
-    if (!ctx.valid()) {
-        AERO_SKIP_OR_FAIL("no platform context");
-    }
-    std::optional<engine::platform::Window> window =
-        ctx.createWindow({.title = "view options i138", .width = 900, .height = 600});
-    REQUIRE(window.has_value());
-    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
-    if (!device) {
-        AERO_SKIP_OR_FAIL("no GPU device");
-    }
-    const std::string location = uniqueProjectLocation();
-    const engine::editor::ProjectCreateOutcome created = engine::editor::createProject(location, "MyGame", "0.1.0", TS);
-    REQUIRE(created.problem == engine::editor::CreateProblem::Ok);
-    std::optional<engine::editor::EditorApp> app =
-        engine::editor::EditorApp::create(*device, *window, ctx,
-                                          {.persistLayout = false,
-                                           .unfocusedFrameCapHz = 0.0F,
-                                           .projectPath = created.root,
-                                           .restoreLastProject = false,
-                                           .recentProjectsPath = uniqueRecentsFile()});
-    REQUIRE(app.has_value());
-    REQUIRE(app->tick());
-    REQUIRE(app->tick());  // two warm-up ticks so step 9b has run at least once
-    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
-    REQUIRE(viewport != nullptr);
-
-#if AERO_SHADER_TOOLS_ENABLED
-    const engine::Vec2 closedMin = viewport->overlayRowMin();
-    const engine::Vec2 closedMax = viewport->overlayRowMax();
-    // Anti-vacuity, for I107's reason: an EMPTY rect would make every equality below vacuous.
-    REQUIRE(closedMax.x > closedMin.x);
-    REQUIRE(closedMax.y > closedMin.y);
-    CHECK_FALSE(viewport->viewOptionsOpen());  // closed by default
-
-    viewport->requestViewOptionsOpen(true);
-    REQUIRE(app->tick());
-    CHECK(viewport->viewOptionsOpen());
-    // THE CLAIM: EXACTLY equal, not approximately. The rect comes from the BUTTON's own rect max,
-    // captured before the popup is touched, so an open popup cannot move it by a single point.
-    CHECK(viewport->overlayRowMin() == closedMin);
-    CHECK(viewport->overlayRowMax() == closedMax);
-
-    viewport->requestViewOptionsOpen(false);
-    REQUIRE(app->tick());
-    // STILL OPEN ON THIS FRAME, and that is the DESIGN rather than a lag -- MEASURED, and it is the
-    // property the whole ImGuizmo term rests on. CloseCurrentPopup runs INSIDE the popup's body, so
-    // the popup DID draw this frame and BeginPopup's own answer for the frame that just drew is
-    // `true`. It is the same one-frame shape ImGui itself has for a click outside, which closes the
-    // popup in UpdateMouseMovingWindowEndFrame -- at EndFrame, AFTER the whole draw walk. That is
-    // exactly why updateGizmo reading this latch one step earlier NEXT frame is reading the RIGHT
-    // frame: on the dismissing click's frame the latch still says open, which is when ImGuizmo must
-    // be told.
-    CHECK(viewport->viewOptionsOpen());
-    CHECK(viewport->overlayRowMin() == closedMin);
-    CHECK(viewport->overlayRowMax() == closedMax);
-
-    REQUIRE(app->tick());
-    CHECK_FALSE(viewport->viewOptionsOpen());
-    CHECK(viewport->overlayRowMin() == closedMin);
-    CHECK(viewport->overlayRowMax() == closedMax);
-
-    // The request is a ONE-SHOT: consumed whichever arm ran, so a stale one cannot fire later.
-    REQUIRE(app->tick());
-    CHECK_FALSE(viewport->viewOptionsOpen());
-#else
-    // -DAERO_SHADER_TOOLS=OFF: the viewport latches Unavailable and onDraw returns before step 9b, so
-    // nothing writes the row rect and nothing draws the button. ASSERTED rather than skipped.
-    CHECK_FALSE(viewport->viewOptionsOpen());
-    CHECK(viewport->overlayRowMin() == engine::Vec2{});
-    CHECK(viewport->overlayRowMax() == engine::Vec2{});
-    viewport->requestViewOptionsOpen(true);
-    REQUIRE(app->tick());
-    CHECK_FALSE(viewport->viewOptionsOpen());
-#endif
 }
 
 TEST_CASE("editor: hiding the view-axis widget hides its PRESS CLAIM too (task E.2.4, I139)") {
@@ -13082,66 +12859,6 @@ TEST_CASE("editor: hiding the view-axis widget hides its PRESS CLAIM too (task E
     CHECK(viewport->viewAxisRectMin() == viewport->viewAxisRectMax());
     CHECK_FALSE(viewport->overlayOwnsPress(engine::Vec2{10.0F, 10.0F}, engine::Vec2{}, engine::Vec2{900.0F, 600.0F}));
     CHECK(e63OutsideHud(*viewport, engine::Vec2{10.0F, 10.0F}));  // no HUD was ever laid out
-#endif
-}
-
-TEST_CASE("editor: the viewport strip carries only MODE controls (task E.2.4, I141)") {
-    // I107 bounds the recorded row from BELOW (>= 40 points). Since task E.6.2 the row is `View` alone
-    // -- the toolbar took T / R / S and Local / World -- and I107's comment says so.
-    //
-    // THIS case bounds it from ABOVE, which is the direction a regression that put the 130-point
-    // exposure slider and the 92-point combo back on the strip would break.
-    engine::platform::Context ctx;
-    if (!ctx.valid()) {
-        AERO_SKIP_OR_FAIL("no platform context");
-    }
-    std::optional<engine::platform::Window> window =
-        ctx.createWindow({.title = "view options i141", .width = 900, .height = 600});
-    REQUIRE(window.has_value());
-    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
-    if (!device) {
-        AERO_SKIP_OR_FAIL("no GPU device");
-    }
-    const std::string location = uniqueProjectLocation();
-    const engine::editor::ProjectCreateOutcome created = engine::editor::createProject(location, "MyGame", "0.1.0", TS);
-    REQUIRE(created.problem == engine::editor::CreateProblem::Ok);
-    std::optional<engine::editor::EditorApp> app =
-        engine::editor::EditorApp::create(*device, *window, ctx,
-                                          {.persistLayout = false,
-                                           .unfocusedFrameCapHz = 0.0F,
-                                           .projectPath = created.root,
-                                           .restoreLastProject = false,
-                                           .recentProjectsPath = uniqueRecentsFile()});
-    REQUIRE(app.has_value());
-    REQUIRE(app->tick());
-    REQUIRE(app->tick());
-    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
-    REQUIRE(viewport != nullptr);
-
-#if AERO_SHADER_TOOLS_ENABLED
-    const engine::Vec2 rowMin = viewport->overlayRowMin();
-    const engine::Vec2 rowMax = viewport->overlayRowMax();
-    const float width = rowMax.x - rowMin.x;
-    const float height = rowMax.y - rowMin.y;
-    MESSAGE("I141 recorded strip row: " << width << " x " << height << " points");
-    // I107's own lower bounds, restated so this case is readable on its own.
-    CHECK(width >= 40.0F);
-    CHECK(height >= 8.0F);
-    // THE UPPER BOUND, DERIVED FROM A MEASUREMENT rather than chosen. Measured on this row when the
-    // case was RE-measured at task E.6.2: `View` alone measured 43 x 16 at E.6.2; the chip replaced it at E.6.3 (the
-    // MESSAGE above prints it on every run of every lane).
-    // task E.6.3 (D9): the row IS the view chip -- its recorded rect, exactly -- and nothing else. Measured at E.6.3's
-    // step 7: 113 x 24 for "Perspective 60" + a chevron in BodySmall (the MESSAGE above prints it). 200 is under the
-    // old combo + slider (92 + 130 at body 13, 112 + 160 at 16), so any widget put back on the strip reddens it.
-    const engine::editor::ViewportHudRecord& hud = viewport->hudRecord();
-    CHECK(std::abs(width - (hud.layout.chip.max.x - hud.layout.chip.min.x)) <= 0.5F);
-    CHECK(width < 200.0F);
-    // ONE ROW HIGH. A second row of widgets would push this past the bound while leaving the width
-    // alone, which is the other shape the regression can take.
-    CHECK(height <= 40.0F);
-#else
-    CHECK(viewport->overlayRowMin() == engine::Vec2{});
-    CHECK(viewport->overlayRowMax() == engine::Vec2{});
 #endif
 }
 
@@ -25605,7 +25322,7 @@ TEST_CASE("editor: every E.6.3 request is drained under its control's predicate 
     // A panel-held request is DROPPED when its gate refuses it, never deferred (the code-review round's finding 1):
     // the seam's reset is the first statement after the drain's closing brace, so it runs whichever way the gate
     // answered, and no reset sits inside the gate. I338 is the behaviour; this is where the line sits. The line IS the
-    // reset, trimmed, never a line containing it: `if (statsControlReachable) pendingStatsVisible.reset();` -- one
+    // reset, trimmed, never a line containing it: `if (gateOpen) pendingRequest.reset();` -- one
     // line, no braces, legal here (no lane enables readability-braces-around-statements) -- would re-gate the reset.
     const auto trimmed = [](const std::string& line) {
         const std::size_t first = line.find_first_not_of(" \t\r");
@@ -25685,14 +25402,6 @@ TEST_CASE("editor: every E.6.3 request is drained under its control's predicate 
         CHECK(countLinesContaining(code, "GetTopMostPopupModal()") == 1U);
         CHECK(countLinesContaining(code, "BeginDisabled(!crumbsEnabled)") == 1U);  // the crumbs read the same term
         resetFollowsGate(code, drainAt, "navigateRequest.reset();");
-    }
-    SUBCASE("the Viewport's stats toggle") {
-        const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
-        const std::size_t drainAt = soleLineContaining(code, "pendingStatsVisible.has_value() &&");
-        CHECK(code[drainAt].find("statsControlReachable") != std::string::npos);  // the chip: the popover's door
-        CHECK(code[drainAt].find("noModal") != std::string::npos);
-        CHECK(countLinesContaining(code, "GetTopMostPopupModal()") == 1U);
-        resetFollowsGate(code, drainAt, "pendingStatsVisible.reset();");
     }
     SUBCASE("the Console's log scroll") {
         // The seam that stands in for a drag of the log child's horizontal scrollbar (I341 scrolls through it). The
@@ -27361,7 +27070,7 @@ TEST_CASE("editor: the Assets footer -- the path elided from the left, the right
     app.reset();
 }
 
-// ---- task E.6.3, step 7: the Viewport's view chip, stats card, hint chips and corner widget ----------------------
+// ---- task E.6.3, step 7: the Viewport's stats card, hint chips and corner widget ----------------------
 
 TEST_CASE("editor: the viewport HUD -- placed off the recorded image, stats from fresh reads (task E.6.3, I327)") {
     engine::platform::Context ctx;
@@ -27391,19 +27100,12 @@ TEST_CASE("editor: the viewport HUD -- placed off the recorded image, stats from
     CHECK(std::abs((r.imageMax.x - r.imageMin.x) - r.imageAvail.x) <= 0.5F);
     CHECK(std::abs((r.imageMax.y - r.imageMin.y) - r.imageAvail.y) <= 0.5F);
     // Every shown rect's outer edges on the recorded image's corner, hudInset in.
-    REQUIRE(r.layout.chip.shown);
-    CHECK(std::abs(r.layout.chip.min.x - (r.imageMin.x + inset)) <= 0.5F);
-    CHECK(std::abs(r.layout.chip.min.y - (r.imageMin.y + inset)) <= 0.5F);
     for (const engine::editor::HudRect& hint : r.layout.hints) {
         if (hint.shown) {
             CHECK(std::abs(hint.max.y - (r.imageMax.y - inset)) <= 0.5F);
         }
     }
     CHECK(std::abs(r.layout.hints[0].min.x - (r.imageMin.x + inset)) <= 0.5F);
-    // THE CHIP: the live projection, in Plex Sans at the small size.
-    CHECK(r.chipLabel == "Perspective 60" AERO_GLYPH_DEGREE);
-    CHECK(r.chipFontName == "IBM Plex Sans");  // BodySmall: never Mono, which carries no icons
-    CHECK(std::abs(r.chipFontSize - std::floor((14.0F * s) + 0.5F)) <= 0.5F);  // smallSize, rounded as ImGui does
 
     // THE PER-PASS COUNTS against INDEPENDENT reads, on two consecutive frames that must agree -- a lifetime total
     // would grow and fail the second. Two Cubes BEHIND the camera (the default scene draws one, entity_ops.cpp:242-273)
@@ -27509,10 +27211,10 @@ TEST_CASE("editor: every drawn HUD rect claims its presses, and nothing else doe
     e62Ticks(*app, 3);
     const engine::editor::ViewportHudRecord& r = viewport->hudRecord();
     REQUIRE(r.framesRecorded > 0U);
-    // NO WIDGET arm (a zero image rect), so only the row and the HUD can answer -- the claims under test.
+    // NO WIDGET arm (a zero image rect), so only the HUD can answer -- the claims under test.
     std::size_t shown = 0;
     for (const engine::editor::HudRect* rect :
-         {&r.layout.chip, &r.layout.stats, &r.layout.hints[0], &r.layout.hints[1], &r.layout.flyChip}) {
+         {&r.layout.stats, &r.layout.hints[0], &r.layout.hints[1], &r.layout.flyChip}) {
         if (!rect->shown) {
             continue;
         }
@@ -27520,20 +27222,25 @@ TEST_CASE("editor: every drawn HUD rect claims its presses, and nothing else doe
         const engine::Vec2 centre{(rect->min.x + rect->max.x) * 0.5F, (rect->min.y + rect->max.y) * 0.5F};
         CHECK(viewport->overlayOwnsPress(centre, engine::Vec2{}, engine::Vec2{}));
     }
-    REQUIRE(shown >= 2U);  // ANTI-VACUITY: the chip and at least one more rect really drew
+    REQUIRE(r.layout.stats.shown);  // ANTI-VACUITY: the stats card and at least one hint really drew
+    REQUIRE((r.layout.hints[0].shown || r.layout.hints[1].shown));
+    REQUIRE(shown >= 2U);
     const engine::Vec2 middle{(r.imageMin.x + r.imageMax.x) * 0.5F, (r.imageMin.y + r.imageMax.y) * 0.5F};
     REQUIRE_FALSE(engine::editor::hudOwnsPoint(r.layout, middle));
     CHECK_FALSE(viewport->overlayOwnsPress(middle, engine::Vec2{}, engine::Vec2{}));  // the ordinary pick survives
 
     // SOURCE: the free function on exactly two code lines (the pick's claim and ImGuizmo's), no member wrapper, the
-    // view-axis count unmoved (I118), and the Enable line byte-identical to the branch point's.
+    // view-axis count unmoved (I118), and the Enable line pinned to the popup term (task F.2.2).
     const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
     CHECK(countLinesContaining(code, "hudOwnsPoint(") == 2U);
     CHECK(countLinesContaining(code, "ViewportPanel::hudOwnsPoint") == 0U);
     CHECK(countLinesContaining(code, "viewAxisOwnsPoint") == 3U);
     const std::size_t enableAt = soleLineContaining(code, "ImGuizmo::Enable(gesture.gesture");
-    CHECK(code[enableAt].find("ImGuizmo::Enable(gesture.gesture == CameraGesture::None && !widgetOwnsCursor && "
-                              "!viewOptionsOpenValue);") != std::string::npos);
+    CHECK(code[enableAt].find("!widgetOwnsCursor && !anyPopupOpen);") != std::string::npos);
+    const std::size_t popupAt = soleLineContaining(code, "const bool anyPopupOpen =");
+    CHECK(code[popupAt].find("ImGuiPopupFlags_AnyPopupId") != std::string::npos);
+    CHECK(code[popupAt].find("ImGuiPopupFlags_AnyPopupLevel") != std::string::npos);
+    CHECK(popupAt < enableAt);
 
     app->requestQuit();
     CHECK(app->tick() == false);
@@ -27577,8 +27284,7 @@ TEST_CASE("editor: the view-axis widget sits 23 in from the bottom-right, inside
                                  r.viewAxisCircleCenter.y - r.viewAxisCircleRadius};
     const engine::Vec2 circleMax{r.viewAxisCircleCenter.x + r.viewAxisCircleRadius,
                                  r.viewAxisCircleCenter.y + r.viewAxisCircleRadius};
-    for (const engine::editor::HudRect* rect :
-         {&r.layout.chip, &r.layout.stats, &r.layout.hints[0], &r.layout.hints[1]}) {
+    for (const engine::editor::HudRect* rect : {&r.layout.stats, &r.layout.hints[0], &r.layout.hints[1]}) {
         if (rect->shown) {
             const bool besideX = rect->max.x <= circleMin.x || circleMax.x <= rect->min.x;
             const bool besideY = rect->max.y <= circleMin.y || circleMax.y <= rect->min.y;
@@ -27586,140 +27292,6 @@ TEST_CASE("editor: the view-axis widget sits 23 in from the bottom-right, inside
             CHECK(apart);
         }
     }
-    app->requestQuit();
-    CHECK(app->tick() == false);
-    app.reset();
-}
-
-TEST_CASE("editor: the View popover as source text -- the chip, the headings, Stats, the clamp (task E.6.3, I330)") {
-    const std::vector<std::string> code = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
-    REQUIRE(code.size() > 100U);  // ANTI-VACUITY: the file was really read
-    CHECK(countLinesContaining(code, "chipButton(") == 1U);
-    CHECK(countLinesContaining(code, "SmallButton(\"View\")") == 0U);
-    CHECK(countLinesContaining(code, "roleText(ChromeRole::TextMuted") == 2U);  // Display and Overlays (D11)
-    CHECK(countLinesContaining(code, "TextDisabled") == 0U);
-    CHECK(countLinesContaining(code, "Checkbox(\"Stats\"") == 1U);
-    // The popover's position comes from E.3.3's TESTED clamp, named -- never a hand-placed corner.
-    const std::size_t anchorAt = soleLineContaining(code, "assetPickerAnchor(");
-    const std::size_t positionAt = soleLineContaining(code, "ImGui::SetNextWindowPos(ImVec2(anchor.pos.x");
-    CHECK(anchorAt < positionAt);
-    // The widths through the moved constants; the old names survive only INSIDE the new ones.
-    CHECK(countLinesContaining(code, "VIEW_OPTIONS_COMBO_FONT_MULTIPLE") == 1U);
-    CHECK(countLinesContaining(code, "VIEW_OPTIONS_SLIDER_FONT_MULTIPLE") == 1U);
-    CHECK(countLinesContaining(code, "OPTIONS_COMBO_FONT_MULTIPLE") == 1U);
-    CHECK(countLinesContaining(code, "OPTIONS_SLIDER_FONT_MULTIPLE") == 1U);
-    // The chip draws in BodySmall: its body in panel_chrome_ui.cpp names no Mono face (Mono carries no icons, D9).
-    const std::vector<std::string> chrome = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/panel_chrome_ui.cpp");
-    const std::size_t begin = soleLineContaining(chrome, "ChipDraw chipButton(");
-    std::size_t end = begin;
-    while (end < chrome.size() && chrome[end] != "}") {
-        ++end;
-    }
-    REQUIRE(end < chrome.size());
-    REQUIRE(end - begin >= 5U);  // a real body
-    for (std::size_t i = begin; i < end; ++i) {
-        CAPTURE(chrome[i]);
-        CHECK(chrome[i].find("editorFonts().mono") == std::string::npos);
-        CHECK(chrome[i].find("PanelFace::Mono") == std::string::npos);  // MonoSmall included
-    }
-}
-
-TEST_CASE("editor: a re-opened View popover is clamped from its first shown frame (task E.6.3, I342)") {
-    // The code-review round's finding 17. BeginPopup is AlwaysAutoResize (imgui.cpp:13201), and an opening's first
-    // frame is Appearing (:7864): ImGui hides it and resets its size and content to zero (:8098-8107), so the size read
-    // there is an auto-fit of NO content. Latched, it overwrote the previous opening's real size, and the first SHOWN
-    // frame was placed under the chip unclamped -- past a short image's bottom -- before jumping into place a frame
-    // later. This TU never sees imgui.h, so the image is cut by the OS window's height: the Viewport is the dockspace's
-    // central node, which takes every point the window gains or loses (imgui.cpp:20321-20331).
-    engine::platform::Context ctx;
-    if (!ctx.valid()) {
-        AERO_SKIP_OR_FAIL("no platform context");
-    }
-    std::optional<engine::platform::Window> window =
-        ctx.createWindow({.title = "view popover i342", .width = 900, .height = 600});
-    REQUIRE(window.has_value());
-    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
-    if (!device) {
-        AERO_SKIP_OR_FAIL("no GPU device");
-    }
-    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
-    auto* const viewport = dynamic_cast<engine::editor::ViewportPanel*>(app->panels().find("Viewport"));
-    REQUIRE(viewport != nullptr);
-    if (e63HudUnavailable(*app, *viewport)) {
-        return;
-    }
-    const engine::editor::ViewportHudRecord& r = viewport->hudRecord();
-    REQUIRE(r.layout.chip.shown);
-
-    // THE FIRST OPENING measures the popover. Its appearing frame is hidden, so it records no rect.
-    viewport->requestViewOptionsOpen(true);
-    REQUIRE(app->tick());
-    REQUIRE(viewport->viewOptionsOpen());
-    CHECK(r.viewOptionsMax == engine::Vec2{});
-    e62Ticks(*app, 2);
-    const float popoverHeight = r.viewOptionsMax.y - r.viewOptionsMin.y;
-    REQUIRE(popoverHeight > 0.0F);  // shown, and recorded
-    // The chip's bottom, below the image's top: the room the clamp can give back by placing over the chip.
-    const float chipDrop = r.layout.chip.max.y - r.imageMin.y;
-    REQUIRE(chipDrop > 0.0F);
-    viewport->requestViewOptionsOpen(false);
-    e62Ticks(*app, 2);
-    REQUIRE_FALSE(viewport->viewOptionsOpen());
-    CHECK(r.viewOptionsMax == engine::Vec2{});  // closed: nothing recorded
-
-    // THE CUT: the image as tall as the popover plus half the chip's drop -- room for the popover inside the image, and
-    // none for it under the chip.
-    const engine::platform::WindowSize full = window->size();
-    const float imageHeight = r.imageMax.y - r.imageMin.y;
-    const float wanted = popoverHeight + (chipDrop * 0.5F);
-    // The image takes the whole change, the central node's rule above.
-    const float cutPoints = static_cast<float>(full.height) + wanted - imageHeight;
-    const auto cutHeight = static_cast<std::int32_t>(std::lround(cutPoints));
-    window->setSize(full.width, cutHeight);
-    e62Ticks(*app, 3);
-    const float cutImage = r.imageMax.y - r.imageMin.y;
-    const bool popoverFits = popoverHeight <= cutImage;
-    const bool belowOverflows = r.layout.chip.max.y + popoverHeight > r.imageMax.y;
-    if (!(popoverFits && belowOverflows && r.layout.chip.shown)) {
-        MESSAGE("I342: the window took height " << window->size().height << " (asked " << cutHeight << "), image "
-                                                << cutImage << " for a popover " << popoverHeight << " tall");
-        WARN(popoverFits);  // geometry: the image is not in the band the claim needs -- skip the rest
-        WARN(belowOverflows);
-        app->requestQuit();
-        CHECK(app->tick() == false);
-        app.reset();
-        return;
-    }
-
-    // THE RE-OPEN: hidden first, then shown INSIDE the image on its first shown frame, placed with the previous
-    // opening's size.
-    viewport->requestViewOptionsOpen(true);
-    REQUIRE(app->tick());
-    REQUIRE(viewport->viewOptionsOpen());
-    CHECK(r.viewOptionsMax == engine::Vec2{});  // the appearing frame: hidden, nothing recorded
-    REQUIRE(app->tick());
-    const engine::Vec2 shownMin = r.viewOptionsMin;
-    const engine::Vec2 shownMax = r.viewOptionsMax;
-    CAPTURE(shownMin.y);
-    CAPTURE(shownMax.y);
-    CAPTURE(r.imageMax.y);
-    // ANTI-VACUITY: the popover is taller than the room under the chip, so the unclamped anchor would overflow.
-    REQUIRE(shownMax.y - shownMin.y > r.imageMax.y - r.layout.chip.max.y);
-    // ImGui truncates a window's position (imgui.cpp:9128), so a min edge may sit up to a point outside.
-    CHECK(shownMin.x > r.imageMin.x - 1.0F);
-    CHECK(shownMin.y > r.imageMin.y - 1.0F);
-    CHECK(shownMax.x <= r.imageMax.x);
-    CHECK(shownMax.y <= r.imageMax.y);
-    // ...and the next frame places it where the first did: no jump.
-    REQUIRE(app->tick());
-    CHECK(r.viewOptionsMin.x == shownMin.x);
-    CHECK(r.viewOptionsMin.y == shownMin.y);
-    CHECK(r.viewOptionsMax.x == shownMax.x);
-    CHECK(r.viewOptionsMax.y == shownMax.y);
-
-    viewport->requestViewOptionsOpen(false);
-    e62Ticks(*app, 2);
-    REQUIRE_FALSE(viewport->viewOptionsOpen());
     app->requestQuit();
     CHECK(app->tick() == false);
     app.reset();
@@ -28352,7 +27924,7 @@ TEST_CASE("editor: every panel draws at 320 x 180 -- the HUD dropped, the Assets
         CHECK_FALSE(hud.layout.hints[1].shown);
         const float imageW = hud.imageMax.x - hud.imageMin.x;
         const float imageH = hud.imageMax.y - hud.imageMin.y;
-        MESSAGE("I334 viewport image: " << imageW << " x " << imageH << ", chip shown " << hud.layout.chip.shown);
+        MESSAGE("I334 viewport image: " << imageW << " x " << imageH << ", stats shown " << hud.layout.stats.shown);
     } else {
         WARN(hud.framesRecorded > hudBefore);  // the viewport's content region was empty at 320 x 180: geometry
     }
@@ -28385,11 +27957,7 @@ TEST_CASE("editor: a panel request its gate refuses, or its panel never draws, i
     REQUIRE(viewport != nullptr);
     REQUIRE(hierarchy != nullptr);
     const engine::editor::AssetChromeRecord& assets = browser->chromeRecord();
-    const engine::editor::ViewportHudRecord& hud = viewport->hudRecord();
     const engine::editor::HierarchyDrawRecord& tree = hierarchy->drawRecord();
-    // The reduced arm, by a RUNTIME predicate: with shader tools OFF the Viewport is Unavailable and returns before its
-    // stats drain, so neither Viewport arm has a gate to test there.
-    const bool hudAvailable = viewport->sceneForwardRenderer() != nullptr;
     // The asset Delete modal, raised through its request hook: once its body has drawn, every drain at the top of a
     // later frame reads it off GetTopMostPopupModal(). requestAssetBrowserDeleteConfirm closes it (deleting `path`).
     const auto raiseDeleteModal = [&app](std::string path) {
@@ -28413,7 +27981,7 @@ TEST_CASE("editor: a panel request its gate refuses, or its panel never draws, i
     // 800-point window records 249, measured (129 under the default quarter), and by I324's measured relation,
     // ceil(0.4 x (H - 2)) less 71, the row folds only in a window delivered under 405 points. The INFO prints the
     // recorded avail. The central node keeps the rest, 0.6 of the height less the three bars -- a 360-point image here,
-    // measured -- so (b)'s HUD and cut-image arms still run.
+    // measured.
     {
         INFO("recorded avail " << app->assetBrowserLayoutMetrics().availHeight);
         REQUIRE(assets.crumbRowShown);
@@ -28444,72 +28012,7 @@ TEST_CASE("editor: a panel request its gate refuses, or its panel never draws, i
     e62Ticks(*app, 2);
     REQUIRE(assets.crumbsDrawn == 1U);
 
-    // (b) The Viewport's stats toggle, refused by the same modal, is dropped.
-    if (hudAvailable) {
-        REQUIRE(viewport->statsVisible());
-        REQUIRE(hud.layout.chip.shown);  // ANTI-VACUITY: the gate's control term is open, so only the modal refuses
-        raiseDeleteModal("other.txt");
-        viewport->requestStatsVisible(false);
-        REQUIRE(app->tick());
-        REQUIRE(app->assetBrowserDeleteModalDrawnCount() > 0U);  // ANTI-VACUITY: the modal was up over that drain
-        CHECK(viewport->statsVisible());
-        app->requestAssetBrowserDeleteConfirm();
-        REQUIRE(app->tick());                                     // no body this frame; the next NewFrame closes it
-        REQUIRE(app->assetBrowserDeleteModalDrawnCount() == 0U);  // the effect (a) reads, for the same reason
-        e62Ticks(*app, 2);
-        REQUIRE(hud.layout.chip.shown);   // the whole gate open again: a held request would have landed
-        CHECK(viewport->statsVisible());  // ...and nothing did
-        // Control: the same request with no modal up lands -- the proof the modal left ImGui's popup stack.
-        viewport->requestStatsVisible(false);
-        e62Ticks(*app, 2);
-        CHECK_FALSE(viewport->statsVisible());
-        viewport->requestStatsVisible(true);
-        e62Ticks(*app, 2);
-        REQUIRE(viewport->statsVisible());
-        // The same toggle refused by its CONTROL term, no modal up: the image cut shorter than the chip and its two
-        // insets, so the chip -- the popover's only door -- is not laid out and the Stats checkbox is out of reach.
-        // The drain reads the layout latched by the previous frame, which the record holds after every tick. The
-        // image takes the whole height change: the Viewport is the dockspace's central node (I342's rule).
-        const engine::platform::WindowSize full = window->size();
-        const float chipHeight = hud.layout.chip.max.y - hud.layout.chip.min.y;
-        const float imageHeight = hud.imageMax.y - hud.imageMin.y;
-        const float cutImage = chipHeight + (engine::editor::EDITOR_THEME.panels.hudInset * app->uiScale());
-        const float cutPoints = static_cast<float>(full.height) - imageHeight + cutImage;
-        const auto cutHeight = static_cast<std::int32_t>(std::lround(cutPoints));
-        window->setSize(full.width, cutHeight);
-        e62Ticks(*app, 3);
-        if (window->size().height == cutHeight) {
-            REQUIRE_FALSE(hud.layout.chip.shown);  // ANTI-VACUITY: the drain's control term is shut
-            const std::uint64_t cutFrames = hud.framesRecorded;
-            viewport->requestStatsVisible(false);
-            REQUIRE(app->tick());
-            REQUIRE(hud.framesRecorded > cutFrames);  // the HUD drew, so the drain ran and only its control refused
-            REQUIRE_FALSE(hud.layout.chip.shown);
-            CHECK(viewport->statsVisible());
-            window->setSize(full.width, full.height);
-            for (int i = 0; i < 8 && !hud.layout.chip.shown; ++i) {
-                REQUIRE(app->tick());
-            }
-            REQUIRE(hud.layout.chip.shown);  // the predicate ended the loop, never the bound
-            REQUIRE(app->tick());            // a whole frame with the gate open: a held request would land here
-            CHECK(viewport->statsVisible());
-            viewport->requestStatsVisible(false);  // control: the chip laid out again, the same request lands
-            e62Ticks(*app, 2);
-            CHECK_FALSE(viewport->statsVisible());
-            viewport->requestStatsVisible(true);
-            e62Ticks(*app, 2);
-            REQUIRE(viewport->statsVisible());
-        } else {
-            MESSAGE("I338: the window took height " << window->size().height << ", not " << cutHeight);
-            WARN(window->size().height == cutHeight);  // geometry: a platform minimum refused the cut
-            window->setSize(full.width, full.height);
-            e62Ticks(*app, 3);
-        }
-    } else {
-        MESSAGE("shader tools OFF: the viewport is Unavailable and never reaches its stats drain -- (b) skipped");
-    }
-
-    // (c) A request issued while its panel does not draw at all is dropped by EditorApp after the shell draw (E.5.2's
+    // (b) A request issued while its panel does not draw at all is dropped by EditorApp after the shell draw (E.5.2's
     // expireNamedSelection shape), so the panel drawing again later replays nothing.
     // The Hierarchy, closed -- it is alone in its node.
     app->panels().setVisible("Hierarchy", false);
@@ -28571,23 +28074,6 @@ TEST_CASE("editor: a panel request its gate refuses, or its panel never draws, i
     CHECK(logged.logScrollX > 0.0F);
     app->requestPanelFocus("Assets");  // the Assets panel fronts the Bottom node again, as the arms below expect
     e62Ticks(*app, 2);
-    // The Viewport, closed -- it is alone in its node.
-    if (hudAvailable) {
-        REQUIRE(viewport->statsVisible());
-        app->panels().setVisible("Viewport", false);
-        REQUIRE(app->tick());
-        const std::uint64_t hudIdle = hud.framesRecorded;
-        viewport->requestStatsVisible(false);
-        REQUIRE(app->tick());
-        REQUIRE(hud.framesRecorded == hudIdle);  // ANTI-VACUITY: no onDraw reached the HUD over that tick
-        app->panels().setVisible("Viewport", true);
-        tickUntilDrawn(hud.framesRecorded, hudIdle);
-        REQUIRE(hud.layout.chip.shown);  // ANTI-VACUITY: the drain's control term is open again
-        CHECK(viewport->statsVisible());
-        viewport->requestStatsVisible(false);  // control
-        e62Ticks(*app, 2);
-        CHECK_FALSE(viewport->statsVisible());
-    }
     // The Inspector's card header toggle (fix 7's seam): refused by the modal with the panel in front, then issued
     // while it sits behind the Material tab in the Right node. A held request would close the Transform card on the
     // first frame the gate opens.
@@ -38962,4 +38448,54 @@ TEST_CASE(
         sanitised = sanitised || panel[i].find("sanitizeTonemapParams(") != std::string::npos;
     }
     CHECK(sanitised);
+}
+
+TEST_CASE("editor: the viewport carries no settings chip and View > Viewport is the one door (task F.2.2, I484)") {
+    // SOURCE TEXT, comment-stripped, a set claim of zero files over BOTH editor trees: the src directory and the public
+    // include directory (the drawGizmoBar walk of I106, widened because two of these names lived in a public header).
+    const std::vector<std::string> panel = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/viewport_panel.cpp");
+    REQUIRE_FALSE(panel.empty());
+    for (const std::string_view needle : {"BeginPopup", "OpenPopup", "RadioButton", "Checkbox(", "SliderFloat",
+                                          "SliderInt", "BeginCombo", "chipButton", "drawViewOptions"}) {
+        CAPTURE(needle);
+        CHECK(countLinesContaining(panel, needle) == 0U);
+    }
+    CHECK(countLinesContaining(panel, "IsPopupOpen(") == 1U);  // the gizmo's one popup question
+
+    const std::vector<std::string> shell = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/shell_ui.cpp");
+    REQUIRE_FALSE(shell.empty());
+    CHECK(countLinesContaining(shell, "BeginMenu(\"Viewport\"") == 1U);
+    CHECK(countLinesContaining(shell, "SliderInt(\"Field of View\"") == 1U);
+    CHECK(countLinesContaining(shell, "SliderFloat(\"Exposure\"") == 1U);
+
+    const std::array<std::string_view, 5> removed{"chipButton", "ChipDraw", "viewChipLabel",
+                                                  "VIEW_OPTIONS_COMBO_FONT_MULTIPLE", "overlayRowTopLeft"};
+    std::size_t filesRead = 0;
+    std::size_t filesNaming = 0;
+    bool readHud = false;
+    bool readPanel = false;
+    for (const std::string& directory :
+         {std::string(AERO_EDITOR_SRC_DIR), std::string(AERO_EDITOR_INCLUDE_DIR) + "/aero/editor"}) {
+        std::error_code walkError;
+        for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(directory), walkError)) {
+            if (!entry.is_regular_file()) {
+                continue;
+            }
+            const std::vector<std::string> code = editorSourceCodeLines(entry.path().string());
+            ++filesRead;
+            const std::string name = entry.path().filename().string();
+            readHud = readHud || name == "viewport_hud.hpp";
+            readPanel = readPanel || name == "viewport_panel.cpp";
+            const bool names = std::ranges::any_of(
+                removed, [&code](std::string_view token) { return countLinesContaining(code, token) > 0U; });
+            if (names) {
+                ++filesNaming;
+            }
+        }
+        REQUIRE_FALSE(walkError);
+    }
+    CHECK(filesRead > 100U);  // ANTI-VACUITY: both directories were really walked
+    CHECK(readHud);
+    CHECK(readPanel);
+    CHECK(filesNaming == 0U);
 }

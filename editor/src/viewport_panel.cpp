@@ -10,13 +10,11 @@
 #include <aero/core/math.hpp>
 #include <aero/core/profiler.hpp>
 #include <aero/core/vfs.hpp>
-#include <aero/editor/asset_drag.hpp>          // task 3.1.5: the payload, the decode and the routing matrix
-#include <aero/editor/asset_picker_model.hpp>  // task E.6.3: assetPickerAnchor, the popover's clamp
-#include <aero/editor/axis_palette.hpp>        // task E.1.2: AXIS_X_LINEAR / AXIS_Z_LINEAR
+#include <aero/editor/asset_drag.hpp>    // task 3.1.5: the payload, the decode and the routing matrix
+#include <aero/editor/axis_palette.hpp>  // task E.1.2: AXIS_X_LINEAR / AXIS_Z_LINEAR
 #include <aero/editor/command_stack.hpp>
 #include <aero/editor/edit_actions.hpp>  // task F.1.3: the shared push path and the key gate
 #include <aero/editor/editor_glyphs.hpp>
-#include <aero/editor/editor_icons.hpp>  // task E.6.3: AERO_ICON_CHEVRON_DOWN
 #include <aero/editor/editor_theme.hpp>
 #include <aero/editor/gizmo.hpp>
 #include <aero/editor/gizmo_style.hpp>  // task E.1.5: the pure style + screen-size model
@@ -79,26 +77,6 @@ static_assert(CAMERA_PREVIEW_EXTENT_QUANTUM == VIEWPORT_EXTENT_QUANTUM);
     style.axisXColor = AXIS_X_LINEAR;
     style.axisZColor = AXIS_Z_LINEAR;
     return style;
-}
-
-// NUL-terminated, because ImGui needs NUL-terminated text and render::tonemapOperatorLabel
-// returns a std::string_view whose data() carries no such guarantee -- passing that straight to
-// ImGui is the classic read-past-the-end. A switch over string LITERALS is the whole fix; the
-// vocabulary is closed and tiny, so material_panel.cpp's copy-into-a-std::string scratch would be
-// more machinery than the problem. TM2 pins the three literals on the engine side and I106 pins
-// that the two agree.
-[[nodiscard]] const char* tonemapOperatorLabelCStr(render::TonemapOperator op) {
-    switch (op) {  // NO default: -- a fourth enumerator must be a -Wswitch error, never silent
-        case render::TonemapOperator::None:
-            return "None";
-        case render::TonemapOperator::Reinhard:
-            return "Reinhard";
-        case render::TonemapOperator::AcesApprox:
-            return "ACES";
-        case render::TonemapOperator::Count:
-            break;
-    }
-    return "Unknown";
 }
 
 // D6: colour lives HERE, never in the public header -- an ImU32 there would break the ImGui-free
@@ -377,16 +355,10 @@ GizmoStyle ViewportPanel::imGuizmoStyleReadback() noexcept {
 }
 
 // THE ARM-TIME DECISION, and it is a GEOMETRIC test on purpose -- see the header for the regression
-// this replaces. Reads the rect the LAST DRAWN FRAME recorded (step 9b), which is what makes it
-// answerable at step 8b, before this frame's strip has been submitted.
-//
-// An EMPTY rect owns nothing: that is the first frame, and any frame that returned before step 9b.
-// The negated `>` is the file's own NaN-safe idiom (a non-finite extent takes the "owns nothing"
-// branch), and the half-open `< max` matches the FIRE step's own image-rect test one screen below.
+// this replaces. The HUD's rects are the ones the LAST DRAWN FRAME latched, which is what makes them answerable at
+// step 8b, before this frame's HUD has been submitted; an empty or hidden rect owns nothing, and the half-open
+// `< max` matches the FIRE step's own image-rect test one screen below.
 bool ViewportPanel::overlayOwnsPress(Vec2 pressPoints, Vec2 imageOrigin, Vec2 imageSize) const noexcept {
-    if (containsHalfOpen(pressPoints, overlayRowTopLeft, overlayRowBottomRight)) {
-        return true;
-    }
     if (hudOwnsPoint(latchedHudLayout, pressPoints)) {  // task E.6.3 (D9): the HUD's SCREEN rects, as last drawn
         return true;
     }
@@ -394,7 +366,7 @@ bool ViewportPanel::overlayOwnsPress(Vec2 pressPoints, Vec2 imageOrigin, Vec2 im
 }
 
 // task E.1.3 (code-review round): the view-axis widget's rect, computed from THIS frame's image rect.
-// viewAxisRect is PURE, so unlike the row's latched rect there is no staleness argument to make at
+// viewAxisRect is PURE, so unlike the HUD's latched rects there is no staleness argument to make at
 // all -- and it returns a DEGENERATE rect when the widget is not visible, which containsHalfOpen's own
 // guard turns into "owns nothing" with no second predicate. The widget hiding and the widget owning
 // nothing are therefore the SAME fact (D16), not two that have to be kept in step.
@@ -659,7 +631,7 @@ void ViewportPanel::onDraw(PanelContext& context) {
 
     // Step 3b (task F.1.3): Delete, Backspace and Cmd/Ctrl+D act on the selection while THIS window holds the keyboard.
     // The default routing, RouteFocused, is the Hierarchy's model (E25/E26) and a reasoned deviation from RouteGlobal:
-    // one window holds the keyboard, so one press reaches one panel, and the `##viewoptions` popup (its own root
+    // one window holds the keyboard, so one press reaches one panel, and a popup (its own root
     // window) never reaches these keys. It sits above step 4 so an Unavailable viewport keeps them. Each Shortcut is
     // called on every live frame, because a route is submitted for the NEXT frame. `gesture` is the latched gesture
     // and ImGuizmo::IsUsing() the pre-Manipulate reading the tool keys make.
@@ -892,63 +864,22 @@ void ViewportPanel::onDraw(PanelContext& context) {
     // --- 8e. the selection highlight (task 2.3.2). LAST of the new phases so it projects through the
     // POST-F camera: F moves the eye in this same frame and renderScene will submit that moved
     // camera, so building the overlay any earlier would put the box one frame behind the pixels
-    // (INV-2). Drawing here also puts it UNDER the HUD drawn below (the stats card and the hint or fly chips, then
-    // the view chip) and OVER the Image above.
+    // (INV-2). Drawing here also puts it UNDER the HUD drawn below (the stats card and the hint or fly chips)
+    // and OVER the Image above.
     if (!inPlay) {
         drawSelectionOverlay(context, Vec2{imageOrigin.x, imageOrigin.y}, Vec2{avail.x, avail.y});
     }
 
-    // Step 9 (task E.6.3, D9): THE HUD. requestStatsVisible's drain first -- applied only while the chip, the
-    // popover's only door, is laid out and no modal is up, the gate the Stats checkbox has (I337), and DROPPED
-    // otherwise, as a swallowed click is (I338) -- then the layout from the RECORDED image rect, latched for next
-    // frame's press claims; drawHud draws the stats card and the hints (or the fly chip) and leaves the cursor at the
-    // chip's laid-out min. The extent text, the fly line and `ortho` are gone: the card shows the extent, the fly chip
-    // the speed, and the chip the projection -- with the widget's badge, E.1.3 D15's "two places" still.
-    const bool noModal = ImGui::GetTopMostPopupModal() == nullptr;
-    const bool statsControlReachable = latchedHudLayout.chip.shown;
-    if (pendingStatsVisible.has_value() && statsControlReachable && noModal && !inPlay) {
-        statsVisibleValue = *pendingStatsVisible;
-    }
-    pendingStatsVisible.reset();  // one tick: the reset runs whichever way the gate answered
-    if (!inPlay) {                // task 4.7.1 (call 8): the HUD and the view chip are editor chrome, hidden in play
+    // Step 9 (task E.6.3, D9): THE HUD: the layout from the RECORDED image rect, latched for next frame's press
+    // claims; drawHud draws the stats card and the hints (or the fly chip). The card shows the extent, the fly chip
+    // the speed, and the widget's badge the projection (E.1.3 D15). The stats toggle is the View menu's item, applied
+    // through applyViewportOptions.
+    if (!inPlay) {  // task 4.7.1 (call 8): the HUD is editor chrome, hidden in play
         drawHud(context, hudImageMin, hudImageMax, drawExtent);
     }
-    // Step 9b: RECORD THE INTERACTIVE STRIP'S RECT, in the same screen-space POINTS io.MousePos uses,
-    // so updatePick's ARM step can refuse a press the strip owns. `rowStart` is captured before the view chip,
-    // the row's only control since task E.6.2 (the `View` button until task E.6.3); the row ENDS at the chip's
-    // rect max, which drawViewOptions captured before it touched the popup.
-    //
-    // task E.2.4: the BUTTON's own rect, captured inside drawViewOptions before it touches the popup
-    // -- NOT ImGui's last-item rect read here.
-    //
-    // MEASURED, AND NOT WHAT THIS TASK ASSUMED. Reading the last-item rect here would ALSO name the
-    // button today: ImGui::End() restores `g.LastItemData = window_stack_data.ParentLastItemDataBackup`
-    // (imgui.cpp:8848 in the pinned 1.92.8-docking tree), so EndPopup hands the parent window's own
-    // last item back and the popup's contents never leak out. Sabotage seed S20 -- putting the
-    // last-item read back -- is therefore GREEN, and no assertion in this tree can distinguish the two
-    // spellings. The capture is kept anyway, and the reason is that it does not DEPEND on that
-    // restore: an ImGui bump that stopped restoring, or a stray item submitted between the popup and
-    // this line, would silently move the rect overlayOwnsPress() reads -- which decides whether a
-    // click on the strip deselects the scene entity behind it. I138 pins that the two rects are equal
-    // open and closed, as a REGRESSION GUARD for that day rather than as a witness for today.
-    // (Spelled without the accessor's own name so the gate grep for it reads exactly ONE line, the
-    // capture inside drawViewOptions.)
-    //
-    // ONLY THE INTERACTIVE ROW -- the view chip. The stats card and the hint chips are draw-list chrome whose
-    // presses hudOwnsPoint claims (task E.6.3, D9); this rect is the chip's, and a dropped chip's is empty.
-    const ImVec2 rowStart = ImGui::GetCursorScreenPos();
-    // task E.6.2 (D18): the view chip alone (`View` until task E.6.3) -- T / R / S and Local / World are the shell
-    // toolbar's now.
-    if (!inPlay) {
-        drawViewOptions();  // task 3.6.3
-    }
-    // task 4.7.1: in play the row is EMPTY (start == end), so overlayOwnsPress claims no point
-    const Vec2 rowEnd = inPlay ? Vec2{rowStart.x, rowStart.y} : viewOptionsButtonMax;
-    overlayRowTopLeft = Vec2{rowStart.x, rowStart.y};
-    overlayRowBottomRight = Vec2{rowEnd.x, rowEnd.y};
 
     // Step 9x (task E.1.3): the widget draws LAST, over everything -- the image, the selection
-    // overlay, the interactive row and ImGuizmo's own handles, which were submitted at step 8b'. It
+    // overlay, the HUD and ImGuizmo's own handles, which were submitted at step 8b'. It
     // reads the SAME axisLayout/axisHover step 8b'''' computed, so what is drawn is exactly what was
     // hit-tested.
     if (!inPlay) {
@@ -1224,11 +1155,9 @@ void ViewportPanel::updateGizmo(PanelContext& context, Vec2 imageOrigin, Vec2 av
     // task E.1.3 (code-review round): THE VIEW-AXIS WIDGET OWNS ITS OWN PRESSES, AND ImGuizmo HAS TO
     // BE TOLD. ImGuizmo's CanActivate() is `IsMouseClicked(0) && !IsAnyItemHovered() &&
     // !IsAnyItemActive()` (ImGuizmo.cpp:1670-1677) and GetMoveType gates only on mbMouseOver, i.e.
-    // "the cursor is over this window" (:2108-2113). The interactive overlay row's one control is a real ImGui
-    // item -- the view chip, chipButton's InvisibleButton, since task E.6.3 (E.2.4's SmallButton `View` before it)
-    // -- so IsAnyItemHovered() is true over it; and since task E.6.3 hudOwnsPoint claims the chip below as well,
-    // with the stats card and the hint chips, which submit no item. A chip the HUD layout drops submits nothing and
-    // owns nothing. The widget deliberately submits NO item at all, which makes it invisible to IsAnyItemHovered().
+    // "the cursor is over this window" (:2108-2113). The HUD's rects -- the stats card, the hint chips, the fly chip
+    // and the camera inset -- submit no item, so hudOwnsPoint claims them below. A rect the HUD layout drops owns
+    // nothing. The widget deliberately submits NO item at all, which makes it invisible to IsAnyItemHovered().
     // So a click on a ball whose box the translate arrows happened to cross BOTH started the snap and latched a
     // drag against a plane captured in the PRE-snap view; the camera then rotated every frame and the release
     // translated the entity, through TransformCommand, as a real undoable scene edit.
@@ -1255,20 +1184,19 @@ void ViewportPanel::updateGizmo(PanelContext& context, Vec2 imageOrigin, Vec2 av
         hovered && !ImGuizmo::IsUsing() &&
         (viewAxisOwnsPoint(cursorPoints, imageOrigin, avail) || hudOwnsPoint(latchedHudLayout, cursorPoints));
     // D20: an RMB-fly begun mid-drag ends the drag cleanly at its current value.
-    // task E.2.4 (D11): while the popover is open, ImGuizmo must be told what ImGui already knows.
+    // task E.2.4 (D11), task F.2.2: while a popup is open, ImGuizmo must be told what ImGui already knows.
     // A focused non-modal popup inhibits item hovering on every OTHER window (IsWindowContentHoverable,
     // and ItemHoverable's own refusal), which is what keeps the scene pick and the camera gestures off
     // the dismissing click -- `hovered` at step 4 is false for the whole time the popup is open. But
     // ImGuizmo's CanActivate reads IsAnyItemHovered, which is `HoveredId != 0 ||
     // HoveredIdPreviousFrame != 0` and is ZERO under that inhibition, and its mbMouseOver reads
     // g.HoveredWindow, which ImGui clears only behind a MODAL. So on the frame a click OUTSIDE
-    // dismisses the popup, a handle under the cursor would start a drag.
-    // THE OPENING CLICK NEEDS NO TERM: the view chip (an InvisibleButton) is a real ImGui item, so
-    // HoveredIdPreviousFrame is its id when the press lands and CanActivate is already false. It is the
-    // DISMISSING click, over the image, that ImGui does not cover -- E.1.3's class of defect by name.
-    // The latch is LAST frame's answer, which is the RIGHT one: the popup closes at EndFrame, after
-    // this draw walk.
-    ImGuizmo::Enable(gesture.gesture == CameraGesture::None && !widgetOwnsCursor && !viewOptionsOpenValue);
+    // dismisses the popup, a handle under the cursor would start a drag -- E.1.3's class of defect by name.
+    // A popup of any kind -- a View-menu submenu above the image included -- keeps the gizmo inert. A click that
+    // dismisses the popup is still delivered with it open, because ImGui closes popups at EndFrame, and a View-menu
+    // slider dragged across the image holds its popup open throughout (C12, AC-17).
+    const bool anyPopupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    ImGuizmo::Enable(gesture.gesture == CameraGesture::None && !widgetOwnsCursor && !anyPopupOpen);
 
     // 6. Arguments.
     const GizmoSpace space = effectiveSpace(*operation, tools->mode.space);
@@ -1546,7 +1474,6 @@ void ViewportPanel::drawHud(const PanelContext& context, Vec2 imageMin, Vec2 ima
     hudRecordValue.imageMax = imageMax;
     hudRecordValue.imageAvail = lastImageSizePoints;
     hudRecordValue.drawCounts = latchedDrawCounts;
-    viewChipLabel(editorCamera.projectionMode(), editorCamera.fovYRadians(), chipLabelScratch);
     flySpeedText(editorCamera.flySpeed(), flyTextScratch);
     const FrameTimeReadout unpublished{};
     const std::size_t drawCalls = viewportDrawCalls(latchedDrawCounts);
@@ -1561,7 +1488,6 @@ void ViewportPanel::drawHud(const PanelContext& context, Vec2 imageMin, Vec2 ima
     const float paddingX = EDITOR_THEME.panels.statsPaddingX * s;
     const auto toVec2 = [](ImVec2 v) { return Vec2{v.x, v.y}; };
     ViewportHudInputs in;
-    in.chipSize = toVec2(chipSize(chipLabelScratch, AERO_ICON_CHEVRON_DOWN));
     in.statsContentSize =
         Vec2{(2.0F * paddingX) + labelWidth + (EDITOR_THEME.panels.statsValueGap * s) + valueWidth, 0.0F};
     in.hintSizes = {toVec2(chipSize(HINT_FLY, {})), toVec2(chipSize(HINT_FRAME, {}))};
@@ -1642,8 +1568,8 @@ void ViewportPanel::drawHud(const PanelContext& context, Vec2 imageMin, Vec2 ima
             ImGui::SetTooltip("%s", onGpu ? GPU_TIME_UNAVAILABLE_TOOLTIP.data() : STATS_STALENESS_TOOLTIP.data());
         }
     }
-    // The hints (or the fly chip): non-interactive chips -- the view chip's resting look (chipButton: a `canvas` frame
-    // with a divider outline), BodySmall textSecondary.
+    // The hints (or the fly chip): non-interactive chips -- a `canvas` frame with a divider outline, BodySmall
+    // textSecondary.
     const auto drawHint = [&](const HudRect& rect, std::string_view text) {
         const ImVec2 min(rect.min.x, rect.min.y);
         chipFrame(list, min, ImVec2(rect.max.x, rect.max.y), ChromeRole::Canvas);
@@ -1662,179 +1588,6 @@ void ViewportPanel::drawHud(const PanelContext& context, Vec2 imageMin, Vec2 ima
     if (hud.hints[1].shown) {
         drawHint(hud.hints[1], HINT_FRAME);
     }
-    // The view chip is drawViewOptions', at the cursor this leaves: its laid-out min (I106(b)'s capture follows). ONLY
-    // when it is shown: a dropped chip submits no item, and a bare SetCursorScreenPos past the window's content with no
-    // item after it asserts at End() (imgui.cpp:8839-8840, :11533-11543) -- so a dropped chip's empty rect sits at the
-    // cursor the Image left.
-    if (hud.chip.shown) {
-        ImGui::SetCursorScreenPos(ImVec2(hud.chip.min.x, hud.chip.min.y));
-    }
-}
-
-void ViewportPanel::drawViewOptions() {
-    // The strip's only control (task E.6.2), and it opens NO disabled scope: view options that grey out
-    // because nothing is selected would be a defect (3.6.3). I106(b) pins both.
-    ImGui::PushID("viewoptions");  // 1:1 with PopID below -- INV-6
-
-    // task E.2.4 (D10): ONE button. Everything the row carried -- Grid, Gizmos, the tonemap combo and
-    // the exposure slider -- now lives in the popup below, grouped the way the mock groups the
-    // viewport's header dropdowns. The HEADER-ROW placement itself stays out of scope (task E.6.3): the pinned ImGui
-    // has DockNodeBeginAmendTabBar (imgui_internal.h:3734-3735), the route that handoff would take.
-    // task E.6.3 (D9): ONE chip naming the live projection, a chevron after it, in PanelFace::BodySmall -- never Mono,
-    // which carries no icons and would draw U+FFFD. drawHud left the cursor at a shown chip's laid-out min; a chip the
-    // layout DROPPED draws nothing and owns nothing: its rect collapses to the cursor, so the row rect is empty.
-    const ImVec2 chipOrigin = ImGui::GetCursorScreenPos();
-    ChipDraw chip{};
-    chip.min = chipOrigin;
-    chip.max = chipOrigin;
-    if (latchedHudLayout.chip.shown) {
-        chip = chipButton("##viewoptions_chip", chipLabelScratch, AERO_ICON_CHEVRON_DOWN);
-        if (chip.pressed) {
-            ImGui::OpenPopup("##viewoptions");
-        }
-        // A6: IsItemHovered + SetTooltip, NEVER SetItemTooltip (shell_ui.cpp's ioTooltip idiom); chip.hovered IS the
-        // InvisibleButton's IsItemHovered, read inside chipButton before anything else was submitted.
-        if (chip.hovered) {
-            ImGui::SetTooltip("View options");
-        }
-        hudRecordValue.chipLabel = chipLabelScratch;
-        hudRecordValue.chipFontName = chip.font != nullptr ? chip.font->GetDebugName() : "";
-        hudRecordValue.chipFontSize = chip.fontSize;
-    }
-    const ImVec2 buttonMin = chip.min;
-    const ImVec2 buttonMax = chip.max;
-    // THE ROW ENDS HERE, and this capture is what step 9b reads. Taken BEFORE the popup so the
-    // recorded rect is identical whether the popup is open or closed (I138) WITHOUT depending on
-    // ImGui restoring the parent's last item at EndPopup -- which, measured, it does today
-    // (imgui.cpp:8848). Step 9b's own comment carries the full reading.
-    viewOptionsButtonMax = Vec2{buttonMax.x, buttonMax.y};
-
-    if (pendingViewOptionsOpen == true) {  // the seam's OPEN arm; no tier here can click a button
-        ImGui::OpenPopup("##viewoptions");
-    }
-    // task E.6.3 (D9): anchored under the chip by E.3.3's TESTED clamp (assetPickerAnchor, MP1-MP13), inside the
-    // image: the popover can now be opened at the image's edge, and it flips above or shifts left as the picker's
-    // does. Its size is the last SHOWN frame's. An opening's first frame is Appearing, hidden and auto-fit from zero
-    // content, and is never latched, so a re-open places its first shown frame with the previous opening's size. Only
-    // the very first open has none: its first shown frame places from a zero size, when the clamp only keeps the
-    // anchor inside, and the frame after is clamped. Set unconditionally: BeginPopupEx consumes NextWindowData when the
-    // popup is not open.
-    const AssetPickerAnchor anchor =
-        assetPickerAnchor(Vec2{buttonMin.x, buttonMin.y}, Vec2{buttonMax.x, buttonMax.y}, viewOptionsPopoverSize,
-                          hudRecordValue.imageMin, hudRecordValue.imageMax);
-    ImGui::SetNextWindowPos(ImVec2(anchor.pos.x, anchor.pos.y), ImGuiCond_Always,
-                            ImVec2(anchor.pivot.x, anchor.pivot.y));
-
-    bool open = false;
-    // ASYMMETRIC pair (the BeginMenu family): EndPopup runs ONLY when BeginPopup returned true.
-    // Getting that backwards is an IM_ASSERT abort in the Debug build, not a visual glitch.
-    if (ImGui::BeginPopup("##viewoptions")) {
-        open = true;
-        // task E.6.3: the next frame's clamp, and the record -- NEVER on the appearing frame. ImGui hides a popup on
-        // the frame it opens and resets its size and content to zero (imgui.cpp:7864, :8098-8107), so the size read
-        // there is an auto-fit of no content; latched, it overwrote the previous opening's real size and the first
-        // shown frame was placed under the chip unclamped (I342).
-        if (!ImGui::IsWindowAppearing()) {
-            const ImVec2 popoverPos = ImGui::GetWindowPos();
-            const ImVec2 popoverSize = ImGui::GetWindowSize();
-            viewOptionsPopoverSize = Vec2{popoverSize.x, popoverSize.y};
-            hudRecordValue.viewOptionsMin = Vec2{popoverPos.x, popoverPos.y};
-            hudRecordValue.viewOptionsMax = Vec2{popoverPos.x + popoverSize.x, popoverPos.y + popoverSize.y};
-        }
-
-        // ---- Display: the mock's `Shaded` and `Perspective 60` -------------------------------------
-        {
-            const ScopedFace heading(PanelFace::StrongSmall);  // task E.6.3 (D9): textMuted, Strong, small (D11)
-            roleText(ChromeRole::TextMuted, "Display");
-        }
-        // The projection row exists because the view-axis widget's centre badge is today's ONLY
-        // projection toggle, and this task lets that widget be hidden (D12). It routes through the
-        // SAME member requestProjectionMode and the badge both use, so the seam, the badge and this
-        // row are indistinguishable downstream (E.1.3's rule).
-        const ProjectionMode mode = editorCamera.projectionMode();
-        if (ImGui::RadioButton("Perspective", mode == ProjectionMode::Perspective)) {
-            editorCamera.setProjectionMode(ProjectionMode::Perspective);
-        }
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Orthographic", mode == ProjectionMode::Orthographic)) {
-            editorCamera.setProjectionMode(ProjectionMode::Orthographic);
-        }
-
-        render::TonemapParams edited = tonemapParamsValue;
-        bool changed = false;
-
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * VIEW_OPTIONS_COMBO_FONT_MULTIPLE);
-        // ASYMMETRIC pair (like BeginMenu): EndCombo runs ONLY when BeginCombo returned true.
-        if (ImGui::BeginCombo("Tonemap", tonemapOperatorLabelCStr(edited.curve))) {
-            for (std::size_t i = 0; i < render::TONEMAP_OPERATOR_COUNT; ++i) {
-                const auto candidate = static_cast<render::TonemapOperator>(i);
-                const bool selected = candidate == edited.curve;
-                if (ImGui::Selectable(tonemapOperatorLabelCStr(candidate), selected)) {
-                    edited.curve = candidate;
-                    changed = true;
-                }
-                if (selected) {
-                    ImGui::SetItemDefaultFocus();
-                }
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * VIEW_OPTIONS_SLIDER_FONT_MULTIPLE);
-        // THE ORDER OF THE `||` IS DELIBERATE: SliderFloat(...) || changed, never the reverse. The
-        // second form short-circuits and would SKIP SUBMITTING THE SLIDER ENTIRELY on any frame the
-        // combo changed -- and an ImGui item that is not submitted is an item that vanishes for a frame.
-        changed = ImGui::SliderFloat("Exposure", &edited.exposure, render::MIN_EXPOSURE, render::MAX_EXPOSURE, "%.3f",
-                                     ImGuiSliderFlags_Logarithmic) ||
-                  changed;
-        if (changed) {
-            // 3.4.2's rule: clamping is done in C++, never by trusting the widget's own range. A slider
-            // with a v_min still lets a Ctrl+Click type anything at all, and no tier in this tree can
-            // perform that click -- so this call is the only thing standing between a typed value and a
-            // uniform.
-            tonemapParamsValue = render::sanitizeTonemapParams(edited);
-        }
-
-        ImGui::Separator();
-
-        // ---- Overlays: the mock's `Gizmos on` ------------------------------------------------------
-        {
-            const ScopedFace heading(PanelFace::StrongSmall);  // task E.6.3 (D9): textMuted, Strong, small (D11)
-            roleText(ChromeRole::TextMuted, "Overlays");
-        }
-        bool gridChecked = gridEnabledValue;
-        if (ImGui::Checkbox("Grid", &gridChecked)) {
-            gridEnabledValue = gridChecked;  // ONE toggle covers the grid AND the world axes (E.1.2)
-        }
-        bool gizmosChecked = gizmosEnabledValue;
-        if (ImGui::Checkbox("Gizmos", &gizmosChecked)) {
-            gizmosEnabledValue = gizmosChecked;  // ONE toggle covers the ICONS and the GIZMOS (E.2.3)
-        }
-        bool axisChecked = viewAxisEnabledValue;
-        if (ImGui::Checkbox("View axis", &axisChecked)) {
-            viewAxisEnabledValue = axisChecked;  // E.1.3's handoff (D12)
-        }
-        bool statsChecked = statsVisibleValue;
-        if (ImGui::Checkbox("Stats", &statsChecked)) {
-            statsVisibleValue = statsChecked;  // task E.6.3 (D9): the stats card, session state, default ON
-        }
-
-        // The seam's CLOSE arm, and Escape BY HAND. NavUpdateCancelRequest returns before doing
-        // anything unless ImGuiConfigFlags_NavEnableKeyboard is set and this editor never sets it
-        // (imgui_layer.cpp) -- so Escape closes NO popup on its own here. 2.5.1's AC-27 precedent, and
-        // NOT redundant with ImGui's own handling for that reason: a future ImGui upgrade is the only
-        // thing that could make it so, and removing this on that assumption without re-reading the
-        // vendored source would break Escape with no test able to catch it (no tier here can press a
-        // key).
-        if (pendingViewOptionsOpen == false || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
-    // Consumed whichever arm ran -- including neither -- so a stale request cannot fire on a later
-    // frame.
-    pendingViewOptionsOpen.reset();
-    viewOptionsOpenValue = open;
-    ImGui::PopID();
 }
 
 void ViewportPanel::drawSelectionOverlay(PanelContext& context, Vec2 imageOrigin, Vec2 avail) {

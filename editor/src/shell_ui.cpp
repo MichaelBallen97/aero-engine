@@ -959,7 +959,7 @@ void drawShellUi(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
             // never evaluates g.CurrentWindow->GetID(str_id) (imgui.cpp:12887). A real string id with
             // AnyPopupLevel IM_ASSERTs (:12889) and would abort the Debug lanes. Covers a menu left
             // open in the menu bar -- an open BeginMenu popup persists in g.OpenPopupStack across
-            // frames -- and E.2.4's View popover alike.
+            // frames -- and a View-menu submenu alike.
             //
             // ...OR THE KEYBOARD IS STILL IN A POPUP WINDOW THAT HAS ALREADY CLOSED (the E.3.2 keyboard
             // fix, measured on row 8 of its validation pass). A menu item's click closes its popup, so on
