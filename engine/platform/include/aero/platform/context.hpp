@@ -24,6 +24,11 @@ namespace engine::platform::internal {
 struct RawEventAccessor;
 }  // namespace engine::platform::internal
 
+// src/full_screen_reveal.hpp: the window kept transparent until it is full screen (task F.2.1)
+namespace engine::platform::detail {
+class FullScreenReveal;
+}  // namespace engine::platform::detail
+
 namespace engine::platform {
 
 // Which joystick drivers the Context starts (task 4.4.3). Gamepads are opt-in: the subsystem costs about 15-20 ms
@@ -82,7 +87,8 @@ public:
     // mouse and gamepad events into input() as it translates them (tasks 0.3.2 and 4.4.3): a pad's connect,
     // disconnect, buttons and axes surface as the five gamepad EventTypes. Returns false when the queue is
     // empty. Must be called on the Context's thread; asserted
-    // in debug. Drive it as:
+    // in debug. It also makes a window created full screen opaque once it enters or leaves full screen, or about 3 s
+    // after the first call that follows its creation. Drive it as:
     //     platform::Event ev;
     //     while (ctx.pollEvent(ev)) { /* handle ev */ }
     bool pollEvent(Event& out);
@@ -100,6 +106,7 @@ private:
     friend struct internal::RawEventAccessor;
     struct GamepadTable;                         // src/platform.cpp: the slots' backend handles and the waiting ids
     std::unique_ptr<GamepadTable> gamepadTable;  // null unless the gamepad subsystem started
+    std::unique_ptr<detail::FullScreenReveal> fullScreenReveal;  // src/platform.cpp; non-null on a valid Context
     bool initialized = false;
     std::thread::id ownerThread;  // the main thread; pollEvent/createWindow must run here
     InputState inputState;        // folded by pollEvent (src/platform.cpp); frame-reset by newFrame()

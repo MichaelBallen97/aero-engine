@@ -44,8 +44,10 @@ struct WindowConfig {
     bool hidden = false;                     // create without showing it (tests); call show() to reveal it later
     std::optional<WindowPosition> position;  // absent: the backend's default placement
     WindowSize minimumSize{};                // {0, 0}: none
-    bool fullScreen = false;  // requested before the first show, never as a creation flag (no windowed frame)
-    bool maximized = false;   // likewise
+    // requested before the first show, never as a creation flag; on macOS the window stays transparent until it is
+    // full screen (Context::pollEvent)
+    bool fullScreen = false;
+    bool maximized = false;  // requested before the first show, never as a creation flag
 };
 
 // WindowSize (the logical/pixel size value type) moved to <aero/platform/event.hpp> in task 0.3.2 so

@@ -6,6 +6,8 @@
 #include <aero/platform/internal/native_window.hpp>
 #include <aero/platform/window.hpp>
 
+#include "full_screen_reveal.hpp"
+
 #include <SDL3/SDL.h>  // the ONLY place SDL is included in engine/ (boundary rule)
 
 #include <algorithm>
@@ -17,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -28,6 +31,30 @@ namespace {
 // first would pull SDL out from under the first. The ASSERT is debug-only; the counter itself is
 // maintained in every config so it stays balanced — one relaxed atomic per construct/destruct.
 std::atomic<int> liveContexts{0};
+
+std::string_view videoDriverName() noexcept {
+    const char* name = SDL_GetCurrentVideoDriver();  // NULL only before video init
+    return name != nullptr ? std::string_view{name} : std::string_view{};
+}
+
+// Makes a concealed window opaque again (task F.2.1). 0 is nothing to do; a window already destroyed is skipped.
+void makeOpaque(std::uint32_t windowId, bool fallback) {
+    if (windowId == 0) {
+        return;
+    }
+    SDL_Window* const window = SDL_GetWindowFromID(windowId);
+    if (window == nullptr) {
+        return;
+    }
+    if (!SDL_SetWindowOpacity(window, 1.0F)) {
+        AERO_LOG_ERROR("platform: window {} could not be made opaque: {}", windowId, SDL_GetError());
+        return;
+    }
+    if (fallback) {
+        AERO_LOG_WARN("platform: window {} did not enter full screen within {} ms of the first event pump", windowId,
+                      detail::FULL_SCREEN_REVEAL_FALLBACK_MS);
+    }
+}
 
 // These pin the engine-side Key contiguity that fromScancode's offset math relies on: reorder Key and
 // the build fails HERE, rather than silently mis-mapping a run of keys.
@@ -680,6 +707,7 @@ Context::Context(const ContextConfig& config) {
         return;  // initialized stays false → inert Context (D10)
     }
     initialized = true;
+    fullScreenReveal = std::make_unique<detail::FullScreenReveal>();
     ownerThread = std::this_thread::get_id();
     AERO_LOG_INFO("platform initialized (video driver: {})", SDL_GetCurrentVideoDriver());
     if (config.gamepads != GamepadDrivers::Off) {
@@ -712,9 +740,11 @@ std::optional<Window> Context::createWindow(const WindowConfig& config) {
     assert(std::this_thread::get_id() == ownerThread && "createWindow() off the main thread");
     // Full screen and maximize are REQUESTED while the window is hidden, where SDL only records them as pending flags
     // (SDL_SetWindowFullscreen, SDL_video.c:3558-3563; SDL_MaximizeWindow, :3503-3504); SDL_ShowWindow then applies
-    // them, maximize first (:4235-4237, :2284-2297), so the screen cuts straight to full screen with no windowed
-    // frame. Never SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN: it plays the Space animation and leaves the window
-    // maximized at the display's size when it leaves.
+    // them, maximize first (:4235-4237, :2284-2297). That alone does not keep a windowed frame off the screen on
+    // macOS: the window reaches the screen in the first event pump, where AppKit runs the queued full-screen toggle,
+    // and stays windowed until the Space transition starts in the next pump (measured, F.2.1 spike 2). Hence the
+    // conceal before the show. Never SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN: it plays the Space animation and
+    // leaves the window maximized at the display's size when it leaves.
     const bool requestState = config.fullScreen || config.maximized;
     SDL_WindowFlags flags = toFlags(config);
     if (requestState) {
@@ -750,6 +780,12 @@ std::optional<Window> Context::createWindow(const WindowConfig& config) {
         SDL_SetWindowFullscreen(w, true);
     }
     if (requestState && !config.hidden) {
+        const SDL_WindowID id = SDL_GetWindowID(w);
+        // Transparent from before the show until the window is full screen: pollEvent makes it opaque (task F.2.1).
+        if (id != 0 && !fullScreenReveal->pending() && detail::concealsUntilFullScreen(config, videoDriverName()) &&
+            SDL_SetWindowOpacity(w, 0.0F)) {
+            fullScreenReveal->conceal(id);
+        }
         SDL_ShowWindow(w);
     }
     auto impl = std::make_unique<Window::Impl>();
@@ -795,6 +831,9 @@ bool Context::pollEvent(Event& out) {
         return false;
     }
     assert(std::this_thread::get_id() == ownerThread && "pollEvent() off the main thread");
+    if (fullScreenReveal->pending()) {
+        makeOpaque(fullScreenReveal->onPump(SDL_GetTicks()), true);
+    }
     // A slot freed by the previous call's GamepadDisconnected goes to the pad that has waited longest BEFORE any new
     // backend event is read, so "a waiting pad exists => every slot is taken" holds at every SDL_PollEvent, and a
     // GAMEPAD_ADDED that finds a free slot never jumps the queue.
@@ -804,6 +843,9 @@ bool Context::pollEvent(Event& out) {
     }
     SDL_Event e;
     while (SDL_PollEvent(&e)) {  // SDL_PollEvent implicitly pumps (SDL_events.h:1088)
+        if (e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) {
+            makeOpaque(fullScreenReveal->onFullScreenChange(e.window.windowID), false);
+        }
         if (rawEventSink != nullptr) {
             rawEventSink(rawEventSinkUser, &e);  // task 2.1.1: tee every raw event to the observer first
         }

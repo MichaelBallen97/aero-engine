@@ -1,11 +1,17 @@
 #include <aero/platform/platform.hpp>
 
+#include "../engine/platform/src/full_screen_reveal.hpp"
+
 #include <SDL3/SDL.h>  // WHITE-BOX: this TU drives the backend directly to inject events.
 #include <doctest/doctest.h>
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
 #include <optional>
 #include <ostream>  // MSVC: a CHECK over a std::string_view needs the complete std::ostream
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -317,4 +323,152 @@ TEST_CASE("a window's creation flags and title reach SDL as configured (task F.2
     CHECK((offFlags & SDL_WINDOW_HIGH_PIXEL_DENSITY) == 0U);
     CHECK((offFlags & SDL_WINDOW_HIDDEN) != 0U);
     CHECK(std::string_view{SDL_GetWindowTitle(offWindow)} == "flags off");
+}
+
+TEST_CASE("a revealed window clears the gate, so it is revealed once (task F.2.1, WN9)") {
+    engine::platform::detail::FullScreenReveal gate;
+    gate.conceal(5);
+    CHECK(gate.pending());
+    CHECK(gate.onFullScreenChange(5) == 5U);
+    CHECK_FALSE(gate.pending());
+    CHECK(gate.onFullScreenChange(5) == 0U);
+    CHECK(gate.onPump(1'000'000) == 0U);
+}
+
+TEST_CASE("only the concealed window's own full-screen event reveals it, and 0 is no window (task F.2.1, WN10)") {
+    engine::platform::detail::FullScreenReveal gate;
+    gate.conceal(5);
+    CHECK(gate.onFullScreenChange(6) == 0U);
+    CHECK(gate.onFullScreenChange(0) == 0U);
+    CHECK(gate.pending());
+
+    engine::platform::detail::FullScreenReveal fresh;
+    fresh.conceal(0);
+    CHECK_FALSE(fresh.pending());
+    CHECK(fresh.onFullScreenChange(0) == 0U);
+}
+
+TEST_CASE("the fallback runs 3000 ms from the first pump, not from the conceal (task F.2.1, WN11)") {
+    engine::platform::detail::FullScreenReveal gate;
+    gate.conceal(5);
+    CHECK(gate.onPump(10'000) == 0U);  // the first pump starts the clock
+    CHECK(gate.onPump(12'999) == 0U);
+    CHECK(gate.onPump(13'000) == 5U);
+    CHECK_FALSE(gate.pending());
+    CHECK(gate.onPump(20'000) == 0U);
+}
+
+TEST_CASE("a second conceal never replaces the pending one, and a new conceal restarts the clock (task F.2.1, WN12)") {
+    engine::platform::detail::FullScreenReveal gate;
+    gate.conceal(5);
+    CHECK(gate.onPump(100) == 0U);
+    gate.conceal(8);  // ignored: window 5 is still pending
+    CHECK(gate.onFullScreenChange(8) == 0U);
+    CHECK(gate.onFullScreenChange(5) == 5U);
+
+    gate.conceal(8);
+    CHECK(gate.onPump(5'100) == 0U);  // a fresh clock, started here
+    CHECK(gate.onPump(8'100) == 8U);
+}
+
+TEST_CASE("only a shown full-screen window on the Cocoa driver is concealed (task F.2.1, WN13)") {
+    using engine::platform::WindowConfig;
+    using engine::platform::detail::concealsUntilFullScreen;
+    CHECK(concealsUntilFullScreen(WindowConfig{.fullScreen = true}, "cocoa"));
+    CHECK(concealsUntilFullScreen(WindowConfig{.fullScreen = true, .maximized = true}, "cocoa"));
+    CHECK_FALSE(concealsUntilFullScreen(WindowConfig{.maximized = true}, "cocoa"));
+    CHECK_FALSE(concealsUntilFullScreen(WindowConfig{.hidden = true, .fullScreen = true}, "cocoa"));
+    CHECK_FALSE(concealsUntilFullScreen(WindowConfig{}, "cocoa"));
+    for (const std::string_view driver : {"windows", "x11", "wayland", "dummy", ""}) {
+        CHECK_FALSE(concealsUntilFullScreen(WindowConfig{.fullScreen = true}, driver));
+    }
+}
+
+namespace {
+
+// Comment-stripped source text (the render tests' helper): a token only in a comment satisfies no arm.
+[[nodiscard]] std::string strippedSourceAt(std::string_view path) {
+    std::ifstream file{std::string{path}};
+    std::string out;
+    std::string line;
+    while (std::getline(file, line)) {
+        const std::size_t comment = line.find("//");
+        if (comment != std::string::npos) {
+            line.erase(comment);
+        }
+        out += line;
+        out += '\n';
+    }
+    return out;
+}
+
+[[nodiscard]] std::size_t countOf(const std::string& haystack, std::string_view needle) {
+    std::size_t count = 0;
+    for (std::size_t at = haystack.find(needle); at != std::string::npos; at = haystack.find(needle, at + 1)) {
+        ++count;
+    }
+    return count;
+}
+
+// The span of `text` from `from` up to (not including) `to`; empty when either anchor is missing.
+[[nodiscard]] std::string spanBetween(const std::string& text, std::string_view from, std::string_view to) {
+    const std::size_t begin = text.find(from);
+    if (begin == std::string::npos) {
+        return {};
+    }
+    const std::size_t end = text.find(to, begin);
+    return end == std::string::npos ? std::string{} : text.substr(begin, end - begin);
+}
+
+// The statement holding `at`: from the `if (` before it to the `{` after it.
+[[nodiscard]] std::string ifStatementAround(const std::string& text, std::size_t at) {
+    const std::size_t open = text.rfind("if (", at);
+    const std::size_t close = text.find('{', at);
+    if (open == std::string::npos || close == std::string::npos) {
+        return {};
+    }
+    return text.substr(open, close - open);
+}
+
+[[nodiscard]] bool has(const std::string& text, std::string_view needle) {
+    return text.find(needle) != std::string::npos;
+}
+
+}  // namespace
+
+TEST_CASE("platform.cpp conceals before the show, reveals on enter or leave, times a fallback (task F.2.1, WN14)") {
+    const std::string source = strippedSourceAt(AERO_PLATFORM_INCLUDE_DIR "/../src/platform.cpp");
+    REQUIRE_FALSE(source.empty());
+
+    const std::string create = spanBetween(source, "Context::createWindow(", "Context::displays(");
+    REQUIRE_FALSE(create.empty());
+    CHECK(countOf(create, "SDL_SetWindowOpacity(w, 0.0F)") == 1U);
+    const std::size_t opacityAt = create.find("SDL_SetWindowOpacity(w, 0.0F)");
+    REQUIRE(opacityAt != std::string::npos);
+    const std::string conceal = ifStatementAround(create, opacityAt);
+    CHECK(has(conceal, "concealsUntilFullScreen(config,"));
+    CHECK(has(conceal, "!fullScreenReveal->pending()"));
+    const std::size_t recordAt = create.find("fullScreenReveal->conceal(");
+    const std::size_t showAt = create.find("SDL_ShowWindow(w)");
+    REQUIRE(recordAt != std::string::npos);
+    REQUIRE(showAt != std::string::npos);
+    CHECK(opacityAt < recordAt);
+    CHECK(recordAt < showAt);
+
+    const std::string pump = spanBetween(source, "Context::pollEvent(", "basePath()");
+    REQUIRE_FALSE(pump.empty());
+    const std::size_t fallbackAt = pump.find("fullScreenReveal->onPump(");
+    const std::size_t loopAt = pump.find("SDL_PollEvent(");
+    const std::size_t eventAt = pump.find("onFullScreenChange(e.window.windowID)");
+    REQUIRE(fallbackAt != std::string::npos);
+    REQUIRE(loopAt != std::string::npos);
+    REQUIRE(eventAt != std::string::npos);
+    CHECK(fallbackAt < loopAt);
+    CHECK(loopAt < eventAt);
+    const std::string reveal = ifStatementAround(pump, eventAt);
+    CHECK(has(reveal, "SDL_EVENT_WINDOW_ENTER_FULLSCREEN"));
+    CHECK(has(reveal, "SDL_EVENT_WINDOW_LEAVE_FULLSCREEN"));
+
+    CHECK(countOf(source, "SDL_SetWindowOpacity(") == 2U);
+    CHECK(countOf(source, "SDL_SetWindowOpacity(window, 1.0F)") == 1U);
 }
