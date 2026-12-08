@@ -472,3 +472,20 @@ TEST_CASE("platform.cpp conceals before the show, reveals on enter or leave, tim
     CHECK(countOf(source, "SDL_SetWindowOpacity(") == 2U);
     CHECK(countOf(source, "SDL_SetWindowOpacity(window, 1.0F)") == 1U);
 }
+
+TEST_CASE("platform.cpp reads the clock in milliseconds and warns only on the fallback reveal (task F.2.1, WN15)") {
+    const std::string source = strippedSourceAt(AERO_PLATFORM_INCLUDE_DIR "/../src/platform.cpp");
+    REQUIRE_FALSE(source.empty());
+    const std::string pump = spanBetween(source, "Context::pollEvent(", "basePath()");
+    REQUIRE_FALSE(pump.empty());
+
+    // The fallback is timed in milliseconds (3000 ms), so SDL_GetTicks, not the nanosecond clock; and it reveals with
+    // the warning, so makeOpaque's second argument is true.
+    CHECK(countOf(pump, "makeOpaque(fullScreenReveal->onPump(SDL_GetTicks()), true);") == 1U);
+    CHECK(countOf(pump, "onPump(") == 1U);
+    CHECK_FALSE(has(pump, "SDL_GetTicksNS"));
+
+    // The event reveal is the normal path and logs nothing, so its second argument is false.
+    CHECK(countOf(pump, "makeOpaque(fullScreenReveal->onFullScreenChange(e.window.windowID), false);") == 1U);
+    CHECK(countOf(pump, "onFullScreenChange(") == 1U);
+}
