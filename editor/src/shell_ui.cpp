@@ -367,7 +367,9 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
             }
         }
         ImGui::Separator();
-        if (ImGui::BeginMenu("Viewport", state.viewportOptionsAvailable)) {  // EndMenu only when this returned true
+        // The panel item above is also "Viewport": the suffix gives this submenu an ImGui ID of its own, so hovering
+        // one neither opens nor flags the other. EndMenu only when this returned true.
+        if (ImGui::BeginMenu("Viewport##viewportOptions", state.viewportOptionsAvailable)) {
             drawViewportOptionsMenu(state);
             ImGui::EndMenu();
         }

@@ -38464,7 +38464,7 @@ TEST_CASE("editor: the viewport carries no settings chip and View > Viewport is 
 
     const std::vector<std::string> shell = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/shell_ui.cpp");
     REQUIRE_FALSE(shell.empty());
-    CHECK(countLinesContaining(shell, "BeginMenu(\"Viewport\"") == 1U);
+    CHECK(countLinesContaining(shell, "BeginMenu(\"Viewport##viewportOptions\"") == 1U);
     CHECK(countLinesContaining(shell, "SliderInt(\"Field of View\"") == 1U);
     CHECK(countLinesContaining(shell, "SliderFloat(\"Exposure\"") == 1U);
 
@@ -38705,4 +38705,87 @@ TEST_CASE("editor: the window's minimum is re-applied when the UI scale changes,
     CHECK(fitsAtLiveScale);
     CHECK(recordsScale);
     CHECK(countLinesContaining(app, "windowMinimumScale =") == 1U);
+}
+
+namespace {
+
+// ImGui hashes an item's label into its ID: everything after the LAST "###" when there is one, else the whole text
+// (a "##" suffix is hashed, so it tells two equal visible labels apart).
+[[nodiscard]] std::string viewMenuIdKey(std::string_view label) {
+    const std::size_t marker = label.rfind("###");
+    return std::string(marker == std::string_view::npos ? label : label.substr(marker + 3U));
+}
+
+// What a View-menu label shows: its text before the first "##".
+[[nodiscard]] std::string_view viewMenuVisibleText(std::string_view label) { return label.substr(0, label.find("##")); }
+
+}  // namespace
+
+TEST_CASE(
+    "editor: no two items in the View menu share an ImGui ID, and the options submenu still reads Viewport "
+    "(task F.2.1 + F.2.2, I490)") {
+    // The panel items and the literal items are all labels in one ID scope. Hovering a menu is out of reach of every
+    // tier (I483), and ImGui flags a clash only on a hover held across two frames, so the ID rule is what is checked.
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "view ids i490", .width = E62_WINDOW_WIDTH, .height = E62_WINDOW_HEIGHT});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    std::optional<engine::editor::EditorApp> app = e62App(*device, *window, ctx);
+    REQUIRE(app.has_value());
+
+    // (a) the panel titles, each one a View item.
+    std::vector<std::string> keys;
+    bool panelNamedViewport = false;
+    REQUIRE(app->panels().count() > 0U);
+    for (std::size_t i = 0; i < app->panels().count(); ++i) {
+        const std::string title = app->panels().panelAt(i).title();
+        panelNamedViewport = panelNamedViewport || title == "Viewport";
+        keys.push_back(viewMenuIdKey(title));
+    }
+    CHECK(panelNamedViewport);
+
+    // (b) the string literals right after MenuItem( or BeginMenu( between the View menu and the breadcrumb.
+    const std::vector<std::string> shell = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/shell_ui.cpp");
+    const std::size_t from = soleLineContaining(shell, "ImGui::BeginMenu(\"View\")");
+    const std::size_t to = soleLineContaining(shell, "drawBreadcrumb(");
+    REQUIRE(from < to);
+    std::vector<std::string> labels;
+    for (std::size_t i = from; i < to; ++i) {
+        for (const std::string_view opener : {"MenuItem(\"", "BeginMenu(\""}) {
+            std::size_t at = shell[i].find(opener);
+            while (at != std::string::npos) {
+                const std::size_t begin = at + opener.size();
+                const std::size_t end = shell[i].find('"', begin);
+                REQUIRE(end != std::string::npos);
+                labels.push_back(shell[i].substr(begin, end - begin));
+                at = shell[i].find(opener, end);
+            }
+        }
+    }
+    CHECK(labels.size() >= 4U);  // ANTI-VACUITY: the submenu, Focus Follows Selection, Reset Layout and Full Screen
+    std::size_t visibleViewport = 0;
+    for (const std::string& label : labels) {
+        if (viewMenuVisibleText(label) == "Viewport") {
+            ++visibleViewport;
+        }
+        keys.push_back(viewMenuIdKey(label));
+    }
+    CHECK(visibleViewport == 1U);  // the submenu keeps its visible text
+
+    // (c) no ID key twice.
+    std::ranges::sort(keys);
+    for (std::size_t i = 1; i < keys.size(); ++i) {
+        CAPTURE(keys[i]);
+        CHECK(keys[i - 1U] != keys[i]);
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
 }
