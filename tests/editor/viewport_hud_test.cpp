@@ -1,4 +1,4 @@
-// tests/editor/viewport_hud_test.cpp -- task E.6.3 (D9): the Viewport HUD model, VO1-VO14. A TU of
+// tests/editor/viewport_hud_test.cpp -- task E.6.3 (D9): the Viewport HUD model, VO1-VO14, VO23. A TU of
 // aero_editor_shell_test. Tier 0, every configuration, no #if. Metrics are RESTATED: inset 14, gap 8, stats 209 wide
 // and 129 high at six rows (110 at five).
 #include <aero/editor/editor_glyphs.hpp>
@@ -7,11 +7,11 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
-#include <numbers>
 #include <ostream>  // the 0.4.1 MSVC trap
 #include <string>
 #include <string_view>
@@ -27,7 +27,6 @@ constexpr Vec2 IMAGE_MAX{837.0F, 691.0F};  // 800 x 600
 
 [[nodiscard]] ed::ViewportHudInputs inputs() {
     ed::ViewportHudInputs in;
-    in.chipSize = Vec2{140.0F, 24.0F};
     in.statsContentSize = Vec2{180.0F, 0.0F};
     in.hintSizes = {Vec2{112.0F, 24.0F}, Vec2{80.0F, 24.0F}};
     in.flyChipSize = Vec2{90.0F, 24.0F};
@@ -46,14 +45,11 @@ constexpr Vec2 IMAGE_MAX{837.0F, 691.0F};  // 800 x 600
 
 }  // namespace
 
-TEST_CASE("viewport hud: an 800 x 600 image -- chip, stats and hints in their corners, 14 in (task E.6.3, VO1)") {
+TEST_CASE("viewport hud: an 800 x 600 image -- stats and hints in their corners, 14 in (task E.6.3, VO1)") {
     const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, inputs(), 1.0F);
-    REQUIRE(l.chip.shown);
     REQUIRE(l.stats.shown);
     REQUIRE(l.hints[0].shown);
     REQUIRE(l.hints[1].shown);
-    CHECK((l.chip.min == Vec2{51.0F, 105.0F}));  // top-left, 14 in
-    CHECK((l.chip.max == Vec2{191.0F, 129.0F}));
     CHECK(l.stats.max.x == 837.0F - 14.0F);  // top-right, 14 in
     CHECK(l.stats.min.y == 91.0F + 14.0F);
     CHECK(l.stats.max.x - l.stats.min.x == 209.0F);  // the content (180) is narrower: the card's own width
@@ -78,62 +74,76 @@ TEST_CASE("viewport hud: flying swaps the hints for the fly chip; Stats off hide
     in.statsVisible = false;
     const ed::ViewportHudLayout quiet = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, in, 1.0F);
     CHECK_FALSE(quiet.stats.shown);
-    CHECK(quiet.chip.shown);
+    CHECK(quiet.hints[0].shown);
 }
 
-TEST_CASE("viewport hud: shrinking drops the stats, then the hints, then the chip; no overlap (task E.6.3, VO3)") {
-    const ed::ViewportHudInputs in = inputs();
-    int statsGoneAt = -1;
-    int hintsGoneAt = -1;
-    int chipGoneAt = -1;
-    for (int side = 800; side >= 0; side -= 2) {
-        CAPTURE(side);
-        const auto w = static_cast<float>(side);  // auto: a bare cast (modernize-use-auto)
-        const float h = 0.75F * w;
-        const Vec2 max = imageMaxOf(w, h);
-        const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, max, in, 1.0F);
-        Vec2 axisMin{};
-        Vec2 axisMax{};
-        // The view-axis CIRCLE's box (the code-review round): the circle reaches five past viewAxisRect and draws last.
-        ed::viewAxisCircleRect(IMAGE_MIN, Vec2{w, h}, 1.0F, axisMin, axisMax);
-        const ed::HudRect axis{axisMin, axisMax, axisMax.x > axisMin.x};
-        const std::array<const ed::HudRect*, 4> kept{&l.chip, &l.stats, &l.hints[0], &l.hints[1]};
-        for (std::size_t i = 0; i < kept.size(); ++i) {
-            if (!kept[i]->shown) {
-                continue;
-            }
-            CHECK(kept[i]->min.x >= IMAGE_MIN.x + 14.0F);  // inside the inset image
-            CHECK(kept[i]->max.y <= max.y - 14.0F + 1e-3F);
-            if (axis.shown) {
-                CHECK_FALSE(overlap(*kept[i], axis));  // never under the view-axis widget's circle
-            }
-            for (std::size_t j = i + 1; j < kept.size(); ++j) {
-                if (kept[j]->shown) {
-                    CHECK_FALSE(overlap(*kept[i], *kept[j]));  // never over another kept rect
+TEST_CASE("viewport hud: shrinking drops the stats, then the hints; no overlap (task E.6.3, VO3)") {
+    // The stats card is dropped first, the hints next, and the camera inset -- placed first -- is dropped last.
+    ed::ViewportHudInputs in = inputs();
+    for (const bool withInset : {false, true}) {
+        CAPTURE(withInset);
+        if (withInset) {
+            in.cameraPreview = true;
+            in.cameraPreviewAspect = 2.0F;
+        }
+        int statsGoneAt = -1;
+        int hintsGoneAt = -1;
+        int insetGoneAt = -1;
+        for (int side = 800; side >= 0; side -= 2) {
+            CAPTURE(side);
+            const auto w = static_cast<float>(side);  // auto: a bare cast (modernize-use-auto)
+            const float h = 0.75F * w;
+            const Vec2 max = imageMaxOf(w, h);
+            const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, max, in, 1.0F);
+            Vec2 axisMin{};
+            Vec2 axisMax{};
+            // The view-axis CIRCLE's box (the code-review round): the circle reaches five past viewAxisRect and
+            // draws last.
+            ed::viewAxisCircleRect(IMAGE_MIN, Vec2{w, h}, 1.0F, axisMin, axisMax);
+            const ed::HudRect axis{axisMin, axisMax, axisMax.x > axisMin.x};
+            const std::array<const ed::HudRect*, 4> kept{&l.cameraPreview, &l.stats, &l.hints[0], &l.hints[1]};
+            for (std::size_t i = 0; i < kept.size(); ++i) {
+                if (!kept[i]->shown) {
+                    continue;
+                }
+                CHECK(kept[i]->min.x >= IMAGE_MIN.x + 14.0F);  // inside the inset image
+                CHECK(kept[i]->max.y <= max.y - 14.0F + 1e-3F);
+                if (axis.shown) {
+                    CHECK_FALSE(overlap(*kept[i], axis));  // never under the view-axis widget's circle
+                }
+                for (std::size_t j = i + 1; j < kept.size(); ++j) {
+                    if (kept[j]->shown) {
+                        CHECK_FALSE(overlap(*kept[i], *kept[j]));  // never over another kept rect
+                    }
                 }
             }
+            if (statsGoneAt < 0 && !l.stats.shown) {
+                statsGoneAt = side;
+            }
+            if (hintsGoneAt < 0 && !l.hints[0].shown && !l.hints[1].shown) {
+                hintsGoneAt = side;
+            }
+            if (insetGoneAt < 0 && withInset && !l.cameraPreview.shown) {
+                insetGoneAt = side;
+            }
         }
-        if (statsGoneAt < 0 && !l.stats.shown) {
-            statsGoneAt = side;
-        }
-        if (hintsGoneAt < 0 && !l.hints[0].shown && !l.hints[1].shown) {
-            hintsGoneAt = side;
-        }
-        if (chipGoneAt < 0 && !l.chip.shown) {
-            chipGoneAt = side;
+        REQUIRE(statsGoneAt > 0);  // ANTI-VACUITY: every rect really dropped somewhere in the sweep
+        REQUIRE(hintsGoneAt > 0);
+        if (withInset) {
+            // The inset is placed first, so the hints and the card yield to it (and either may go before the other)
+            // and it is the last of the three to be dropped.
+            REQUIRE(insetGoneAt >= 0);
+            CHECK(statsGoneAt > insetGoneAt);
+            CHECK(hintsGoneAt > insetGoneAt);
+        } else {
+            CHECK(statsGoneAt > hintsGoneAt);  // the stats card first (at the widest image), the hints next
         }
     }
-    REQUIRE(statsGoneAt > 0);  // ANTI-VACUITY: every rect really dropped somewhere in the sweep
-    REQUIRE(hintsGoneAt > 0);
-    REQUIRE(chipGoneAt >= 0);
-    CHECK(statsGoneAt > hintsGoneAt);  // the stats card first (at the widest image)...
-    CHECK(hintsGoneAt > chipGoneAt);   // ...the hints next, the chip last
 }
 
 TEST_CASE("viewport hud: scale 2 doubles every inset and gap; a bad scale is 1 (task E.6.3, VO4)") {
     const ed::ViewportHudInputs one = inputs();
     ed::ViewportHudInputs two = inputs();
-    two.chipSize = Vec2{280.0F, 48.0F};
     two.statsContentSize = Vec2{360.0F, 0.0F};
     two.hintSizes = {Vec2{224.0F, 48.0F}, Vec2{160.0F, 48.0F}};
     const Vec2 origin{0.0F, 0.0F};
@@ -141,9 +151,11 @@ TEST_CASE("viewport hud: scale 2 doubles every inset and gap; a bad scale is 1 (
     const ed::ViewportHudLayout b = ed::viewportHudLayout(origin, Vec2{1600.0F, 1200.0F}, two, 2.0F);
     REQUIRE(a.stats.shown);
     REQUIRE(b.stats.shown);
-    CHECK((b.chip.min == Vec2{2.0F * a.chip.min.x, 2.0F * a.chip.min.y}));  // 14 -> 28
-    CHECK(b.stats.min.x == 2.0F * a.stats.min.x);                           // 209 -> 418 wide, 14 -> 28 in
-    CHECK(b.stats.max.y == 2.0F * a.stats.max.y);                           // 129 -> 258 high
+    REQUIRE(a.hints[0].shown);
+    REQUIRE(b.hints[0].shown);
+    CHECK((b.hints[0].min == Vec2{2.0F * a.hints[0].min.x, 2.0F * a.hints[0].min.y}));  // 14 -> 28
+    CHECK(b.stats.min.x == 2.0F * a.stats.min.x);                                       // 209 -> 418 wide, 14 -> 28 in
+    CHECK(b.stats.max.y == 2.0F * a.stats.max.y);                                       // 129 -> 258 high
     CHECK(b.hints[1].min.x - b.hints[0].max.x == 2.0F * (a.hints[1].min.x - a.hints[0].max.x));  // 8 -> 16
     for (const float bad : {std::numeric_limits<float>::quiet_NaN(), 0.0F, -1.0F}) {
         CAPTURE(bad);
@@ -154,7 +166,7 @@ TEST_CASE("viewport hud: scale 2 doubles every inset and gap; a bad scale is 1 (
 TEST_CASE("viewport hud: hudOwnsPoint -- shown rects, half-open, NaN owned by nothing (task E.6.3, VO5)") {
     ed::ViewportHudInputs in = inputs();
     const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, in, 1.0F);
-    for (const ed::HudRect* r : {&l.chip, &l.stats, &l.hints[0], &l.hints[1]}) {
+    for (const ed::HudRect* r : {&l.stats, &l.hints[0], &l.hints[1]}) {
         REQUIRE(r->shown);
         CHECK(ed::hudOwnsPoint(l, Vec2{(r->min.x + r->max.x) * 0.5F, (r->min.y + r->max.y) * 0.5F}));
         CHECK(ed::hudOwnsPoint(l, r->min));        // min included
@@ -168,7 +180,7 @@ TEST_CASE("viewport hud: hudOwnsPoint -- shown rects, half-open, NaN owned by no
     CHECK_FALSE(ed::hudOwnsPoint(hidden, statsCentre));  // a HIDDEN rect owns nothing (its geometry is kept)
     const float nan = std::numeric_limits<float>::quiet_NaN();
     CHECK_FALSE(ed::hudOwnsPoint(l, Vec2{nan, nan}));
-    CHECK_FALSE(ed::hudOwnsPoint(l, Vec2{l.chip.min.x + 1.0F, nan}));
+    CHECK_FALSE(ed::hudOwnsPoint(l, Vec2{l.stats.min.x + 1.0F, nan}));
 }
 
 TEST_CASE("viewport hud: the draw-call sum, saturating at SIZE_MAX (task E.6.3, VO6)") {
@@ -196,21 +208,6 @@ TEST_CASE("viewport hud: abbreviateCount, every literal of the contract (task E.
         ed::abbreviateCount(row.value, out);
         CHECK(out == row.text);
     }
-}
-
-TEST_CASE("viewport hud: the view chip names the projection and the rounded fov (task E.6.3, VO8)") {
-    std::string out;
-    const float pi = std::numbers::pi_v<float>;
-    ed::viewChipLabel(ed::ProjectionMode::Perspective, pi / 3.0F, out);
-    CHECK(out == "Perspective 60" AERO_GLYPH_DEGREE);
-    ed::viewChipLabel(ed::ProjectionMode::Perspective, 59.6F * pi / 180.0F, out);
-    CHECK(out == "Perspective 60" AERO_GLYPH_DEGREE);
-    ed::viewChipLabel(ed::ProjectionMode::Perspective, pi / 2.0F, out);
-    CHECK(out == "Perspective 90" AERO_GLYPH_DEGREE);
-    ed::viewChipLabel(ed::ProjectionMode::Orthographic, pi / 3.0F, out);
-    CHECK(out == "Orthographic");
-    ed::viewChipLabel(ed::ProjectionMode::Perspective, std::numeric_limits<float>::quiet_NaN(), out);
-    CHECK(out == "Perspective");
 }
 
 TEST_CASE("viewport hud: the fly-speed text, and a non-finite speed (task E.6.3, VO9)") {
@@ -258,28 +255,20 @@ TEST_CASE("viewport hud: the hint and tooltip constants, restated, 7-bit (task E
             CHECK(static_cast<unsigned char>(c) < 0x80U);  // GL6's rule: an editor literal stays 7-bit
         }
     }
-    CHECK(ed::VIEW_OPTIONS_COMBO_FONT_MULTIPLE == 7.0F);
-    CHECK(ed::VIEW_OPTIONS_SLIDER_FONT_MULTIPLE == 10.0F);
 }
 
 TEST_CASE("viewport hud: a default record is vacuous -- the guard every GPU case refuses (task E.6.3, VO12)") {
     const ed::ViewportHudRecord r{};
     CHECK(r.framesRecorded == 0U);
-    CHECK_FALSE(r.layout.chip.shown);
     CHECK_FALSE(r.layout.stats.shown);
     CHECK_FALSE(r.layout.hints[0].shown);
     CHECK_FALSE(r.layout.flyChip.shown);
-    CHECK(r.chipLabel.empty());
     CHECK(r.statsRows.empty());
     CHECK(r.hintTexts.empty());
     CHECK((r.drawCounts == ed::ViewportDrawCounts{}));
     CHECK(r.viewAxisCircleRadius == 0.0F);
-    CHECK(r.viewOptionsMax == Vec2{});
     ed::ViewportHudRecord opened;
-    opened.layout.chip.shown = true;
-    opened.chipLabel = "x";
-    opened.chipFontName = "IBM Plex Sans";
-    opened.chipFontSize = 14.0F;
+    opened.layout.stats.shown = true;
     opened.statsRows.push_back(ed::ViewportStatsRow{"Frame", "1 ms"});
     // The panel only APPENDS a hint, so a missing clear grows the list by every hint drawn, every frame, with every GPU
     // case green (the code-review round's finding 13: no GPU case reads it).
@@ -288,22 +277,15 @@ TEST_CASE("viewport hud: a default record is vacuous -- the guard every GPU case
     opened.viewAxisCornerMax = Vec2{3.0F, 4.0F};
     opened.viewAxisCircleCenter = Vec2{2.0F, 3.0F};
     opened.viewAxisCircleRadius = 43.0F;  // a frame the widget drew, before one it does not
-    opened.viewOptionsMin = Vec2{51.0F, 129.0F};
-    opened.viewOptionsMax = Vec2{311.0F, 396.0F};  // a frame the popover was shown, before one it is not
     ed::beginViewportHudRecordFrame(opened);
     CHECK(opened.framesRecorded == 1U);
-    CHECK_FALSE(opened.layout.chip.shown);
-    CHECK(opened.chipLabel.empty());
-    CHECK(opened.chipFontName.empty());
-    CHECK(opened.chipFontSize == 0.0F);
+    CHECK_FALSE(opened.layout.stats.shown);
     CHECK(opened.statsRows.empty());
     CHECK(opened.hintTexts.empty());
     CHECK(opened.viewAxisCornerMin == Vec2{});
     CHECK(opened.viewAxisCornerMax == Vec2{});
     CHECK(opened.viewAxisCircleCenter == Vec2{});
     CHECK(opened.viewAxisCircleRadius == 0.0F);  // so I329's anti-vacuity read is THIS frame's
-    CHECK(opened.viewOptionsMin == Vec2{});
-    CHECK(opened.viewOptionsMax == Vec2{});  // so I342's hidden appearing frame reads empty
 }
 
 TEST_CASE("viewport hud: the stats card is sized by the layout, never by its values (task E.6.3, VO13)") {
@@ -412,7 +394,6 @@ TEST_CASE("viewport hud: the HUD keeps off the view-axis CIRCLE's box (task E.6.
 
     // 4. Scale 2 doubles the band: the card goes below a 494-point image.
     ed::ViewportHudInputs two = in;
-    two.chipSize = Vec2{280.0F, 48.0F};
     two.statsContentSize = Vec2{360.0F, 0.0F};
     two.hintSizes = {Vec2{224.0F, 48.0F}, Vec2{160.0F, 48.0F}};
     ed::ViewportHudInputs twoNoWidget = two;
@@ -472,7 +453,6 @@ TEST_CASE("viewport hud: the camera inset sits on the bottom edge, left of the w
     CHECK((l.cameraPreview.min == Vec2{525.0F, 577.0F}));  // 200 x 100: a quarter of 800, at aspect 2
     CHECK((l.cameraPreview.max == Vec2{725.0F, 677.0F}));  // 8 left of the box, on the area's bottom edge
     CHECK(l.cameraPreview.shown);
-    CHECK(l.chip.shown);
     CHECK(l.hints[0].shown);
     CHECK(l.hints[1].shown);
     CHECK(l.stats.shown);
@@ -548,17 +528,7 @@ TEST_CASE(
     CHECK(small.cameraPreview.shown);
 }
 
-TEST_CASE(
-    "viewport hud: the inset yields only to the chip, and the hints, fly chip and stats yield to it (task F.1.5, "
-    "VO19)") {
-    // (a) 400 x 200, aspect 1: the 160 x 160 inset reaches the chip's corner and is hidden; the chip stays.
-    {
-        const ed::ViewportHudLayout l =
-            ed::viewportHudLayout(IMAGE_MIN, imageMaxOf(400.0F, 200.0F), insetInputs(1.0F), 1.0F);
-        CHECK(overlap(l.cameraPreview, l.chip));  // ANTI-VACUITY: it is the chip that hides it
-        CHECK(l.chip.shown);
-        CHECK_FALSE(l.cameraPreview.shown);
-    }
+TEST_CASE("viewport hud: the hints, fly chip and stats yield to the inset (task F.1.5, VO19)") {
     // (b) 440 x 400, aspect 2: the inset (205, 397)-(365, 477) reaches the second hint but not the first.
     {
         const ed::ViewportHudLayout l =
@@ -624,7 +594,7 @@ TEST_CASE(
                         const ed::HudRect box{boxMin, boxMax, true};
                         CHECK_FALSE(overlap(l.cameraPreview, box));
                     }
-                    for (const ed::HudRect* other : {&l.chip, &l.stats, &l.hints[0], &l.hints[1], &l.flyChip}) {
+                    for (const ed::HudRect* other : {&l.stats, &l.hints[0], &l.hints[1], &l.flyChip}) {
                         if (other->shown) {
                             CHECK_FALSE(overlap(l.cameraPreview, *other));
                         }
@@ -663,7 +633,6 @@ TEST_CASE("viewport hud: a bad aspect shows no inset and moves no other rect (ta
         CAPTURE(aspect);
         const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, IMAGE_MAX, insetInputs(aspect), 1.0F);
         CHECK_FALSE(l.cameraPreview.shown);
-        CHECK(l.chip == base.chip);
         CHECK(l.stats == base.stats);
         CHECK(l.hints[0] == base.hints[0]);
         CHECK(l.hints[1] == base.hints[1]);
@@ -697,4 +666,78 @@ TEST_CASE("viewport hud: the record's inset fields are zeroed on every frame it 
     CHECK((drawn.cameraPreviewMax == Vec2{}));
     CHECK((drawn.cameraPreviewUvMax == Vec2{}));
     CHECK((drawn.layout == ed::ViewportHudLayout{}));
+}
+
+TEST_CASE("viewport hud: at the window's minimum image every HUD rect is shown, none overlapping (task F.2.2, VO23)") {
+    // The minimum window's image: 573 x 386 points at scale 1 (1024 x 640 less the chrome), the figures restated. The
+    // circle's box is centre {549, 416} +- 43, so it starts at 506; the inset is clamp(573 x 0.25, 160, 320) wide.
+    const float aspect = 573.0F / 386.0F;
+    const auto noOverlap = [](const ed::ViewportHudLayout& l, Vec2 boxMin, Vec2 boxMax) {
+        const std::array<const ed::HudRect*, 5> rects{&l.stats, &l.hints[0], &l.hints[1], &l.flyChip, &l.cameraPreview};
+        const ed::HudRect box{boxMin, boxMax, true};
+        for (std::size_t i = 0; i < rects.size(); ++i) {
+            if (!rects[i]->shown) {
+                continue;
+            }
+            CHECK_FALSE(overlap(*rects[i], box));
+            for (std::size_t j = i + 1; j < rects.size(); ++j) {
+                if (rects[j]->shown) {
+                    CHECK_FALSE(overlap(*rects[i], *rects[j]));
+                }
+            }
+        }
+    };
+
+    // Scale 1.
+    const Vec2 max1 = imageMaxOf(573.0F, 386.0F);
+    Vec2 boxMin{};
+    Vec2 boxMax{};
+    ed::viewAxisCircleRect(IMAGE_MIN, Vec2{573.0F, 386.0F}, 1.0F, boxMin, boxMax);
+    REQUIRE((boxMin == Vec2{506.0F, 373.0F}));  // ANTI-VACUITY: the literals below derive from this box
+    REQUIRE((boxMax == Vec2{592.0F, 459.0F}));
+    ed::ViewportHudInputs in = inputs();
+    in.cameraPreview = true;
+    in.cameraPreviewAspect = aspect;
+    const ed::ViewportHudLayout l = ed::viewportHudLayout(IMAGE_MIN, max1, in, 1.0F);
+    REQUIRE(l.stats.shown);
+    REQUIRE(l.hints[0].shown);
+    REQUIRE(l.hints[1].shown);
+    REQUIRE(l.cameraPreview.shown);
+    CHECK((l.stats.min == Vec2{387.0F, 105.0F}));
+    CHECK((l.stats.max == Vec2{596.0F, 234.0F}));
+    CHECK((l.hints[0].min == Vec2{51.0F, 439.0F}));
+    CHECK((l.hints[0].max == Vec2{163.0F, 463.0F}));
+    CHECK((l.hints[1].min == Vec2{171.0F, 439.0F}));
+    CHECK((l.hints[1].max == Vec2{251.0F, 463.0F}));
+    CHECK(l.cameraPreview.max.x - l.cameraPreview.min.x == 160.0F);
+    CHECK(l.cameraPreview.max.x == 498.0F);  // 506 less the gap of 8
+    noOverlap(l, boxMin, boxMax);
+
+    // Flying: the fly chip takes the hints' corner, and the hints are hidden.
+    in.flying = true;
+    const ed::ViewportHudLayout flying = ed::viewportHudLayout(IMAGE_MIN, max1, in, 1.0F);
+    REQUIRE(flying.flyChip.shown);
+    CHECK_FALSE(flying.hints[0].shown);
+    CHECK_FALSE(flying.hints[1].shown);
+    CHECK((flying.flyChip.min == Vec2{51.0F, 439.0F}));
+    CHECK((flying.flyChip.max == Vec2{141.0F, 463.0F}));
+    CHECK(flying.stats.shown);
+    CHECK(flying.cameraPreview.shown);
+    noOverlap(flying, boxMin, boxMax);
+
+    // Scale 2: IMAGE_MIN + 1146 x 772, every input size doubled; the same four rects are shown.
+    const Vec2 max2 = imageMaxOf(1146.0F, 772.0F);
+    ed::viewAxisCircleRect(IMAGE_MIN, Vec2{1146.0F, 772.0F}, 2.0F, boxMin, boxMax);
+    REQUIRE(boxMax.x > boxMin.x);  // ANTI-VACUITY: the widget is visible at scale 2
+    ed::ViewportHudInputs two = in;
+    two.flying = false;
+    two.statsContentSize = Vec2{360.0F, 0.0F};
+    two.hintSizes = {Vec2{224.0F, 48.0F}, Vec2{160.0F, 48.0F}};
+    two.flyChipSize = Vec2{180.0F, 48.0F};
+    const ed::ViewportHudLayout doubled = ed::viewportHudLayout(IMAGE_MIN, max2, two, 2.0F);
+    CHECK(doubled.stats.shown);
+    CHECK(doubled.hints[0].shown);
+    CHECK(doubled.hints[1].shown);
+    CHECK(doubled.cameraPreview.shown);
+    noOverlap(doubled, boxMin, boxMax);
 }

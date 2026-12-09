@@ -339,31 +339,6 @@ ImVec2 chipSize(std::string_view label, std::string_view trailingIcon) {
     return ImVec2(width, chipHeight(s));
 }
 
-ChipDraw chipButton(const char* strId, std::string_view label, std::string_view trailingIcon) {
-    ChipDraw out{};
-    out.pressed = ImGui::InvisibleButton(strId, chipSize(label, trailingIcon));
-    out.hovered = ImGui::IsItemHovered();
-    const bool held = ImGui::IsItemActive();
-    out.min = ImGui::GetItemRectMin();
-    out.max = ImGui::GetItemRectMax();
-    ImDrawList* const list = ImGui::GetWindowDrawList();
-    const ChromeRole fill = held ? ChromeRole::Active : (out.hovered ? ChromeRole::Hover : ChromeRole::Canvas);
-    chipFrame(list, out.min, out.max, fill);
-    const float s = currentUiScale();
-    const float points = panelFacePoints(PanelFace::BodySmall);
-    const float textY = out.min.y + ((out.max.y - out.min.y - points) * 0.5F);
-    const float textX = out.min.x + (EDITOR_THEME.panels.chipPaddingX * s);
-    drawRoleText(list, PanelFace::BodySmall, ImVec2(textX, textY), ChromeRole::TextSecondary, label);
-    if (!trailingIcon.empty()) {
-        const float labelWidth = faceTextWidth(PanelFace::BodySmall, label);
-        const float iconX = textX + labelWidth + (EDITOR_THEME.metrics.itemInnerSpacing.x * s);
-        drawRoleText(list, PanelFace::BodySmall, ImVec2(iconX, textY), ChromeRole::TextFaint, trailingIcon);
-    }
-    out.font = panelFaceFont(PanelFace::BodySmall);
-    out.fontSize = points;
-    return out;
-}
-
 void chipFrame(ImDrawList* list, ImVec2 min, ImVec2 max, ChromeRole fill) {
     const float rounding = EDITOR_THEME.metrics.frameRounding * currentUiScale();
     list->AddRectFilled(min, max, roleU32(fill), rounding);

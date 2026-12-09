@@ -12,6 +12,8 @@
 
 using engine::editor::chordHint;
 using engine::editor::ChordModifiers;
+using engine::editor::fullScreenChordBound;
+using engine::editor::fullScreenChordHint;
 using engine::editor::HostOs;
 using engine::editor::modifierName;
 
@@ -81,4 +83,28 @@ TEST_CASE("shortcut hint: Alt sits between the command modifier and Shift (task 
         CHECK(chordHint(os, CTRL_SHIFT_ALT, "P") == "Ctrl+Alt+Shift+P");
         CHECK(chordHint(os, ALT, "P") == "Alt+P");
     }
+}
+
+TEST_CASE("shortcut hint: macOS's Control leads, and off macOS it adds nothing (task F.2.1, HK7)") {
+    constexpr HostOs MAC = HostOs::MacOs;
+    CHECK(chordHint(MAC, {.ctrl = true, .macControl = true}, "F") == "Ctrl+Cmd+F");
+    CHECK(chordHint(MAC, {.macControl = true}, "F") == "Ctrl+F");
+    CHECK(chordHint(MAC, {.ctrl = true, .shift = true, .alt = true, .macControl = true}, "F") ==
+          "Ctrl+Cmd+Option+Shift+F");
+    for (const HostOs os : {HostOs::Windows, HostOs::Linux}) {
+        CAPTURE(static_cast<int>(os));
+        CHECK(chordHint(os, {.ctrl = true, .macControl = true}, "F") == "Ctrl+F");
+        CHECK(chordHint(os, {.macControl = true}, "F") == "F");
+        CHECK(chordHint(os, {.ctrl = true, .shift = true, .alt = true, .macControl = true}, "F") == "Ctrl+Alt+Shift+F");
+    }
+}
+
+TEST_CASE(
+    "shortcut hint: the full-screen chord is spelled per host and bound only where it is the door (task F.2.1, HK8)") {
+    CHECK(fullScreenChordHint(HostOs::MacOs) == "Ctrl+Cmd+F");
+    CHECK(fullScreenChordHint(HostOs::Windows) == "F11");
+    CHECK(fullScreenChordHint(HostOs::Linux) == "F11");
+    CHECK_FALSE(fullScreenChordBound(HostOs::MacOs));
+    CHECK(fullScreenChordBound(HostOs::Windows));
+    CHECK(fullScreenChordBound(HostOs::Linux));
 }

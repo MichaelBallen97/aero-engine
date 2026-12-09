@@ -17,6 +17,7 @@
 using engine::editor::gameHasFocus;
 using engine::editor::GameImageRect;
 using engine::editor::HostOs;
+using engine::editor::isFullScreenChordKey;
 using engine::editor::nextPlayMode;
 using engine::editor::PLAY_CONTROL_COUNT;
 using engine::editor::PLAY_STEP_SECONDS;
@@ -725,4 +726,86 @@ TEST_CASE("play feed: losing focus releases a pad button on the slot that held i
     CHECK(session.input().gamepadButtonReleased(GamepadButton::East, 3));
     CHECK_FALSE(session.input().gamepadButtonReleased(GamepadButton::South, 0));  // slot 0 never held it
     CHECK_FALSE(session.input().gamepadButtonReleased(GamepadButton::East, 0));
+}
+
+TEST_CASE("play feed: a window move, maximize or full-screen change leaves the game's input alone (task F.2.1, GI14)") {
+    const GameImageRect image = imageRect();
+    constexpr HostOs OS = HostOs::Windows;
+    PlaySession session = focusedSession();
+    session.feed(keyEvent(EventType::KeyDown, Key::Space), image, OS);
+    session.feed(buttonEvent(EventType::MouseButtonDown, MouseButton::Left, 200.0F, 100.0F), image, OS);
+    session.feed(padEvent(EventType::GamepadConnected, 0), image, OS);
+    session.feed(padButtonEvent(EventType::GamepadButtonDown, GamepadButton::South, 0), image, OS);
+    session.feed(padAxisEvent(GamepadAxis::LeftX, 16000, 0), image, OS);
+    REQUIRE(session.input().keyDown(Key::Space));
+    REQUIRE(session.input().mouseButtonDown(MouseButton::Left));
+    REQUIRE(session.input().gamepadButtonDown(GamepadButton::South, 0));
+    session.endGameFrame();
+
+    Event moved;
+    moved.type = EventType::WindowMoved;
+    moved.position = engine::platform::WindowPosition{-1080, -213};
+    session.feed(moved, image, OS);
+    for (const EventType type :
+         {EventType::WindowMaximized, EventType::WindowEnteredFullScreen, EventType::WindowLeftFullScreen}) {
+        Event ev;
+        ev.type = type;
+        session.feed(ev, image, OS);
+    }
+    CHECK(session.input().keyDown(Key::Space));
+    CHECK_FALSE(session.input().keyReleased(Key::Space));
+    CHECK(session.input().mouseButtonDown(MouseButton::Left));
+    CHECK_FALSE(session.input().mouseButtonReleased(MouseButton::Left));
+    CHECK(session.input().gamepadButtonDown(GamepadButton::South, 0));
+    CHECK(session.input().gamepadConnected(0));
+    CHECK(session.input().mousePosition().x == doctest::Approx(100.0F));
+
+    session.feed(keyEvent(EventType::KeyDown, Key::W), image, OS);  // anti-vacuity: the feed still delivers
+    CHECK(session.input().keyDown(Key::W));
+    CHECK(session.input().keyPressed(Key::W));
+}
+
+TEST_CASE("play feed: the full-screen chord is the window's and never the game's (task F.2.1, GI15)") {
+    const auto bitsOf = [](KeyMod a, KeyMod b = KeyMod::None, KeyMod c = KeyMod::None) {
+        return static_cast<KeyMod>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b) |
+                                   static_cast<std::uint16_t>(c));
+    };
+    const auto key = [](Key code, KeyMod mod) { return keyEvent(EventType::KeyDown, code, mod).key; };
+    // (a) the truth table
+    constexpr HostOs MAC = HostOs::MacOs;
+    CHECK(isFullScreenChordKey(key(Key::F, bitsOf(KeyMod::LeftCtrl, KeyMod::LeftGui)), MAC));
+    CHECK(isFullScreenChordKey(key(Key::F, bitsOf(KeyMod::RightCtrl, KeyMod::RightGui)), MAC));
+    CHECK(isFullScreenChordKey(key(Key::F, bitsOf(KeyMod::LeftCtrl, KeyMod::RightCtrl, KeyMod::LeftGui)),
+                               MAC));  // both sides held
+    CHECK(isFullScreenChordKey(
+        key(Key::F, bitsOf(bitsOf(KeyMod::LeftCtrl, KeyMod::RightCtrl), KeyMod::LeftGui, KeyMod::RightGui)),
+        MAC));  // the measured 0xcc0 of SDL, both pairs
+    CHECK_FALSE(isFullScreenChordKey(key(Key::F, KeyMod::LeftGui), MAC));
+    CHECK_FALSE(isFullScreenChordKey(key(Key::F, KeyMod::LeftCtrl), MAC));
+    CHECK_FALSE(isFullScreenChordKey(key(Key::F, bitsOf(KeyMod::LeftCtrl, KeyMod::LeftGui, KeyMod::LeftShift)), MAC));
+    CHECK_FALSE(isFullScreenChordKey(key(Key::F, bitsOf(KeyMod::LeftCtrl, KeyMod::LeftGui, KeyMod::LeftAlt)), MAC));
+    CHECK_FALSE(isFullScreenChordKey(key(Key::F11, KeyMod::None), MAC));
+    CHECK_FALSE(isFullScreenChordKey(key(Key::G, bitsOf(KeyMod::LeftCtrl, KeyMod::LeftGui)), MAC));
+    for (const HostOs os : {HostOs::Windows, HostOs::Linux}) {
+        CAPTURE(static_cast<int>(os));
+        CHECK(isFullScreenChordKey(key(Key::F11, KeyMod::None), os));
+        CHECK_FALSE(isFullScreenChordKey(key(Key::F11, KeyMod::LeftShift), os));
+        CHECK_FALSE(isFullScreenChordKey(key(Key::F11, KeyMod::LeftCtrl), os));
+        CHECK_FALSE(isFullScreenChordKey(key(Key::F, bitsOf(KeyMod::LeftCtrl, KeyMod::LeftGui)), os));
+    }
+    // (b) the feed, per host
+    const GameImageRect image = imageRect();
+    for (const HostOs os : {HostOs::MacOs, HostOs::Windows, HostOs::Linux}) {
+        CAPTURE(static_cast<int>(os));
+        const Key chordKey = os == HostOs::MacOs ? Key::F : Key::F11;
+        const KeyMod chordMods = os == HostOs::MacOs ? bitsOf(KeyMod::LeftCtrl, KeyMod::LeftGui) : KeyMod::None;
+        PlaySession session = focusedSession();
+        session.feed(keyEvent(EventType::KeyDown, chordKey, chordMods), image, os);
+        CHECK_FALSE(session.input().keyDown(chordKey));
+        session.feed(keyEvent(EventType::KeyUp, chordKey, chordMods), image, os);
+        CHECK_FALSE(session.input().keyReleased(chordKey));
+        PlaySession plain = focusedSession();  // anti-vacuity: a plain F reaches the game
+        plain.feed(keyEvent(EventType::KeyDown, Key::F), image, os);
+        CHECK(plain.input().keyDown(Key::F));
+    }
 }

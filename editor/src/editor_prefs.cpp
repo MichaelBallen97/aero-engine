@@ -8,12 +8,14 @@
 #include <aero/reflect/json_reader.hpp>
 #include <aero/reflect/json_value.hpp>
 #include <aero/reflect/json_writer.hpp>
+#include <aero/render/tonemap.hpp>
 
 #include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace engine::editor {
 
@@ -28,6 +30,34 @@ constexpr std::string_view SNAP_ENABLED_KEY = "snapEnabled";                    
 constexpr std::string_view SNAP_TRANSLATE_STEP_KEY = "snapTranslateStep";           // task E.6.2
 constexpr std::string_view SNAP_ROTATE_STEP_DEGREES_KEY = "snapRotateStepDegrees";  // task E.6.2
 constexpr std::string_view SNAP_SCALE_STEP_KEY = "snapScaleStep";                   // task E.6.2
+constexpr std::string_view WINDOW_FULL_SCREEN_KEY = "windowFullScreen";             // task F.2.1
+constexpr std::string_view WINDOW_MAXIMIZED_KEY = "windowMaximized";                // task F.2.1
+constexpr std::string_view WINDOW_X_KEY = "windowX";                                // task F.2.1
+constexpr std::string_view WINDOW_Y_KEY = "windowY";                                // task F.2.1
+constexpr std::string_view WINDOW_WIDTH_KEY = "windowWidth";                        // task F.2.1
+constexpr std::string_view WINDOW_HEIGHT_KEY = "windowHeight";                      // task F.2.1
+constexpr std::string_view VIEWPORT_PROJECTION_KEY = "viewportProjection";          // task F.2.2
+constexpr std::string_view VIEWPORT_FOV_DEGREES_KEY = "viewportFovDegrees";         // task F.2.2
+constexpr std::string_view VIEWPORT_TONEMAP_KEY = "viewportTonemap";                // task F.2.2
+constexpr std::string_view VIEWPORT_EXPOSURE_KEY = "viewportExposure";              // task F.2.2
+constexpr std::string_view VIEWPORT_GRID_KEY = "viewportGrid";                      // task F.2.2
+constexpr std::string_view VIEWPORT_GIZMOS_KEY = "viewportGizmos";                  // task F.2.2
+constexpr std::string_view VIEWPORT_VIEW_AXIS_KEY = "viewportViewAxis";             // task F.2.2
+constexpr std::string_view VIEWPORT_STATS_KEY = "viewportStats";                    // task F.2.2
+
+// task F.2.2: the spellings of the two enumerations. Exact, case included: this file validates, never normalizes.
+constexpr std::string_view PROJECTION_PERSPECTIVE = "perspective";
+constexpr std::string_view PROJECTION_ORTHOGRAPHIC = "orthographic";
+constexpr std::string_view TONEMAP_NONE = "none";
+constexpr std::string_view TONEMAP_REINHARD = "reinhard";
+constexpr std::string_view TONEMAP_ACES = "aces";
+
+// task F.2.1: the window keys' ranges, inclusive. A position is any coordinate a desktop can hold; a size is at
+// least one pixel. docs/09 section 8.5 states the same numbers.
+constexpr std::int64_t WINDOW_COORD_MIN = -32768;
+constexpr std::int64_t WINDOW_COORD_MAX = 32768;
+constexpr std::int64_t WINDOW_EXTENT_MIN = 1;
+constexpr std::int64_t WINDOW_EXTENT_MAX = 32768;
 
 // The header restates gizmo.hpp's defaults to stay include-light; these keep the two from drifting.
 static_assert(EditorPrefs{}.snapTranslateStep == GIZMO_SNAP_TRANSLATE);
@@ -96,6 +126,162 @@ static_assert(!EditorPrefs{}.snapEnabled);
     return true;
 }
 
+// task F.2.1: an OPTIONAL integer pair. BOTH keys absent leaves `out` empty and succeeds; ONE present is a MISS for
+// the document, because a window at (x, 0) is a window the file never described. Each present value must be an INTEGRAL
+// lexeme (JsonValue::asI64: `1920.0` is not one) inside [lo, hi]; a string, a float and null are all refused.
+[[nodiscard]] bool optionalIntegerPair(const JsonValue& root, std::string_view firstKey, std::string_view secondKey,
+                                       std::int64_t lo, std::int64_t hi,
+                                       std::optional<std::pair<std::int32_t, std::int32_t>>& out) {
+    const JsonValue* first = root.find(firstKey);
+    const JsonValue* second = root.find(secondKey);
+    if (first == nullptr && second == nullptr) {
+        return true;
+    }
+    if (first == nullptr || second == nullptr) {
+        return false;
+    }
+    const std::optional<std::int64_t> a = first->asI64();
+    const std::optional<std::int64_t> b = second->asI64();
+    if (!a.has_value() || !b.has_value() || *a < lo || *a > hi || *b < lo || *b > hi) {
+        return false;
+    }
+    out = std::pair<std::int32_t, std::int32_t>{static_cast<std::int32_t>(*a), static_cast<std::int32_t>(*b)};
+    return true;
+}
+
+// task F.2.1: the six window keys, in one place so parseEditorPrefs stays one condition.
+[[nodiscard]] bool readWindowPrefs(const JsonValue& root, WindowPrefs& out) {
+    if (!optionalBool(root, WINDOW_FULL_SCREEN_KEY, out.fullScreen) ||
+        !optionalBool(root, WINDOW_MAXIMIZED_KEY, out.maximized)) {
+        return false;
+    }
+    std::optional<std::pair<std::int32_t, std::int32_t>> position;
+    std::optional<std::pair<std::int32_t, std::int32_t>> size;
+    if (!optionalIntegerPair(root, WINDOW_X_KEY, WINDOW_Y_KEY, WINDOW_COORD_MIN, WINDOW_COORD_MAX, position) ||
+        !optionalIntegerPair(root, WINDOW_WIDTH_KEY, WINDOW_HEIGHT_KEY, WINDOW_EXTENT_MIN, WINDOW_EXTENT_MAX, size)) {
+        return false;
+    }
+    if (position.has_value()) {
+        out.position = platform::WindowPosition{position->first, position->second};
+    }
+    if (size.has_value()) {
+        out.size = platform::WindowSize{size->first, size->second};
+    }
+    return true;
+}
+
+// task F.2.2: an OPTIONAL string that must be one of two or three exact spellings. ABSENT leaves `out` untouched and
+// succeeds; a present non-string, or a string that is none of the spellings, is a MISS for the document.
+[[nodiscard]] bool optionalProjection(const JsonValue& root, ProjectionMode& out) {
+    const JsonValue* field = root.find(VIEWPORT_PROJECTION_KEY);
+    if (field == nullptr) {
+        return true;
+    }
+    const std::optional<std::string_view> text = field->asString();
+    if (!text.has_value()) {
+        return false;
+    }
+    if (*text == PROJECTION_PERSPECTIVE) {
+        out = ProjectionMode::Perspective;
+        return true;
+    }
+    if (*text == PROJECTION_ORTHOGRAPHIC) {
+        out = ProjectionMode::Orthographic;
+        return true;
+    }
+    return false;
+}
+
+[[nodiscard]] bool optionalTonemapCurve(const JsonValue& root, render::TonemapOperator& out) {
+    const JsonValue* field = root.find(VIEWPORT_TONEMAP_KEY);
+    if (field == nullptr) {
+        return true;
+    }
+    const std::optional<std::string_view> text = field->asString();
+    if (!text.has_value()) {
+        return false;
+    }
+    if (*text == TONEMAP_NONE) {
+        out = render::TonemapOperator::None;
+        return true;
+    }
+    if (*text == TONEMAP_REINHARD) {
+        out = render::TonemapOperator::Reinhard;
+        return true;
+    }
+    if (*text == TONEMAP_ACES) {
+        out = render::TonemapOperator::AcesApprox;
+        return true;
+    }
+    return false;
+}
+
+// task F.2.2: an OPTIONAL integer in [lo, hi] (an integral lexeme only: `60.0` is a MISS).
+[[nodiscard]] bool optionalIntegerInRange(const JsonValue& root, std::string_view key, std::int64_t lo, std::int64_t hi,
+                                          std::int32_t& out) {
+    const JsonValue* field = root.find(key);
+    if (field == nullptr) {
+        return true;
+    }
+    const std::optional<std::int64_t> value = field->asI64();
+    if (!value.has_value() || *value < lo || *value > hi) {
+        return false;
+    }
+    out = static_cast<std::int32_t>(*value);
+    return true;
+}
+
+// task F.2.2: an OPTIONAL number in [lo, hi], never clamped; one that rounds to an infinity is a MISS.
+[[nodiscard]] bool optionalExposure(const JsonValue& root, float& out) {
+    const JsonValue* field = root.find(VIEWPORT_EXPOSURE_KEY);
+    if (field == nullptr) {
+        return true;
+    }
+    const std::optional<float> value = field->asF32();
+    if (!value.has_value() || !std::isfinite(*value) ||
+        !(*value >= render::MIN_EXPOSURE && *value <= render::MAX_EXPOSURE)) {
+        return false;
+    }
+    out = *value;
+    return true;
+}
+
+// task F.2.2: the eight viewport keys, in one place so parseEditorPrefs stays one condition.
+[[nodiscard]] bool readViewportOptions(const JsonValue& root, ViewportOptions& out) {
+    return optionalProjection(root, out.projection) &&
+           optionalIntegerInRange(root, VIEWPORT_FOV_DEGREES_KEY, VIEWPORT_FOV_MIN_DEGREES, VIEWPORT_FOV_MAX_DEGREES,
+                                  out.fovDegrees) &&
+           optionalTonemapCurve(root, out.tonemap.curve) && optionalExposure(root, out.tonemap.exposure) &&
+           optionalBool(root, VIEWPORT_GRID_KEY, out.grid) && optionalBool(root, VIEWPORT_GIZMOS_KEY, out.gizmos) &&
+           optionalBool(root, VIEWPORT_VIEW_AXIS_KEY, out.viewAxis) &&
+           optionalBool(root, VIEWPORT_STATS_KEY, out.stats);
+}
+
+// task F.2.2: the writer's spellings. No default: a new enumerator is a -Wswitch error. Count writes "aces", the curve
+// sanitizeTonemapParams maps it to: the document only ever holds sanitized params.
+[[nodiscard]] std::string_view projectionSpelling(ProjectionMode mode) noexcept {
+    switch (mode) {
+        case ProjectionMode::Perspective:
+            return PROJECTION_PERSPECTIVE;
+        case ProjectionMode::Orthographic:
+            return PROJECTION_ORTHOGRAPHIC;
+    }
+    return PROJECTION_PERSPECTIVE;
+}
+
+[[nodiscard]] std::string_view tonemapSpelling(render::TonemapOperator op) noexcept {
+    switch (op) {
+        case render::TonemapOperator::None:
+            return TONEMAP_NONE;
+        case render::TonemapOperator::Reinhard:
+            return TONEMAP_REINHARD;
+        case render::TonemapOperator::AcesApprox:
+        case render::TonemapOperator::Count:
+            break;
+    }
+    return TONEMAP_ACES;
+}
+
 }  // namespace
 
 std::optional<EditorPrefs> parseEditorPrefs(std::string_view text) {
@@ -110,7 +296,8 @@ std::optional<EditorPrefs> parseEditorPrefs(std::string_view text) {
         !optionalStepInRange(*root, SNAP_TRANSLATE_STEP_KEY, GizmoOperation::Translate, prefs.snapTranslateStep) ||
         !optionalStepInRange(*root, SNAP_ROTATE_STEP_DEGREES_KEY, GizmoOperation::Rotate,
                              prefs.snapRotateStepDegrees) ||
-        !optionalStepInRange(*root, SNAP_SCALE_STEP_KEY, GizmoOperation::Scale, prefs.snapScaleStep)) {
+        !optionalStepInRange(*root, SNAP_SCALE_STEP_KEY, GizmoOperation::Scale, prefs.snapScaleStep) ||
+        !readWindowPrefs(*root, prefs.window) || !readViewportOptions(*root, prefs.viewport)) {
         return std::nullopt;
     }
     return prefs;
@@ -134,6 +321,40 @@ std::string writeEditorPrefsText(const EditorPrefs& prefs) {
     writer.value(prefs.snapRotateStepDegrees);
     writer.key(SNAP_SCALE_STEP_KEY);
     writer.value(prefs.snapScaleStep);
+    // task F.2.1: the window keys, after them. A position or a size is written only when engaged, as a pair.
+    writer.key(WINDOW_FULL_SCREEN_KEY);
+    writer.value(prefs.window.fullScreen);
+    writer.key(WINDOW_MAXIMIZED_KEY);
+    writer.value(prefs.window.maximized);
+    if (prefs.window.position.has_value()) {
+        writer.key(WINDOW_X_KEY);
+        writer.value(static_cast<long long>(prefs.window.position->x));
+        writer.key(WINDOW_Y_KEY);
+        writer.value(static_cast<long long>(prefs.window.position->y));
+    }
+    if (prefs.window.size.has_value()) {
+        writer.key(WINDOW_WIDTH_KEY);
+        writer.value(static_cast<long long>(prefs.window.size->width));
+        writer.key(WINDOW_HEIGHT_KEY);
+        writer.value(static_cast<long long>(prefs.window.size->height));
+    }
+    // task F.2.2: the eight viewport keys, after them, always written, in this fixed order.
+    writer.key(VIEWPORT_PROJECTION_KEY);
+    writer.value(projectionSpelling(prefs.viewport.projection));
+    writer.key(VIEWPORT_FOV_DEGREES_KEY);
+    writer.value(static_cast<long long>(prefs.viewport.fovDegrees));
+    writer.key(VIEWPORT_TONEMAP_KEY);
+    writer.value(tonemapSpelling(prefs.viewport.tonemap.curve));
+    writer.key(VIEWPORT_EXPOSURE_KEY);
+    writer.value(prefs.viewport.tonemap.exposure);
+    writer.key(VIEWPORT_GRID_KEY);
+    writer.value(prefs.viewport.grid);
+    writer.key(VIEWPORT_GIZMOS_KEY);
+    writer.value(prefs.viewport.gizmos);
+    writer.key(VIEWPORT_VIEW_AXIS_KEY);
+    writer.value(prefs.viewport.viewAxis);
+    writer.key(VIEWPORT_STATS_KEY);
+    writer.value(prefs.viewport.stats);
     writer.endObject();
     std::string text = writer.str();
     text += '\n';  // exactly ONE trailing newline (the writer itself has none; parseJson accepts it)

@@ -3,7 +3,6 @@
 // the layout, its drop order, the press claim, the draw-call sum, the count abbreviation and every text (VO1-VO14) that
 // viewport_panel.cpp only measures and draws. The record at the bottom is what the panel DREW.
 #include <aero/core/math.hpp>               // Vec2
-#include <aero/editor/editor_camera.hpp>    // ProjectionMode
 #include <aero/editor/status_bar.hpp>       // FrameTimeReadout, frameReadoutText
 #include <aero/editor/view_axis_gizmo.hpp>  // ViewAxisPaintOrder, ViewAxisLine, VIEW_AXIS_MAX_LINES
 
@@ -24,12 +23,11 @@ struct HudRect {
     bool shown = false;
     friend constexpr bool operator==(const HudRect&, const HudRect&) = default;
 };
-// What the panel MEASURED, in points: the view chip, the stats card's content (its height is the layout's), the two
-// hint chips, the fly-speed chip; and what it knows.
+// What the panel MEASURED, in points: the stats card's content (its height is the layout's), the two hint chips, the
+// fly-speed chip; and what it knows.
 // T7: the camera inset's width is a quarter of the image's width (a power of two, so the product is exact).
 inline constexpr float CAMERA_PREVIEW_WIDTH_FRACTION = 0.25F;
 struct ViewportHudInputs {
-    Vec2 chipSize{};
     Vec2 statsContentSize{};
     std::array<Vec2, 2> hintSizes{};
     Vec2 flyChipSize{};
@@ -42,30 +40,30 @@ struct ViewportHudInputs {
     float cameraPreviewAspect = 0.0F;
 };
 struct ViewportHudLayout {
-    HudRect chip{};
     HudRect stats{};
     std::array<HudRect, 2> hints{};
     HudRect flyChip{};
     HudRect cameraPreview{};
     friend constexpr bool operator==(const ViewportHudLayout&, const ViewportHudLayout&) = default;
 };
-// Every rect hudInset x uiScale in from the image: the chip top-left, the stats card top-right, the hints (or, while
-// flying, the fly chip) bottom-left, hudGap apart. The stats card is sized by the LAYOUT -- width
+// Every rect hudInset x uiScale in from the image: the stats card top-right, the hints (or, while flying, the fly
+// chip) bottom-left, hudGap apart. The stats card is sized by the LAYOUT -- width
 // max(statsCardWidth x s, statsContentSize.x), height statsCardHeightDp(theme, statsRows) x s -- so it never moves
 // when a value changes width.
 // The camera inset (task F.1.5, D1): width clamp(imageWidth x CAMERA_PREVIEW_WIDTH_FRACTION, cameraPreviewMinWidth x s,
 // cameraPreviewMaxWidth x s), height width / cameraPreviewAspect, its bottom on the inset area's bottom edge, its right
 // edge hudGap x s left of viewAxisCircleRect, or on the inset area's right edge when that box is degenerate (the widget
 // is off, or the image is under 140 points). Its geometry is computed whatever `cameraPreview` says; it is SHOWN only
-// when wanted and kept by the test every rect takes, clear of the shown chip.
-// PRIORITY, which IS the drop order when the image shrinks: the chip is placed first, the inset next, the hints or the
-// fly chip after it, the stats card last; each of the last three also yields to a shown inset; a rect is shown only
+// when wanted and kept by the test every rect takes.
+// PRIORITY, which IS the drop order when the image shrinks: the inset is placed first, the hints or the fly chip next,
+// the stats card last, so the stats card is dropped first and the inset last; the hints, the fly chip and the stats
+// card also yield to a shown inset; a rect is shown only
 // when it fits inside the inset image and overlaps neither a SHOWN rect placed before it nor the view-axis widget's
 // circle (viewAxisCircleRect at the same scale, when the widget is visible -- the circle is drawn last, over the HUD).
 // A non-finite or empty image shows nothing; a bad scale is 1.
 [[nodiscard]] ViewportHudLayout viewportHudLayout(Vec2 imageMin, Vec2 imageMax, const ViewportHudInputs& inputs,
                                                   float uiScale) noexcept;
-// True when `point` lies in a SHOWN rect (the chip, the stats card, the hints, the fly chip, the camera inset),
+// True when `point` lies in a SHOWN rect (the stats card, the hints, the fly chip, the camera inset),
 // half-open (max excluded); a NaN point is owned by nothing. A FREE function: ViewportPanel calls it on the layout
 // latched at its last draw and gains no wrapper member (D9).
 [[nodiscard]] bool hudOwnsPoint(const ViewportHudLayout& layout, Vec2 point) noexcept;
@@ -105,13 +103,6 @@ struct ViewportDrawCounts {
 // a space before the unit. "184 k", "1.2 M", "18446744073 G". Overwrites `out`.
 void abbreviateCount(std::uint64_t value, std::string& out);
 
-// Moved from viewport_panel.cpp:64-65 (D1): the popover's combo and slider widths, in font units.
-inline constexpr float VIEW_OPTIONS_COMBO_FONT_MULTIPLE = 7.0F;
-inline constexpr float VIEW_OPTIONS_SLIDER_FONT_MULTIPLE = 10.0F;
-
-// "Perspective 60" AERO_GLYPH_DEGREE (the fov rounded to whole degrees), "Orthographic" whatever the fov, and
-// "Perspective" alone for a non-finite fov. Overwrites `out`.
-void viewChipLabel(ProjectionMode mode, float fovYRadians, std::string& out);
 // "fly 4.0 u/s"; a non-finite speed "fly -- u/s". Overwrites `out`.
 void flySpeedText(float unitsPerSecond, std::string& out);
 
@@ -140,9 +131,6 @@ struct ViewportHudRecord {
     Vec2 imageMax{};             // GetItemRectMax, likewise
     Vec2 imageAvail{};           // the size ImGui::Image was handed -- I327's cross-check against max - min
     ViewportHudLayout layout{};  // the rects as DRAWN: what the next frame's press claims read
-    std::string chipLabel;
-    std::string chipFontName;  // off the ImFont* the chip's text was drawn with
-    float chipFontSize = 0.0F;
     std::vector<ViewportStatsRow> statsRows;  // as drawn; empty when the card was not
     ViewportDrawCounts drawCounts{};          // the latch the drawn Draw-calls row consumed
     std::vector<std::string> hintTexts;       // as drawn: the two hints, or the fly chip's text
@@ -162,13 +150,9 @@ struct ViewportHudRecord {
     Vec2 cameraPreviewMax{};
     Vec2 cameraPreviewUvMax{};
     bool cameraPreviewDrawn = false;
-    // The View popover's window rect (GetWindowPos, + GetWindowSize) on a frame it is SHOWN. Zero while it is closed
-    // and on an opening's appearing frame, which ImGui hides and auto-fits from zero content (imgui.cpp:8098-8107).
-    Vec2 viewOptionsMin{};
-    Vec2 viewOptionsMax{};
 };
 // Opens one recorded frame: + 1 frame, the per-frame lists and texts cleared (capacity kept), every rect hidden, and
-// every view-axis widget field (rects, circle, painted steps and lines) and View popover field zeroed (each is
+// every view-axis widget field (rects, circle, painted steps and lines) and camera-inset field zeroed (each is
 // re-filled only on a frame it draws).
 void beginViewportHudRecordFrame(ViewportHudRecord& record) noexcept;
 

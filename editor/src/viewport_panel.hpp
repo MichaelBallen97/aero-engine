@@ -18,10 +18,12 @@
 #include <aero/editor/view_axis_gizmo.hpp>    // task E.1.3: the corner widget's layout, poses and snap
 #include <aero/editor/viewport_gizmos.hpp>    // task E.2.3: the icon/gizmo walk (carries viewport_icons.hpp)
 #include <aero/editor/viewport_hud.hpp>       // task E.6.3: the HUD's layout, counts, record (pure)
+#include <aero/editor/viewport_options.hpp>   // task F.2.2: the options as one value
 #include <aero/render/debug_draw.hpp>         // task E.1.1: the panel's own world-space line renderer
 #include <aero/render/post_process.hpp>       // task 3.6.3: the owned HDR target + the fullscreen resolve
 #include <aero/render/render_target.hpp>
 #include <aero/render/selection_outline.hpp>  // task E.1.4: the composite + SelectionOutlineParams
+#include <aero/render/tonemap.hpp>            // TonemapParams, held by value below
 #include <aero/scene/camera.hpp>              // task F.1.5: CameraFault, for the inset's warned-fault member
 #include <aero/scene_render/scene_renderer.hpp>
 
@@ -111,14 +113,22 @@ public:
     // task 4.7.1: the camera the last renderScene() drew through (Editor until a play frame finds a scene Camera).
     [[nodiscard]] ViewportRenderCamera lastRenderCamera() const noexcept { return lastRenderCameraValue; }
 
-    // Records EXACTLY what drawViewOptions' combo and slider record: a candidate value, SANITIZED on
-    // store. It exists because no tier in this tree can move an ImGui slider, so the clamp would
-    // otherwise be undrivable -- the requestViewMode / requestSearchQuery / requestKindFilter /
-    // requestSelectEntry family's fifth application. It calls the SAME sanitize the UI does, which is
-    // what makes it a real witness rather than a second policy.
+    // Stores a candidate tonemap value, SANITIZED on store. It exists because no tier in this tree can move an ImGui
+    // slider, so the clamp would otherwise be undrivable -- the requestViewMode / requestSearchQuery /
+    // requestKindFilter / requestSelectEntry family's fifth application. It calls the SAME sanitize the View menu
+    // does, which is what makes it a real witness rather than a second policy.
     void requestTonemapParams(const render::TonemapParams& params) noexcept {
-        tonemapParamsValue = render::sanitizeTonemapParams(params);
+        ViewportOptions next = viewportOptions();
+        next.tonemap = params;
+        applyViewportOptions(next);
     }
+
+    // task F.2.2: the viewport's options as ONE value. viewportOptions() reads the live state (the camera's projection
+    // and field of view, the tonemap, the four toggles); applyViewportOptions() is the one write path, and writes a
+    // field only when it differs from the live value, so an untouched field keeps its exact value (a field of view of
+    // 45.3 degrees stays 45.3 when only the grid changes). The six request* setters below are one-field calls of it.
+    [[nodiscard]] ViewportOptions viewportOptions() const noexcept;
+    void applyViewportOptions(const ViewportOptions& options) noexcept;
 
     // This panel's PostProcess, joining sceneForwardRenderer() / sceneAssetBindings() as a test seam.
     // NULL when the panel is Unavailable.
@@ -168,11 +178,15 @@ public:
     // introduces a per-user preferences file.
     [[nodiscard]] bool gridEnabled() const noexcept { return gridEnabledValue; }
 
-    // Records exactly what drawViewOptions' checkbox records. It exists because NO TIER IN THIS TREE
-    // CAN CLICK AN ImGui CHECKBOX, so without it the toggle is undrivable and its effect
-    // unassertable -- the requestViewMode / requestSearchQuery / requestKindFilter /
-    // requestSelectEntry / requestTonemapParams family's sixth application. I112 is what it buys.
-    void requestGridEnabled(bool enabled) noexcept { gridEnabledValue = enabled; }
+    // Stores the grid toggle, as the View menu's item does. It exists because NO TIER IN THIS TREE CAN CLICK AN
+    // ImGui MENU ITEM, so without it the toggle is undrivable and its effect unassertable -- the requestViewMode /
+    // requestSearchQuery / requestKindFilter / requestSelectEntry / requestTonemapParams family's sixth application.
+    // I112 is what it buys.
+    void requestGridEnabled(bool enabled) noexcept {
+        ViewportOptions next = viewportOptions();
+        next.grid = enabled;
+        applyViewportOptions(next);
+    }
 
     // ---- task E.2.3 -------------------------------------------------------------------------------
     // The gizmo toggle: ONE checkbox covering the light/camera ICONS and the selected light's GIZMO,
@@ -180,25 +194,14 @@ public:
     // the grid toggle's own rule, handed off to whichever task introduces a per-user preferences file.
     [[nodiscard]] bool gizmosEnabled() const noexcept { return gizmosEnabledValue; }
 
-    // Records exactly what drawViewOptions' checkbox records. It exists because NO TIER IN THIS TREE
-    // CAN CLICK AN ImGui CHECKBOX -- the requestGridEnabled family's tenth application. I128 is what
-    // it buys, and it is ALSO what keeps I108/I109/I112's magnitudes unrestated.
-    void requestGizmosEnabled(bool enabled) noexcept { gizmosEnabledValue = enabled; }
-
-    // ---- task E.2.4 -------------------------------------------------------------------------------
-    // The view-options popover: ONE button on the strip, the view chip, opening a popup that holds every
-    // control the row used to carry (Grid, Gizmos, the tonemap combo, the exposure slider) plus the two
-    // this task adds (Projection, View axis). `viewOptionsOpen()` reads the latch drawViewOptions
-    // writes from BeginPopup's OWN answer -- so it reports the LAST DRAWN frame, exactly as
-    // overlayRowMin/Max do. updateGizmo reads the same latch one step EARLIER next frame, which is the
-    // RIGHT frame: ImGui closes a popup at EndFrame, AFTER the draw walk, so on the dismissing click's
-    // frame the latch still says open -- which is exactly when ImGuizmo must be told.
-    // `requestViewOptionsOpen` opens (OpenPopup at the button site) or closes (CloseCurrentPopup inside
-    // the body) on the NEXT draw walk. It exists because NO TIER IN THIS TREE CAN CLICK A BUTTON --
-    // the requestTonemapParams / requestGridEnabled / requestGizmosEnabled family's ELEVENTH
-    // application. I138 is what it buys.
-    [[nodiscard]] bool viewOptionsOpen() const noexcept { return viewOptionsOpenValue; }
-    void requestViewOptionsOpen(bool open) noexcept { pendingViewOptionsOpen = open; }
+    // Stores the gizmo toggle, as the View menu's item does. It exists because NO TIER IN THIS TREE CAN CLICK AN
+    // ImGui MENU ITEM -- the requestGridEnabled family's tenth application. I128 is what it buys, and it is ALSO
+    // what keeps I108/I109/I112's magnitudes unrestated.
+    void requestGizmosEnabled(bool enabled) noexcept {
+        ViewportOptions next = viewportOptions();
+        next.gizmos = enabled;
+        applyViewportOptions(next);
+    }
 
     // The view-axis widget's visibility toggle -- E.1.3's own handoff, by name. Session state, default
     // ON, persisted NOWHERE: the grid toggle's rule, handed off unchanged to whichever task introduces
@@ -209,7 +212,11 @@ public:
     // (E.1.3's D16). A snap ALREADY IN FLIGHT is the camera's animation, not the widget's, and
     // continues. The family's TWELFTH application; I139 is what it buys.
     [[nodiscard]] bool viewAxisEnabled() const noexcept { return viewAxisEnabledValue; }
-    void requestViewAxisEnabled(bool enabled) noexcept { viewAxisEnabledValue = enabled; }
+    void requestViewAxisEnabled(bool enabled) noexcept {
+        ViewportOptions next = viewportOptions();
+        next.viewAxis = enabled;
+        applyViewportOptions(next);
+    }
 
     // ---- task E.1.3: the view-axis gizmo's seams --------------------------------------------------
     // The requestTonemapParams / requestGridEnabled family's eighth and ninth applications. No tier in
@@ -218,7 +225,11 @@ public:
     // click uses -- so the seam and a click are indistinguishable downstream (the pickAt / drop-drain
     // precedent above).
     void requestViewSnap(ViewAxis axis) noexcept { beginViewSnap(axis); }
-    void requestProjectionMode(ProjectionMode mode) noexcept { editorCamera.setProjectionMode(mode); }
+    void requestProjectionMode(ProjectionMode mode) noexcept {
+        ViewportOptions next = viewportOptions();
+        next.projection = mode;
+        applyViewportOptions(next);
+    }
     [[nodiscard]] bool viewSnapActive() const noexcept { return viewSnap.active(); }
     // task F.1.4: the layout and hover the last drawn frame painted from (the step that picks them wrote them, the
     // step that draws read them).
@@ -227,16 +238,16 @@ public:
     // task F.1.3: the latched camera gesture, the value the edit keys' gate (step 3b) reads.
     [[nodiscard]] CameraGesture cameraGesture() const noexcept { return gesture.gesture; }
 
-    // The widget's screen rect, as THIS frame's image rect implies it -- a PURE function, unlike
-    // overlayRowMin/Max below, which report what the LAST DRAWN frame recorded. Exposed so a test can
-    // check it is a real, non-degenerate square inside the image rather than trusting it was computed.
+    // The widget's screen rect, as THIS frame's image rect implies it -- a PURE function, unlike the HUD record,
+    // which reports what the LAST DRAWN frame recorded. Exposed so a test can check it is a real, non-degenerate
+    // square inside the image rather than trusting it was computed.
     // task E.6.3 (the code-review round): the half-extent rect; the press claim is its divider circle's
     // box, this rect grown by viewAxisCircleGap x the scale on every side (viewAxisCircleRect).
     [[nodiscard]] Vec2 viewAxisRectMin() const noexcept;
     [[nodiscard]] Vec2 viewAxisRectMax() const noexcept;
 
-    // ---- the overlay strip's claim on a click -----------------------------------------------------
-    // Does the interactive overlay row own a press at `pressPoints` (screen-space POINTS, the space
+    // ---- the overlay's claim on a click -----------------------------------------------------------
+    // Does the HUD or the view-axis widget own a press at `pressPoints` (screen-space POINTS, the space
     // io.MousePos is in)? updatePick's ARM step asks exactly this, and so can a test -- which is the
     // whole reason it is a named member rather than two lines inline.
     //
@@ -251,22 +262,14 @@ public:
     // was correct about the ITEM and irrelevant: it is the window's MoveId that goes active.
     //
     // A rect is deterministic and answers the question actually being asked -- "is this press on the
-    // strip" -- rather than a global that conflates a widget with the window background.
+    // overlay" -- rather than a global that conflates a widget with the window background.
     //
-    // task E.1.3: it now ORs a SECOND rect -- the view-axis widget's, through viewAxisOwnsPoint below
-    // -- and takes the image rect to compute it. That rect is PURE (viewAxisRect; since task E.6.3's
-    // code-review round, its divider circle's box viewAxisCircleRect), so unlike the row's it
-    // describes THIS frame and needs no staleness argument at all. Both arms go through one
-    // containsHalfOpen helper, which is what stops the second rect acquiring a subtly different
-    // containment rule. Its one production caller is updatePick, which already has both values.
+    // It is `hudOwnsPoint(latchedHudLayout, p)` -- the rects the LAST DRAWN frame laid out, so one frame old by
+    // construction -- ORed with the view-axis widget's, through viewAxisOwnsPoint below, which takes the image rect.
+    // That rect is PURE (viewAxisRect; since task E.6.3's code-review round, its divider circle's box
+    // viewAxisCircleRect), so unlike the HUD's it describes THIS frame and needs no staleness argument at all. Its
+    // one production caller is updatePick, which already has both values.
     [[nodiscard]] bool overlayOwnsPress(Vec2 pressPoints, Vec2 imageOrigin, Vec2 imageSize) const noexcept;
-
-    // The rect that decision reads, as the LAST DRAWN FRAME recorded it. Exposed so a test can check
-    // it is a REAL, non-degenerate rect inside the image rather than trusting that it was recorded --
-    // an empty rect would make overlayOwnsPress() answer false for everything and silently restore
-    // the defect this pair exists to fix.
-    [[nodiscard]] Vec2 overlayRowMin() const noexcept { return overlayRowTopLeft; }
-    [[nodiscard]] Vec2 overlayRowMax() const noexcept { return overlayRowBottomRight; }
 
     // The ImGui-visible OUTPUT target, as a READ-ONLY seam beside postProcess(). It exists so
     // "nothing depth-tests into this target any more" is an assertable RUNTIME fact rather than a
@@ -328,14 +331,14 @@ public:
     // EditorApp's ONE FrameTimeReadout, re-handed every tick (setToolState's shape, the same dangling argument): the
     // stats card's Frame row is its SECOND consumer, never a second readout. NULL draws "-- ms".
     void setFrameReadout(const FrameTimeReadout* readout) noexcept { frameReadoutPtr = readout; }
-    // Session state, default ON. A request lives ONE tick: the next draw applies it, exactly as the checkbox would,
-    // only while the view chip -- the popover's only door, so the gate the Stats checkbox has -- is laid out and no
-    // modal is up, and drops it otherwise; EditorApp calls expireStatsVisible() after drawShellUi, so a tick the panel
-    // did not draw drops it too (I338).
+    // The stats card's toggle, default ON: a one-field applyViewportOptions call, like its five siblings.
     [[nodiscard]] bool statsVisible() const noexcept { return statsVisibleValue; }
-    void requestStatsVisible(bool visible) noexcept { pendingStatsVisible = visible; }
-    void expireStatsVisible() noexcept { pendingStatsVisible.reset(); }
-    // What the last onDraw DREW: the image rect, every HUD rect, the chip, the stats rows, the counts, the widget.
+    void requestStatsVisible(bool visible) noexcept {
+        ViewportOptions next = viewportOptions();
+        next.stats = visible;
+        applyViewportOptions(next);
+    }
+    // What the last onDraw DREW: the image rect, every HUD rect, the stats rows, the counts, the widget.
     [[nodiscard]] const ViewportHudRecord& hudRecord() const noexcept { return hudRecordValue; }
 
     // ---- task F.1.5: the camera inset's test seams --------------------------------------------------------------
@@ -401,14 +404,8 @@ private:
     // exactly what a second hand-written comparison would eventually do.
     [[nodiscard]] bool viewAxisOwnsPoint(Vec2 pointPoints, Vec2 imageOrigin, Vec2 imageSize) const noexcept;
 
-    // task E.2.4: the view chip (the `View` button until task E.6.3) and its popup. The CHIP's rect max is what
-    // step 9b records; the popup's contents are D10's two groups -- Display (Projection, Tonemap, Exposure) above
-    // Overlays (Grid, Gizmos, View axis; task E.6.3 adds Stats). Since task E.6.2 it is the strip's ONLY control
-    // -- the toolbar took the gizmo bar -- and it opens no disabled scope, so every control stays live with nothing
-    // selected.
-    void drawViewOptions();
     // task E.6.3 (D9): lays the HUD out from the RECORDED image rect, latches it for the next frame's press claims,
-    // draws the stats card and the hints / fly chip, and leaves the cursor at the view chip's laid-out min.
+    // and draws the stats card and the hints / fly chip.
     void drawHud(const PanelContext& context, Vec2 imageMin, Vec2 imageMax, rhi::Extent2D extent);
     // task F.1.5: renders the camera inset's frame, ahead of the main view's counters so every per-frame publication
     // stays the main view's (C.4). Re-reads the primary's Camera: a Remove Component pushed later in the walk can take
@@ -493,13 +490,8 @@ private:
     // Member/accessor collision rule: the MEMBER takes the distinct name (budgetValue/budget(),
     // tonemapParamsValue/tonemapParams(), the RenderTarget precedent).
     bool gridEnabledValue = true;
-    bool gizmosEnabledValue = true;     // task E.2.3, the same session-state rule
-    bool viewAxisEnabledValue = true;   // task E.2.4, the grid toggle's session-state rule
-    bool viewOptionsOpenValue = false;  // LAST DRAWN frame's BeginPopup answer
-    // The seam's channel: THREE states -- no request / open / close -- in one member, consumed
-    // unconditionally after the popup so a stale request cannot fire on a later frame. Two bools would
-    // make "both set" representable and would need a documented precedence.
-    std::optional<bool> pendingViewOptionsOpen;
+    bool gizmosEnabledValue = true;    // task E.2.3, the same session-state rule
+    bool viewAxisEnabledValue = true;  // task E.2.4, the grid toggle's session-state rule
     Status status = Status::Uninitialized;
     const char* unavailableReason = nullptr;                   // string literal; shown in-panel when Unavailable
     bool renderRequested = false;                              // set by onDraw, consumed by renderScene
@@ -541,39 +533,20 @@ private:
     std::optional<GizmoSpace> lastManipulateSpaceValue;
     std::optional<Vec3> lastManipulateSnapValue;
 
-    // The interactive overlay row's screen rect in POINTS -- the view chip's -- written at onDraw's step 9b and
-    // read by overlayOwnsPress() on the NEXT frame's step 8b. ONE FRAME OLD BY CONSTRUCTION. Since task E.6.3 the
-    // chip sits at the recorded image rect's top-left, hudInset in (viewportHudLayout), so the rect moves when the
-    // dock does, changes width when the chip's label does (a projection toggle: "Perspective 60" <-> "Orthographic",
-    // made in the popover after drawHud has drawn), and collapses to empty on a frame whose layout dropped the chip;
-    // a one-frame-old rect across such a change can own or miss one press at the old extent. hudOwnsPoint claims the
-    // same chip rect from latchedHudLayout under the same argument. Empty until the first frame that reaches step
-    // 9b, and an empty rect owns nothing.
-    Vec2 overlayRowTopLeft{};
-    Vec2 overlayRowBottomRight{};
-    // task E.2.4: the view chip's screen rect max (the `View` BUTTON's until task E.6.3), captured BEFORE the
-    // popup. Step 9b records the interactive row from THIS rather than from ImGui's last-item rect, so the recorded
-    // row cannot move when the popover opens -- and it does not rest on ImGui restoring the parent's last item at
-    // EndPopup, which the pinned tree does do (imgui.cpp:8848). Step 9b's comment carries the measurement; I138 pins
-    // the rect equal open and closed as a regression guard.
-    Vec2 viewOptionsButtonMax{};
-
     // ---- task E.6.3 (D9) --------------------------------------------------------------------------------------
     const FrameTimeReadout* frameReadoutPtr = nullptr;  // EditorApp's, re-handed every tick; never owned
     bool statsVisibleValue = true;                      // session state -- the grid toggle's rule
-    std::optional<bool> pendingStatsVisible;            // requestStatsVisible's, drained under the checkbox's gate
     // The LAST DRAWN frame's HUD rects, in SCREEN points: overlayOwnsPress and updateGizmo read these one frame
-    // later, the row rect's own staleness argument (the pick's arm runs before this frame's HUD is submitted).
+    // later (the pick's arm runs before this frame's HUD is submitted), so a press at the old extent can own or miss
+    // one click after the dock moves.
     ViewportHudLayout latchedHudLayout{};
-    ViewportDrawCounts latchedDrawCounts{};  // renderScene's, read by the NEXT draw walk's stats card
-    std::size_t latchedTriangles = 0;        // likewise
-    Vec2 viewOptionsPopoverSize{};           // the popover's last SHOWN size, for its clamp (zero until one shows)
-    ViewportHudRecord hudRecordValue;        // hudRecord()'s member (the collision rule)
-    std::string chipLabelScratch;            // per-frame scratch
-    std::string flyTextScratch;              // per-frame scratch
+    ViewportDrawCounts latchedDrawCounts{};          // renderScene's, read by the NEXT draw walk's stats card
+    std::size_t latchedTriangles = 0;                // likewise
+    ViewportHudRecord hudRecordValue;                // hudRecord()'s member (the collision rule)
+    std::string flyTextScratch;                      // per-frame scratch
     std::vector<ViewportStatsRow> statsRowsScratch;  // per-frame scratch, capacity reused
 
-    // Task E.1.3. UNLIKE overlayRowTopLeft/BottomRight above, these two are written at step 8b'''' and
+    // Task E.1.3. UNLIKE latchedHudLayout above, these two are written at step 8b'''' and
     // read at step 9x IN THE SAME FRAME -- there is no staleness argument to make, because the layout
     // the click was tested against IS the layout that draws. `viewSnap` is the only state here that
     // spans frames, and a camera gesture, an F-focus or a retarget all cancel it.

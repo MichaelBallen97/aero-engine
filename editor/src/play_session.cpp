@@ -123,6 +123,19 @@ bool isPlayChordKey(const platform::KeyData& key, HostOs os) noexcept {
     return key.code == platform::Key::P && command;
 }
 
+bool isFullScreenChordKey(const platform::KeyData& key, HostOs os) noexcept {
+    switch (os) {  // NO default: a fourth host is a clang-diagnostic-switch failure on the lint lane
+        case HostOs::MacOs:
+            return key.code == platform::Key::F && key.mods.ctrl() && key.mods.gui() && !key.mods.shift() &&
+                   !key.mods.alt();
+        case HostOs::Windows:
+        case HostOs::Linux:
+            return key.code == platform::Key::F11 && !key.mods.ctrl() && !key.mods.gui() && !key.mods.shift() &&
+                   !key.mods.alt();
+    }
+    return false;
+}
+
 PlayTransition PlaySession::apply(PlayControl control) noexcept {
     const PlayMode before = modeValue;
     const PlayMode after = nextPlayMode(before, control);
@@ -260,7 +273,7 @@ void PlaySession::feed(const platform::Event& event, const GameImageRect& image,
     platform::Event moved = event;
     switch (event.type) {
         case EventType::KeyDown:
-            if (!isPlayChordKey(event.key, os)) {
+            if (!isPlayChordKey(event.key, os) && !isFullScreenChordKey(event.key, os)) {
                 game.process(event);
             }
             break;
@@ -313,6 +326,10 @@ void PlaySession::feed(const platform::Event& event, const GameImageRect& image,
         case EventType::WindowFocusLost:
         case EventType::WindowMinimized:
         case EventType::WindowRestored:
+        case EventType::WindowMoved:
+        case EventType::WindowMaximized:
+        case EventType::WindowEnteredFullScreen:
+        case EventType::WindowLeftFullScreen:
         case EventType::GamepadConnected:
         case EventType::GamepadDisconnected:
             break;  // a window event would clear held state with no edge (A5); the pads were handled above

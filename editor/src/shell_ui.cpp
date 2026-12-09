@@ -5,6 +5,8 @@
 
 #include <aero/editor/command_stack.hpp>
 #include <aero/editor/edit_actions.hpp>
+#include <aero/editor/editor_camera.hpp>  // ProjectionMode
+#include <aero/editor/editor_glyphs.hpp>  // AERO_GLYPH_DEGREE
 #include <aero/editor/panel.hpp>
 #include <aero/editor/project_settings.hpp>
 #include <aero/editor/scene_session.hpp>
@@ -12,6 +14,7 @@
                                           // context.selection.empty(), and panel_context.hpp only
                                           // FORWARD-DECLARES Selection. PUBLIC and ImGui-free.
 #include <aero/editor/shortcut_hint.hpp>  // task E.6.2: chordHint + currentHostOs -- every menu hint's ONE spelling
+#include <aero/render/tonemap.hpp>        // task F.2.2: TONEMAP_OPERATOR_COUNT, MIN/MAX_EXPOSURE
 
 #include "create_menu_ui.hpp"   // tasks E.5.2, E.6.1: drawCreateMenuItems, drawCreateKindItem
 #include "project_ui.hpp"       // task 2.6.1: drawWelcomeWindow / drawNewProjectModal
@@ -54,6 +57,58 @@ constexpr ImGuiInputFlags FILE_SHORTCUT_FLAGS = ImGuiInputFlags_RouteGlobal;
 void ioTooltip(bool available) {
     if (!available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("Scene I/O needs AERO_REFLECT_TOOLS");
+    }
+}
+
+// task F.2.2: View > Viewport. It edits state.viewportOptions (EditorApp's snapshot, taken before the draw) in draw
+// order, so Field of View reads the projection the radios above it left; EditorApp applies the copy after the draw.
+void drawViewportOptionsMenu(ShellUiState& state) {
+    ViewportOptions& options = state.viewportOptions;
+    bool edited = false;
+    if (ImGui::MenuItem("Perspective", nullptr, options.projection == ProjectionMode::Perspective)) {
+        options.projection = ProjectionMode::Perspective;
+        edited = true;
+    }
+    if (ImGui::MenuItem("Orthographic", nullptr, options.projection == ProjectionMode::Orthographic)) {
+        options.projection = ProjectionMode::Orthographic;
+        edited = true;
+    }
+    const bool ortho = options.projection == ProjectionMode::Orthographic;
+    ImGui::BeginDisabled(ortho);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * VIEW_OPTIONS_SLIDER_FONT_MULTIPLE);
+    const bool fovMoved =
+        ImGui::SliderInt("Field of View", &options.fovDegrees, VIEWPORT_FOV_MIN_DEGREES, VIEWPORT_FOV_MAX_DEGREES,
+                         "%d" AERO_GLYPH_DEGREE, ImGuiSliderFlags_AlwaysClamp);
+    state.viewportSliderActive |= ImGui::IsItemActive();
+    ImGui::EndDisabled();
+    edited = edited || fovMoved;
+    if (ortho && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("Field of View applies to Perspective");
+    }
+    ImGui::Separator();
+    if (ImGui::BeginMenu("Tonemap")) {  // EndMenu only when this returned true
+        for (std::size_t i = 0; i < render::TONEMAP_OPERATOR_COUNT; ++i) {
+            const auto candidate = static_cast<render::TonemapOperator>(i);
+            if (ImGui::MenuItem(tonemapOperatorMenuLabel(candidate), nullptr, candidate == options.tonemap.curve)) {
+                options.tonemap.curve = candidate;
+                edited = true;
+            }
+        }
+        ImGui::EndMenu();
+    }
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * VIEW_OPTIONS_SLIDER_FONT_MULTIPLE);
+    const bool exposureMoved =
+        ImGui::SliderFloat("Exposure", &options.tonemap.exposure, render::MIN_EXPOSURE, render::MAX_EXPOSURE, "%.3f",
+                           ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+    state.viewportSliderActive |= ImGui::IsItemActive();
+    edited = edited || exposureMoved;
+    ImGui::Separator();
+    edited = ImGui::MenuItem("Grid", nullptr, &options.grid) || edited;
+    edited = ImGui::MenuItem("Gizmos", nullptr, &options.gizmos) || edited;
+    edited = ImGui::MenuItem("View Axis", nullptr, &options.viewAxis) || edited;
+    edited = ImGui::MenuItem("Stats", nullptr, &options.stats) || edited;
+    if (edited) {
+        state.viewportOptionsEdited = true;
     }
 }
 
@@ -114,6 +169,13 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_P, FILE_SHORTCUT_FLAGS)) {
         state.playChord = PlayChord::Step;
     }
+    // task F.2.1 (C10): View > Full Screen's chord where the app owns it. macOS's own Ctrl+Cmd+F belongs to SDL's menu
+    // item, so it is not bound here. No modal term: full screen touches no document, and the chord works under a
+    // modal on macOS too, so the two hosts behave alike.
+    if (state.windowManaged && fullScreenChordBound(currentHostOs()) &&
+        ImGui::Shortcut(ImGuiKey_F11, FILE_SHORTCUT_FLAGS)) {
+        state.fullScreenToggle = true;
+    }
 
     // The three I/O chords additionally require sceneIoAvailable() (D18/AC-6) -- New Scene does not,
     // because it needs no serialization at all.
@@ -137,6 +199,17 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
     const bool noModal = ImGui::GetTopMostPopupModal() == nullptr;
     if (state.editActionRequest.has_value() && canEditSelection && noModal) {
         state.editAction = state.editActionRequest;
+    }
+    // task F.2.1: View > Full Screen's request seam, outside BeginMenu("View") for the same reason, and obeying the
+    // item's predicate and an open modal.
+    if (state.fullScreenRequested && state.windowManaged && noModal) {
+        state.fullScreenToggle = true;
+    }
+    // task F.2.2: View > Viewport's request seam, on its own line for the same reason, obeying the submenu's
+    // availability and an open modal. A refused request is dropped; it is never held to a later tick.
+    if (state.viewportOptionsRequest.has_value() && state.viewportOptionsAvailable && noModal) {
+        state.viewportOptions = resolveViewportOptionsRequest(state.viewportOptions, *state.viewportOptionsRequest);
+        state.viewportOptionsEdited = true;
     }
     if (!ImGui::BeginMainMenuBar()) {
         return;  // F7: End only when Begin returned true
@@ -294,6 +367,13 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
             }
         }
         ImGui::Separator();
+        // The panel item above is also "Viewport": the suffix gives this submenu an ImGui ID of its own, so hovering
+        // one neither opens nor flags the other. EndMenu only when this returned true.
+        if (ImGui::BeginMenu("Viewport##viewportOptions", state.viewportOptionsAvailable)) {
+            drawViewportOptionsMenu(state);
+            ImGui::EndMenu();
+        }
+        ImGui::Separator();
         // task E.3.2 (D11). The LABEL says what the behaviour DOES -- focus follows the selection --
         // which is the INVERSE reading of the task's own name ("selection-follows-focus router").
         // Recorded here so nobody "corrects" one to match the other: the task number and title are
@@ -312,6 +392,11 @@ void drawMenuBar(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
         ImGui::Separator();
         if (ImGui::MenuItem("Reset Layout")) {
             state.applyDefaultLayout = true;
+        }
+        ImGui::Separator();
+        const std::string fullScreenHint = fullScreenChordHint(host);
+        if (ImGui::MenuItem("Full Screen", fullScreenHint.c_str(), state.windowFullScreen, state.windowManaged)) {
+            state.fullScreenToggle = true;
         }
         ImGui::EndMenu();
     }
@@ -876,7 +961,7 @@ void drawShellUi(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
             // never evaluates g.CurrentWindow->GetID(str_id) (imgui.cpp:12887). A real string id with
             // AnyPopupLevel IM_ASSERTs (:12889) and would abort the Debug lanes. Covers a menu left
             // open in the menu bar -- an open BeginMenu popup persists in g.OpenPopupStack across
-            // frames -- and E.2.4's View popover alike.
+            // frames -- and a View-menu submenu alike.
             //
             // ...OR THE KEYBOARD IS STILL IN A POPUP WINDOW THAT HAS ALREADY CLOSED (the E.3.2 keyboard
             // fix, measured on row 8 of its validation pass). A menu item's click closes its popup, so on

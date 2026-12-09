@@ -43,6 +43,9 @@ inline constexpr float PLAY_STEP_SECONDS = 1.0F / 60.0F;  // D6; the C++ mini-ga
 [[nodiscard]] bool gameHasFocus(PlayMode mode, bool viewportHoldsKeyboard, bool windowFocused) noexcept;
 // A key-down of P carrying the host's command modifier: a play chord, never the game's (D8).
 [[nodiscard]] bool isPlayChordKey(const platform::KeyData& key, HostOs os) noexcept;
+// task F.2.1: a key-down of the host's full-screen chord -- Ctrl+Cmd+F on macOS (F with the Control and GUI modifiers
+// and neither Shift nor Alt), F11 with no modifier elsewhere. The window's, never the game's.
+[[nodiscard]] bool isFullScreenChordKey(const platform::KeyData& key, HostOs os) noexcept;
 
 struct GameFrame {
     bool runs = false;

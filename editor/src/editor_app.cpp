@@ -369,7 +369,12 @@ std::optional<EditorApp> EditorApp::create(rhi::Device& device, platform::Window
     }
 
     EditorApp app(std::move(*layer), ctx, config);
-    app.window = &window;                                   // task 2.5.1, F14/A19
+    app.window = &window;  // task 2.5.1, F14/A19
+    if (config.managedWindow.has_value()) {
+        // task F.2.1 (C1, A13): the minimum needs the UI scale, which exists once the layer does.
+        app.windowTracker.emplace(*config.managedWindow);
+        app.applyWindowMinimum();
+    }
     app.dialogChannel = std::make_shared<DialogChannel>();  // never null on a LIVE app
     // task 3.1.5: the loader holds the device and nothing else that outlives a call -- no GPU object,
     // by design (§0.26), which is what makes its position in the teardown order a non-question. The
@@ -449,6 +454,7 @@ std::optional<EditorApp> EditorApp::create(rhi::Device& device, platform::Window
             // launch. The wording mirrors the tool-preferences WARN at :1834.
             AERO_LOG_WARN("editor: preferences '{}' are corrupt or unsupported; using defaults", app.editorPrefsPath);
         }
+        app.editorPrefsDocument = prefs;  // task F.2.1 (C8): kept past the read, so a write keeps its other keys
         app.contextRouter.setEnabled(prefs.focusFollowsSelection);
         // task E.6.2 (D7): the snap toggle and steps -- the file's, or EditorPrefs{}'s when it is missing or refused,
         // which are GIZMO_SNAP_*. The app's own write of the tool state; the toolbar and the keys are the others.
@@ -494,6 +500,9 @@ std::optional<EditorApp> EditorApp::create(rhi::Device& device, platform::Window
         app.inspectorPanel->setAssetPicker(app.assetPicker.get());
         app.inspectorPanel->setThumbnails(app.thumbnails.get());
         app.viewportPanel = app.registry.emplace<ViewportPanel>(device);  // task 2.2.3 -- was a PlaceholderPanel
+        // task F.2.2: restore the remembered options. The document was read above (before any panel existed), and a
+        // run with no file holds the defaults, which this leaves as they are.
+        app.viewportPanel->applyViewportOptions(app.editorPrefsDocument.viewport);
         // task 2.2.5 -- was a PlaceholderPanel. logScope is engaged exactly when this branch runs (both
         // guards read the same const config field), but the has_value() test is NOT defensive
         // programming: bugprone-unchecked-optional-access is --warnings-as-errors on the Linux Debug lane
@@ -553,6 +562,44 @@ std::optional<EditorApp> EditorApp::create(rhi::Device& device, platform::Window
     AERO_LOG_INFO("editor: shell ready ({} panels, {} entities, layout: {})", app.registry.count(),
                   app.sceneWorld.entityCount(), app.applyDefaultLayout ? "default" : "restored");
     return app;
+}
+
+void EditorApp::flushEditorPrefs() {
+    // The old top-of-tick body, with two changes (task F.2.1). It starts from the document last read or written
+    // rather than from a fresh EditorPrefs, so a key this app does not own is written as it was read (C8); and the
+    // document is replaced whether or not the write held, so a read-only file costs one WARN per change and not one
+    // per frame (E.4.1's rule 4). An EMPTY editorPrefsPath means this instance does not persist preferences (D14).
+    EditorPrefs prefs = editorPrefsDocument;
+    prefs.focusFollowsSelection = contextRouter.enabled();
+    prefs.snapEnabled = transformTools.snap.enabled;
+    prefs.snapTranslateStep = transformTools.snap.translateStep;
+    prefs.snapRotateStepDegrees = transformTools.snap.rotateStepDegrees;
+    prefs.snapScaleStep = transformTools.snap.scaleStep;
+    if (windowTracker.has_value()) {
+        prefs.window = windowTracker->prefs();  // task F.2.1: an unmanaged app keeps the document's window keys
+    }
+    // task F.2.2: a write for another key during a slider drag keeps the last committed options, so a slider is written
+    // only when its edit ends (docs/09 section 8.5).
+    prefs.viewport = (viewportPanel != nullptr && !viewportSliderHeld) ? viewportPanel->viewportOptions()
+                                                                       : editorPrefsDocument.viewport;
+    if (!editorPrefsPath.empty()) {
+        if (const std::string reason = writeEditorPrefs(editorPrefsPath, prefs); !reason.empty()) {
+            AERO_LOG_WARN("editor: could not write preferences '{}' -- {}", editorPrefsPath, reason);
+        } else {
+            ++editorPrefsWrites;  // task E.6.2: SUCCESSFUL writes only -- an assertion about the disk
+        }
+    }
+    editorPrefsDocument = prefs;
+}
+
+void EditorApp::applyWindowMinimum() {
+    if (!windowTracker.has_value()) {
+        return;
+    }
+    const platform::WindowSize size =
+        managedMinimumWindowSize(layer.uiScale(), windowTracker->windowedRect(), ctx->displays());
+    window->setMinimumSize(size.width, size.height);
+    windowMinimumScale = layer.uiScale();
 }
 
 void EditorApp::persistProjectState() {
@@ -743,6 +790,13 @@ void EditorApp::restoreAfterPlay() {
 }
 
 void EditorApp::handleEvent(const platform::Event& ev) {
+    if (windowTracker.has_value()) {
+        // task F.2.1: polled and injected events both pass through here. Only windowPrefsWriteDue decides a write.
+        windowTracker->observe(ev);
+        if (windowPrefsWriteDue(windowTracker->prefs(), editorPrefsDocument.window, false)) {
+            editorPrefsDirty = true;
+        }
+    }
     switch (ev.type) {
         case platform::EventType::Quit:
         case platform::EventType::WindowClose:
@@ -1419,18 +1473,7 @@ bool EditorApp::tick() {
     // instance does not re-attempt a write it will never perform.
     if (editorPrefsDirty) {
         editorPrefsDirty = false;
-        if (!editorPrefsPath.empty()) {
-            const EditorPrefs prefs{.focusFollowsSelection = contextRouter.enabled(),
-                                    .snapEnabled = transformTools.snap.enabled,
-                                    .snapTranslateStep = transformTools.snap.translateStep,
-                                    .snapRotateStepDegrees = transformTools.snap.rotateStepDegrees,
-                                    .snapScaleStep = transformTools.snap.scaleStep};
-            if (const std::string reason = writeEditorPrefs(editorPrefsPath, prefs); !reason.empty()) {
-                AERO_LOG_WARN("editor: could not write preferences '{}' -- {}", editorPrefsPath, reason);
-            } else {
-                ++editorPrefsWrites;  // task E.6.2: SUCCESSFUL writes only -- an assertion about the disk
-            }
-        }
+        flushEditorPrefs();
     }
 
     // task E.6.2 (D3): the Viewport's pointer to THE transform-tool state, re-handed EVERY tick -- never once in
@@ -1463,6 +1506,9 @@ bool EditorApp::tick() {
         pendingEditAction.reset();
     }
     layer.beginFrame();
+    if (windowTracker.has_value() && layer.uiScale() != windowMinimumScale) {
+        applyWindowMinimum();  // the scale is re-resolved every frame; both sides come out of the same quantiser
+    }
     ShellUiState ui{.applyDefaultLayout = applyDefaultLayout,
                     .placeUnplacedPanels = placeUnplacedPanels,
                     .bottomDockFraction = bottomDockFraction,  // task E.6.3 (round 4): create()'s resolved value
@@ -1487,7 +1533,13 @@ bool EditorApp::tick() {
                     .playMode = playSessionValue.mode(),
                     .playAvailability = playAvailability(project.isOpen(), project.manifest().language),
                     .playControlRequest = pendingPlayControl,
-                    .editActionRequest = pendingEditAction};
+                    .editActionRequest = pendingEditAction,
+                    .windowManaged = windowTracker.has_value(),
+                    .windowFullScreen = window->fullScreen(),
+                    .fullScreenRequested = pendingFullScreenToggle,
+                    .viewportOptionsAvailable = viewportPanel != nullptr,
+                    .viewportOptions = viewportPanel != nullptr ? viewportPanel->viewportOptions() : ViewportOptions{},
+                    .viewportOptionsRequest = pendingViewportOptions};
     // Consumed: a request never survives the tick that carried it. Unlike applyDefaultLayout below,
     // these are NOT read back out of `ui` -- drawShellUi clears them as it applies them, and reading
     // them back would re-arm the request every frame (task 2.4.1).
@@ -1503,6 +1555,8 @@ bool EditorApp::tick() {
     pendingToolbarUndo = false;
     pendingPlayControl.reset();
     pendingEditAction.reset();
+    pendingFullScreenToggle = false;
+    pendingViewportOptions.reset();
     // rebuilt per frame (D7); deltaSeconds is this frame's SPIKE-CLAMPED delta (task 2.3.1);
     // commandStack is the editor's ONE undo history (task 2.4.1 D7); rootOrder is the editor's ONE
     // display order among root entities (task 2.4.2 D10); project is the open project (task 2.6.2
@@ -1543,6 +1597,24 @@ bool EditorApp::tick() {
     pendingNewProjectAnswer = NewProjectAnswer::None;  // task E.6.4 (D27): a request dies with the tick that carried it
     pendingPlayRecoveryAnswer = PlayRecoveryAnswer::None;  // task 4.7.3: the same
     drawShellUi(registry, panelContext, ui, fileMenu);     // menu bar -> dockspace -> panels
+    // task F.2.2: the menu's edit (or the request's) reaches the panel one frame after the draw, the routing toggle's
+    // precedent. Then the persistence rule: ANY difference between the live options and the document is a change to
+    // write, whoever made it -- the menu, the view-axis badge, F's camera reset, a test setter -- except while a menu
+    // slider is held, so a drag writes once, when it ends, and never per frame.
+    if (viewportPanel != nullptr && ui.viewportOptionsEdited) {
+        viewportPanel->applyViewportOptions(ui.viewportOptions);
+    }
+    viewportSliderHeld = ui.viewportSliderActive;
+    if (viewportPanel != nullptr && !viewportSliderHeld &&
+        viewportPanel->viewportOptions() != editorPrefsDocument.viewport) {
+        editorPrefsDirty = true;
+    }
+    // task F.2.1: View > Full Screen, F11 or the request. The target is SDL's flag, never the tracker's: a request that
+    // agrees with a transition already running is folded into it, so a duplicate can never toggle twice.
+    if (ui.fullScreenToggle && windowTracker.has_value()) {
+        window->setFullScreen(!window->fullScreen());
+        ++fullScreenToggles;
+    }
     // task F.1.3 (D3): Edit > Duplicate's primary copy, revealed with the search kept. First, because the drain ran
     // before the panels drew: a viewport reveal from the same frame, written later, replaces it.
     if (hierarchyPanel != nullptr && ui.editReveal.valid()) {
@@ -1593,9 +1665,6 @@ bool EditorApp::tick() {
     }
     if (assetBrowserPanel != nullptr) {
         assetBrowserPanel->expireNavigate();
-    }
-    if (viewportPanel != nullptr) {
-        viewportPanel->expireStatsVisible();
     }
     if (consolePanel != nullptr) {
         consolePanel->expireLogScrollX();
@@ -1769,6 +1838,18 @@ bool EditorApp::tick() {
         // File > Exit / Ctrl+Q / the window [X] -- all AFTER the guard said yes (task 2.5.1 D1). This
         // frame still completed, so Render stays balanced (AC-28).
         running = false;
+    }
+    // task F.2.1 (A11): the end-of-tick slot's second tenant. A change made in the quitting tick has no next tick to
+    // flush it at the top of, so it is written here. It extends the slot rather than twinning it.
+    if (!running) {
+        if (windowTracker.has_value() &&
+            windowPrefsWriteDue(windowTracker->prefs(), editorPrefsDocument.window, true)) {
+            editorPrefsDirty = true;  // C6: the rect is written at quit, never per move
+        }
+        if (editorPrefsDirty) {
+            editorPrefsDirty = false;
+            flushEditorPrefs();
+        }
     }
     AERO_PROFILE_FRAME_MARK;
 

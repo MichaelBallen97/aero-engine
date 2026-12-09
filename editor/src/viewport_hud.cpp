@@ -1,5 +1,5 @@
 // Aero Engine -- the Viewport's HUD as values (task E.6.3, spec D9). PURE: see viewport_hud.hpp.
-#include <aero/editor/editor_glyphs.hpp>  // AERO_GLYPH_DEGREE, _EM_DASH, _MULTIPLY, _MIDDLE_DOT
+#include <aero/editor/editor_glyphs.hpp>  // AERO_GLYPH_EM_DASH, _MULTIPLY, _MIDDLE_DOT
 #include <aero/editor/editor_theme.hpp>
 #include <aero/editor/view_axis_gizmo.hpp>  // viewAxisRect, VIEW_AXIS_HALF_EXTENT_POINTS
 #include <aero/editor/viewport_hud.hpp>
@@ -10,7 +10,6 @@
 #include <cstdio>
 #include <initializer_list>
 #include <limits>
-#include <numbers>
 
 namespace engine::editor {
 
@@ -64,13 +63,8 @@ ViewportHudLayout viewportHudLayout(Vec2 imageMin, Vec2 imageMax, const Viewport
         return nonEmpty(r) && inside(r, areaMin, areaMax) && !overlaps(r, axisMin, axisMax);
     };
 
-    // 1. The view chip, top-left: the only control, kept longest.
-    const Vec2 chip = usableSize(inputs.chipSize);
-    out.chip = HudRect{areaMin, Vec2{areaMin.x + chip.x, areaMin.y + chip.y}, false};
-    out.chip.shown = keep(out.chip);
-
-    // 1b. The camera inset (task F.1.5, D1): bottom edge, left of the widget's claimed square; after the chip,
-    //     before everything else.
+    // 1. The camera inset (task F.1.5, D1): bottom edge, left of the widget's claimed square; placed first, so it is
+    //    dropped last.
     const float imageWidth = imageMax.x - imageMin.x;  // finite and positive: `usable` above
     const float insetWidth =
         std::clamp(imageWidth * CAMERA_PREVIEW_WIDTH_FRACTION, EDITOR_THEME.panels.cameraPreviewMinWidth * s,
@@ -80,22 +74,19 @@ ViewportHudLayout viewportHudLayout(Vec2 imageMin, Vec2 imageMax, const Viewport
     const float insetRight = (axisMax.x > axisMin.x) ? axisMin.x - gap : areaMax.x;
     out.cameraPreview =
         HudRect{Vec2{insetRight - insetWidth, areaMax.y - insetHeight}, Vec2{insetRight, areaMax.y}, false};
-    out.cameraPreview.shown =
-        inputs.cameraPreview && keep(out.cameraPreview) && !overlapsShown(out.cameraPreview, out.chip);
+    out.cameraPreview.shown = inputs.cameraPreview && keep(out.cameraPreview);
 
     // 2. Bottom-left: the fly chip while flying, else the two hints, hudGap apart.
     if (inputs.flying) {
         const Vec2 fly = usableSize(inputs.flyChipSize);
         out.flyChip = HudRect{Vec2{areaMin.x, areaMax.y - fly.y}, Vec2{areaMin.x + fly.x, areaMax.y}, false};
-        out.flyChip.shown = keep(out.flyChip) && !overlapsShown(out.flyChip, out.chip) &&
-                            !overlapsShown(out.flyChip, out.cameraPreview);
+        out.flyChip.shown = keep(out.flyChip) && !overlapsShown(out.flyChip, out.cameraPreview);
     }
     float x = areaMin.x;
     for (std::size_t i = 0; i < out.hints.size(); ++i) {
         const Vec2 size = usableSize(inputs.hintSizes[i]);
         out.hints[i] = HudRect{Vec2{x, areaMax.y - size.y}, Vec2{x + size.x, areaMax.y}, false};
-        out.hints[i].shown = !inputs.flying && keep(out.hints[i]) && !overlapsShown(out.hints[i], out.chip) &&
-                             !overlapsShown(out.hints[i], out.cameraPreview);
+        out.hints[i].shown = !inputs.flying && keep(out.hints[i]) && !overlapsShown(out.hints[i], out.cameraPreview);
         x = out.hints[i].max.x + gap;
     }
 
@@ -104,15 +95,15 @@ ViewportHudLayout viewportHudLayout(Vec2 imageMin, Vec2 imageMax, const Viewport
     const float width = std::max(EDITOR_THEME.panels.statsCardWidth * s, usableSize(inputs.statsContentSize).x);
     const float height = statsCardHeightDp(EDITOR_THEME, rows) * s;
     out.stats = HudRect{Vec2{areaMax.x - width, areaMin.y}, Vec2{areaMax.x, areaMin.y + height}, false};
-    out.stats.shown = inputs.statsVisible && keep(out.stats) && !overlapsShown(out.stats, out.chip) &&
-                      !overlapsShown(out.stats, out.flyChip) && !overlapsShown(out.stats, out.hints[0]) &&
-                      !overlapsShown(out.stats, out.hints[1]) && !overlapsShown(out.stats, out.cameraPreview);
+    out.stats.shown = inputs.statsVisible && keep(out.stats) && !overlapsShown(out.stats, out.flyChip) &&
+                      !overlapsShown(out.stats, out.hints[0]) && !overlapsShown(out.stats, out.hints[1]) &&
+                      !overlapsShown(out.stats, out.cameraPreview);
     return out;
 }
 
 bool hudOwnsPoint(const ViewportHudLayout& layout, Vec2 point) noexcept {
-    return owns(layout.chip, point) || owns(layout.stats, point) || owns(layout.hints[0], point) ||
-           owns(layout.hints[1], point) || owns(layout.flyChip, point) || owns(layout.cameraPreview, point);
+    return owns(layout.stats, point) || owns(layout.hints[0], point) || owns(layout.hints[1], point) ||
+           owns(layout.flyChip, point) || owns(layout.cameraPreview, point);
 }
 
 float viewAxisCircleRadius(float uiScale) noexcept {
@@ -165,20 +156,6 @@ void abbreviateCount(std::uint64_t value, std::string& out) {
     out += suffix;
 }
 
-void viewChipLabel(ProjectionMode mode, float fovYRadians, std::string& out) {
-    if (mode == ProjectionMode::Orthographic) {
-        out = "Orthographic";
-        return;
-    }
-    const float degrees = fovYRadians * (180.0F / std::numbers::pi_v<float>);
-    if (!std::isfinite(degrees) || !(std::abs(degrees) < 100000.0F)) {
-        out = "Perspective";  // no number to state -- and lround of a huge value is unspecified
-        return;
-    }
-    out = "Perspective " + std::to_string(std::lround(degrees));
-    out += AERO_GLYPH_DEGREE;
-}
-
 void flySpeedText(float unitsPerSecond, std::string& out) {
     if (!std::isfinite(unitsPerSecond)) {
         out = "fly -- u/s";
@@ -219,9 +196,6 @@ void viewportStatsRows(const FrameTimeReadout& frame, std::size_t drawCalls, std
 void beginViewportHudRecordFrame(ViewportHudRecord& record) noexcept {
     ++record.framesRecorded;
     record.layout = ViewportHudLayout{};
-    record.chipLabel.clear();
-    record.chipFontName.clear();
-    record.chipFontSize = 0.0F;
     record.statsRows.clear();
     record.hintTexts.clear();
     record.viewAxisCornerMin = Vec2{};
@@ -235,8 +209,6 @@ void beginViewportHudRecordFrame(ViewportHudRecord& record) noexcept {
     record.cameraPreviewMax = Vec2{};
     record.cameraPreviewUvMax = Vec2{};
     record.cameraPreviewDrawn = false;  // drawHud re-fills these only on a frame it hands the inset to ImGui
-    record.viewOptionsMin = Vec2{};
-    record.viewOptionsMax = Vec2{};  // drawViewOptions re-fills these only on a frame the popover is shown
 }
 
 }  // namespace engine::editor

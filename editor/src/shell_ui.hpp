@@ -14,6 +14,7 @@
 #include <aero/editor/scene_session.hpp>        // task 2.5.1: FileMenuContext names FileFlow/FileDialogHost
 #include <aero/editor/shell_chrome_record.hpp>  // task E.6.2: the OUT target -- PURE
 #include <aero/editor/status_bar.hpp>           // task E.6.2: StatusBarText, by pointer below -- PURE
+#include <aero/editor/viewport_options.hpp>     // task F.2.2: ViewportOptions, BY VALUE below -- PUBLIC and PURE
 #include <aero/scene/entity.hpp>                // task F.1.3: Entity, BY VALUE below
 
 #include <optional>  // task E.5.2: ShellUiState::createRequest
@@ -130,6 +131,17 @@ struct ShellUiState {
     std::optional<EditAction> editAction;
     // OUT, one-shot: the primary copy an accepted Duplicate selected, for EditorApp's revealPicked; Entity{} otherwise.
     Entity editReveal{};  // [stop:frame]
+    // ---- task F.2.1 (appended LAST: a designated initialiser follows declaration order) -------------------------
+    bool windowManaged = false;        // IN: EditorApp manages its window (C2); the item's enabled state
+    bool windowFullScreen = false;     // IN: window->fullScreen(), the item's check mark, whichever path changed it
+    bool fullScreenRequested = false;  // IN: requestFullScreenToggle()'s copy, resolved before BeginMainMenuBar
+    bool fullScreenToggle = false;     // OUT: the item, F11 or an accepted request; EditorApp applies it after the draw
+    // ---- task F.2.2 (appended LAST: a designated initialiser follows declaration order) -------------------------
+    bool viewportOptionsAvailable = false;  // IN: a Viewport panel exists (registerDefaultPanels)
+    ViewportOptions viewportOptions{};      // IN: viewportOptions() before the draw; OUT: the menu's edit
+    std::optional<ViewportOptions> viewportOptionsRequest;  // IN: requestViewportOptions()'s copy
+    bool viewportOptionsEdited = false;                     // OUT: the seam or the menu changed viewportOptions
+    bool viewportSliderActive = false;                      // OUT: a View-menu slider is held this frame
 };
 
 // task 2.5.1 (plan A14): everything the File menu needs that PanelContext deliberately does NOT

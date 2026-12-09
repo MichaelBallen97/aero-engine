@@ -24,6 +24,9 @@
 //
 // PUBLIC, and therefore ImGui-free and entt-free BY FILE PLACEMENT (.claude/rules/editor.md).
 
+#include <aero/editor/viewport_options.hpp>
+#include <aero/platform/event.hpp>
+
 #include <optional>
 #include <string>
 #include <string_view>
@@ -31,6 +34,15 @@
 namespace engine::editor {
 
 inline constexpr int EDITOR_PREFS_FORMAT_VERSION = 1;
+
+// task F.2.1: the editor window's remembered state, six keys of editor_prefs.json (docs/09 section 8.5).
+struct WindowPrefs {
+    bool fullScreen = true;  // windowFullScreen: absent is true, so a first run is full screen
+    bool maximized = false;  // windowMaximized
+    std::optional<platform::WindowPosition> position;  // windowX, windowY: both or neither
+    std::optional<platform::WindowSize> size;          // windowWidth, windowHeight: both or neither
+    bool operator==(const WindowPrefs&) const = default;
+};
 
 struct EditorPrefs {
     // task E.3.2. TRUE is the shipping behaviour and therefore the default -- and it is also what a
@@ -45,6 +57,12 @@ struct EditorPrefs {
     float snapTranslateStep = 0.5F;
     float snapRotateStepDegrees = 15.0F;
     float snapScaleStep = 0.1F;
+    // task F.2.1: windowFullScreen, windowMaximized, windowX/windowY and windowWidth/windowHeight. An ABSENT
+    // windowFullScreen is TRUE (a first run opens full screen); a position or a size is both of its keys or neither.
+    WindowPrefs window{};
+    // task F.2.2: viewportProjection, viewportFovDegrees, viewportTonemap, viewportExposure and the four toggles
+    // viewportGrid, viewportGizmos, viewportViewAxis, viewportStats (docs/09 section 8.5). Absent is the default.
+    ViewportOptions viewport{};
 };
 
 // nullopt on unparseable JSON, a non-object root, a wrong "version", a PRESENT-but-non-bool value, or (task

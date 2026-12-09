@@ -18,10 +18,16 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace engine::platform::internal {
 struct RawEventAccessor;
 }  // namespace engine::platform::internal
+
+// src/full_screen_reveal.hpp: the window kept transparent until it is full screen (task F.2.1)
+namespace engine::platform::detail {
+class FullScreenReveal;
+}  // namespace engine::platform::detail
 
 namespace engine::platform {
 
@@ -34,12 +40,23 @@ enum class GamepadDrivers : std::uint8_t {
                   // only a virtual pad made through the backend connects. A shipped game never uses it.
 };
 
+// One display, in the desktop's window coordinates (task F.2.1).
+struct DisplayInfo {
+    ScreenRect bounds;
+    ScreenRect usableBounds;  // the backend's own bounds where it reports no usable area (Wayland, the dummy driver)
+    bool primary = false;
+    constexpr bool operator==(const DisplayInfo&) const noexcept = default;
+};
+
 struct ContextConfig {
     // Run with no display: selects SDL's "dummy" video driver (SDL_HINT_VIDEO_DRIVER=dummy) before
     // init, so windows can be created and the queue pumped on a headless machine. This is what the
     // unit tests and CI use. false uses the platform's real default driver (Cocoa/Win32/X11/Wayland).
     bool headless = false;
     GamepadDrivers gamepads = GamepadDrivers::Off;
+    // macOS: keep the menu bar hidden while a window is full screen (SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY).
+    // Set before SDL_Init on every Context that asks, because SDL_Quit clears every hint.
+    bool hideMenuBarInFullScreen = false;
 };
 
 class Context {
@@ -62,12 +79,16 @@ public:
     // on the thread that constructed this Context (the main thread); asserted in debug.
     [[nodiscard]] std::optional<Window> createWindow(const WindowConfig& config = {});
 
+    // The connected displays, in the backend's order; empty on an inert Context. Main thread, asserted in debug.
+    [[nodiscard]] std::vector<DisplayInfo> displays() const;
+
     // Pull the next translated event, draining and DISCARDING any backend event still unmodeled (e.g.
     // text input, sensors; gamepad events are modeled when `gamepads` is not Off). Also folds keyboard,
     // mouse and gamepad events into input() as it translates them (tasks 0.3.2 and 4.4.3): a pad's connect,
     // disconnect, buttons and axes surface as the five gamepad EventTypes. Returns false when the queue is
     // empty. Must be called on the Context's thread; asserted
-    // in debug. Drive it as:
+    // in debug. It also makes a window created full screen opaque once it enters or leaves full screen, or about 3 s
+    // after the first call that follows its creation. Drive it as:
     //     platform::Event ev;
     //     while (ctx.pollEvent(ev)) { /* handle ev */ }
     bool pollEvent(Event& out);
@@ -85,6 +106,7 @@ private:
     friend struct internal::RawEventAccessor;
     struct GamepadTable;                         // src/platform.cpp: the slots' backend handles and the waiting ids
     std::unique_ptr<GamepadTable> gamepadTable;  // null unless the gamepad subsystem started
+    std::unique_ptr<detail::FullScreenReveal> fullScreenReveal;  // src/platform.cpp; non-null on a valid Context
     bool initialized = false;
     std::thread::id ownerThread;  // the main thread; pollEvent/createWindow must run here
     InputState inputState;        // folded by pollEvent (src/platform.cpp); frame-reset by newFrame()

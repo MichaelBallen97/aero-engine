@@ -30,6 +30,14 @@ struct WindowSize {
     constexpr bool operator==(const WindowSize&) const noexcept = default;
 };
 
+// A window's top-left corner in the desktop's window coordinates (task F.2.1): points on macOS and Wayland, physical
+// pixels on Windows and X11. Negative on a display left of or above the primary one.
+struct WindowPosition {
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    constexpr bool operator==(const WindowPosition&) const noexcept = default;
+};
+
 // A 2D point / vector in FLOAT window-relative points — mouse position, per-frame motion delta, or
 // per-frame wheel amount, depending on the getter (task 0.3.2). A local value type by the same
 // reasoning as WindowSize: it keeps event.hpp free of the math umbrella and every event payload a
@@ -264,6 +272,11 @@ enum class EventType : std::uint8_t {
     GamepadButtonDown,    // Event::gamepadButton
     GamepadButtonUp,      // Event::gamepadButton
     GamepadAxisMoved,     // Event::gamepadAxis (the raw value)
+    // ---- window state (task F.2.1) ----
+    WindowMoved,              // Event::position, window coordinates
+    WindowMaximized,          // the window was maximized
+    WindowEnteredFullScreen,  // the window is full screen now
+    WindowLeftFullScreen,     // the window left full screen
 };
 
 // ---- event payloads (task 0.3.2) --------------------------------------------------------------
@@ -321,6 +334,7 @@ struct Event {
     WindowId window;
     union {
         WindowSize size{};                // WindowResized (points) | WindowPixelSizeChanged (pixels)
+        WindowPosition position;          // WindowMoved
         KeyData key;                      // KeyDown | KeyUp
         MouseButtonData mouseButton;      // MouseButtonDown | MouseButtonUp
         MouseMotionData mouseMotion;      // MouseMoved
