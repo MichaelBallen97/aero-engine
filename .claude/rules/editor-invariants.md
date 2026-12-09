@@ -159,7 +159,11 @@ that one write.
 `Manipulate`) — guarded by `!IsUsing()` so an in-flight drag survives. **Any future viewport chrome drawn with
 `ImDrawList` alone inherits this and must claim its own presses** — E.6.3's HUD does, through `hudOwnsPoint`
 beside `viewAxisOwnsPoint`, and chrome drawn around a claimed shape grows the ONE claimed extent with it (the
-view-axis circle, `viewAxisCircleRect`, `VO14`, `I116`).
+view-axis circle, `viewAxisCircleRect`, `VO14`, `I116`). Since F.2.2 the term is `gesture == None &&
+!widgetOwnsCursor && !anyPopupOpen`, where `anyPopupOpen` is any popup at any level: a click that dismisses a popup
+arrives while the popup is still open, because ImGui closes popups at `EndFrame`, and a menu slider dragged across
+the image holds its popup open throughout (`I328` pins the term as text; F.2.1 + F.2.2's validation row 13 is its
+runtime witness).
 
 **A ROUTE NEVER RE-OPENS A PANEL THE USER CLOSED, AND EVERY DROP IS TESTED BEFORE EVERY HOLD (E.3.2).**
 `targetAvailable` is *registered AND visible*, and a hidden target is a **Drop**, not a Hold — closing a panel
@@ -434,6 +438,16 @@ store and a third line in `releaseKey`; `I242(a)`/`(b)` pin the sites as text.
 GUID, so a renamed file keeps its key, and anything baked from the file NAME under that key describes a name
 that no longer exists. The stem suppression runs at draw time against the current leaf through
 `materialCardSubtitle`, in every host (`I240`, `I242(d)`).
+
+**THE OS WINDOW IS MANAGED BY `main.cpp` ALONE, AND ITS STATE IS READ FROM ITS EVENTS (F.2.1).**
+`EditorAppConfig::managedWindow` is set only by `main.cpp` (`I476`), so no test window and no sample manages, resizes
+or full-screens the OS window. `WindowStateTracker` records the windowed rect only while the window is neither full
+screen nor maximized, because SDL reads back the full-screen or zoomed rect then. Full screen is a request: the change
+arrives as `WindowEnteredFullScreen` or `WindowLeftFullScreen`, and the View menu's check mark reads the flag those
+events set, never the request (on macOS Ctrl+Cmd+F is SDL's own menu item, which the editor never binds). The window
+keys are written at a full-screen or maximize change and at quit (`windowPrefsWriteDue`), through `flushEditorPrefs`,
+the file's one writer, which starts from the loaded document and keeps every key it does not own (`I474`). A
+full-screen start on Cocoa is transparent until its enter event (`boundary-guards.md`).
 
 
 ## Open work in the editor

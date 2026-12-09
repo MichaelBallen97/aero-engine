@@ -259,6 +259,20 @@ Subtasks:
 - View ▸ Full Screen with its chord; the menu bar, toolbar and status bar are the editor's own and stay
 - Persistence in `editor_prefs.json` (`docs/09` §8.5): state, windowed size and position; a saved position on a display that is gone falls back to the default
 - A minimum OS window size, closing E.6.4's handoff (nothing stops a window narrower than the 280-point dialogs)
+**Outcome:** the editor opens full screen on a first run, and afterwards the way it was left: full screen, zoomed, or
+windowed at its last rect. The windowed default is 1920 × 1080, centred and fitted to the display's usable area. A
+saved rect whose centre lies on no display falls back to that default, and one larger than its display is fitted to
+the usable area. On macOS full screen is the system's own, in a Space of its own, and a full-screen start keeps the
+window transparent until it is full screen (or for at most 3 s after the first event pump, which logs one WARN), so
+no windowed frame shows. The macOS menu bar never slides over the editor's own. On Windows and Linux it is SDL's
+borderless full screen over the monitor. View ▸ Full Screen, last in View, toggles it, and its check mark follows the
+window. Its chord is Ctrl+Cmd+F on macOS, the system's own Window-menu item, which the editor follows through the
+enter and leave events and never binds, and F11 elsewhere. The chord never reaches a running game, and the viewport's
+F ignores a press carrying Ctrl or Cmd. The window is never smaller than 1024 × 640 points times the UI scale, fitted
+to its display, which closes E.6.4's handoff. The state, the zoom and the windowed rect are six `window*` keys in
+`editor_prefs.json` (`docs/09` §8.5). They are written at each full-screen or zoom change and at quit, by the file's
+one writer, which keeps every key it does not own. Only `main.cpp` asks for a managed window, so no test window and
+no sample opens full screen.
 
 ### F.2.2 Viewport options in the View menu · P0 · M · depends: E.1.3, E.2.4, E.6.3
 _(Measured: the viewport's top-left chip opens a popover holding the projection, the tonemap operator, the exposure
@@ -276,6 +290,16 @@ Subtasks:
 - A field-of-view control over `EditorCamera::setFovYRadians`, with its range stated
 - Persist all of it in `editor_prefs.json` (`docs/09` §8.5), with the absent-key-is-default rule
 - The HUD layout after the chip is gone: the stats card, the hint chips and F.1.5's inset do not overlap at the minimum viewport size
+**Outcome:** the viewport's options live in View ▸ Viewport: Perspective and Orthographic; Field of View, in whole
+degrees from 10 to 120 (default 60), greyed with a tooltip in Orthographic; Tonemap (None, Reinhard, ACES); Exposure,
+logarithmic from 2⁻⁶ to 2⁶; and Grid, Gizmos, View Axis and Stats. The submenu stays enabled in Play and Pause. The
+settings chip and its popover are gone. The view-axis widget's centre badge still reads the projection, and the stats
+card and the hint chips are unchanged. The HUD's drop order is now the camera inset, the hints or the fly chip, then
+the stats card, and at the minimum window all of them show with no overlap. The eight options are eight `viewport*`
+keys in `editor_prefs.json` (`docs/09` §8.5). They are written whenever the live options differ from the file and no
+menu slider is held, so a slider drag writes once, after its release. While any popup is open, a View-menu submenu
+over the image included, the transform gizmo stays inert. The View menu's two items labelled "Viewport", the panel's
+and the submenu, have ImGui IDs of their own.
 
 ### F.2.3 Selection routing that always lands · P0 · M · depends: E.3.2
 _(Measured: E.3.2's router exists and maps an entity selection to the Inspector, a `.aeromat` to the Material panel

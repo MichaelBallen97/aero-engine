@@ -19,6 +19,15 @@ Eight backends are linked `PRIVATE` and confined to one allowlisted TU each: **G
 `engine/platform/src/audio_device.cpp` (+ the one `.c` implementation TU) · **EnTT** →
 `engine/scene/src/` · **quickjs-ng** → `engine/script/src/`.
 
+**A FULL-SCREEN START ON COCOA IS TRANSPARENT UNTIL ITS ENTER OR LEAVE EVENT, OR THE FIRST PUMP 3 S AFTER THE FIRST
+(task F.2.1).** `createWindow` sets a window's opacity to 0 before `SDL_ShowWindow` when it is created full screen and
+shown on the Cocoa driver, and `pollEvent` restores it (`engine/platform/src/full_screen_reveal.hpp`, `WN9`–`WN15`).
+A macOS window reaches the screen at the first event pump and is drawn windowed before the Space transition starts,
+and nothing short of transparency hides that frame. Never time the fallback from the show (a start held by a
+permission prompt pumps late), never make a zoomed start transparent (no enter event comes), and never widen it to
+another backend without measuring there. A refused transition sends no event, so the fallback is required
+(`docs/08`, R42).
+
 ## Every guard ships in two halves — and you need both
 
 1. A `git grep` script in `.github/scripts/`, run by the CI `lint` job.

@@ -499,6 +499,28 @@ a **human mouse/keyboard pass** recorded per OS in `editor/VALIDATION.md`.
   is paused counts in `playLockRefusalCount()` (`I451`, `I456`). Delete's hint is `DELETE_KEY_HINT` (`"Del"`), shared
   with the Hierarchy's row menu; Duplicate's is `chordHint(host, {.ctrl = true}, "D")`.
 
+## The View menu and the OS window (tasks F.2.1, F.2.2)
+
+- **View holds the panel items, View ▸ Viewport, Focus Follows Selection, Reset Layout and, last, Full Screen**
+  (`shell_ui.cpp`). A label that repeats a panel title takes an ID of its own with `##`. A panel's title is its id
+  (`panel.hpp:62`), and a `MenuItem` and a `BeginMenu` whose labels hash equal share one ImGui ID, so a held hover
+  draws ImGui's "conflicting ID" box and a hover on one opens the other (`ImHashStr` hashes `##` and what follows
+  it, restarting only at `###`). `I490` hashes the live panel titles against every literal label after `MenuItem(` or
+  `BeginMenu(` in View, so a new View item is covered while its label is a literal. No tier here can hover a menu:
+  the box itself is validation's to see.
+- **View's two seams are resolved before `BeginMainMenuBar`**, the Edit seam's place, each on its own line naming
+  its control's predicate and `noModal`: `requestViewportOptions` under `viewportOptionsAvailable` (`I480`(a) refuses
+  it under a modal), and the full-screen request under `windowManaged`. The menu edits a copy of `viewportOptions()`.
+  `EditorApp` applies it after `drawShellUi` through `applyViewportOptions`, the one write path, and turns a
+  full-screen toggle into `window->setFullScreen(...)` there too, never during the draw walk.
+- **A remembered option is written by comparison, never per control.** After the apply, the preferences are marked
+  dirty when `viewportOptions()` differs from the written document and no menu slider is held (`viewportSliderHeld`,
+  `I483`, `I488`), so a slider drag writes once, after its release (validation row 14). A new remembered viewport
+  option joins `ViewportOptions` and its `docs/09` §8.5 key, and inherits the rule.
+- **A key handler that reads a plain F ignores a press carrying Ctrl or Super** (`I478`, `I485`). On macOS Ctrl+Cmd+F
+  is SDL's own Window-menu item, which the editor never binds, and F11 is bound only where
+  `fullScreenChordBound(host)` is true. The game's feed drops the chord (`GI15`).
+
 ## The asset-reference field (task E.3.3)
 
 **A FIELD HAS EXACTLY ONE ASSIGNMENT SURFACE AND IT IS `drawAssetReferenceField`'s.** A panel that wants
@@ -930,11 +952,11 @@ state.
   lines -- the pick's `overlayOwnsPress` and ImGuizmo's `widgetOwnsCursor` -- beside `viewAxisOwnsPoint`. A case driving
   `overlayOwnsPress` with a zero or image-space rect asserts its probes are outside every recorded HUD rect first: a
   zero image rect switches off only the view-axis arm.
-- **THE HUD'S DROP ORDER IS THE CHIP, THE CAMERA INSET, THE HINTS OR THE FLY CHIP, THEN THE STATS CARD**
-  (`viewportHudLayout`, task F.1.5). Each rect is kept only clear of the shown rects placed before it and of the
-  view-axis circle, and the hints, the fly chip and the stats card also yield to a shown inset. A new HUD rect states
-  its place in that order, joins `hudOwnsPoint`, and gets a `VO` case for its drop. F.2.2 keeps the stats card, the
-  hint chips and the inset from overlapping at the minimum viewport size.
+- **THE HUD'S DROP ORDER IS THE CAMERA INSET, THE HINTS OR THE FLY CHIP, THEN THE STATS CARD**
+  (`viewportHudLayout`, task F.1.5; F.2.2 removed the settings chip that led it). Each rect is kept only clear of the
+  shown rects placed before it and of the view-axis circle, and the hints, the fly chip and the stats card also yield
+  to a shown inset. A new HUD rect states its place in that order, joins `hudOwnsPoint`, and gets a `VO` case for its
+  drop. At the minimum window all of them show with no overlap (`VO23`).
 - **THE VIEW-AXIS WIDGET CLAIMS ITS DIVIDER CIRCLE'S BOUNDING SQUARE** -- `viewAxisCircleRect`, `viewAxisRect` grown
   by `viewAxisCircleGap`, degenerate exactly when it is -- and the HUD's keep test and `viewAxisOwnsPoint` (the pick
   and ImGuizmo's `Enable` term) both read it: the circle reaches five past the half-extent rect and draws last.
@@ -950,19 +972,21 @@ state.
   (`docs/08`).
 - **A request seam obeys its control** (the shell chrome's rule, again): the Hierarchy's search query, search-field
   focus and rename request (F2's gate, the `shortcutsLive` verdict), the Inspector's component menu and card header
-  toggle, the Assets navigation, the Viewport's stats toggle and the Console's log scroll are each drained on ONE line
+  toggle, the Assets navigation and the Console's log scroll are each drained on ONE line
   naming the control's enabled predicate and `noModal`, computed once from
-  `GetTopMostPopupModal()` (`I337`). A control with no disabled state -- the card header, the component menu's Remove
+  `GetTopMostPopupModal()` (`I337`). Since F.2.2 the Viewport's stats toggle is no request: `requestStatsVisible` is a
+  one-field `applyViewportOptions` call, like its five siblings, and View's two seams are the View menu's section's.
+  A control with no disabled state -- the card header, the component menu's Remove
   Component item, the log child's scrollbar -- is gated by `noModal` (and, for the two Inspector seams, the card's own
   name) alone. The log scroll's value is bounded to the scrollbar's last-drawn `ScrollMax.x` before
   ImGui's 64-bit round can see it; the navigation and search-query seams pass their value through unvalidated, as test
-  seams (`applyPending` writes the requested folder into `currentDir` as given, existing or not). Two control terms
-  are witnessed by their own refusal: the stats toggle's `statsControlReachable` (`I338` cuts the image until the
-  chip is not laid out) and the search query's `searchEnabled` (`I344`'s rename arm refuses a query while the rename
-  disables the field). The Assets navigation's `crumbsEnabled`, the search-field focus's `searchEnabled` (the same
-  term, read again on its own drain line) and the rename request's `shortcutsLive` have only `I337`'s source pin.
-  `noModal` is refused behaviourally for three seams alone -- the Assets navigation, the stats toggle and the card
-  header (`I338`); the Hierarchy's three seams, the component menu and the log scroll have only `I337`'s pin for it.
+  seams (`applyPending` writes the requested folder into `currentDir` as given, existing or not). One control term
+  is witnessed by its own refusal: the search query's `searchEnabled` (`I344`'s rename arm refuses a query while the
+  rename disables the field). The Assets navigation's `crumbsEnabled`, the search-field focus's `searchEnabled`
+  (the same term, read again on its own drain line) and the rename request's `shortcutsLive` have only `I337`'s
+  source pin.
+  `noModal` is refused behaviourally for two of these seams alone -- the Assets navigation and the card header
+  (`I338`); the Hierarchy's three seams, the component menu and the log scroll have only `I337`'s pin for it.
   **A request HELD ON A PANEL lives one tick too**, by its own mechanism, since the
   shell chrome's clear after the `ShellUiState` build reaches only `EditorApp`'s members: the panel resets it on the
   first statement after its drain's closing brace -- that statement and nothing else on its line, so no condition can

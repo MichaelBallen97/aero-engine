@@ -49,6 +49,7 @@
 | **R39** | **BS8 can go red on Windows on a branch that touches nothing near it** (raised by task 4.4.4's CI, 2026-11-05) — BS8 (`blender_service_test.cpp:635`) reopens a child's log for a truncating write right after `ToolProcess`'s destructor. The destructor force-kills and destroys with no wait (`tool_process.cpp:78-80`), which on Windows is `TerminateProcess` (`SDL_windowsprocess.c:561`), and the child holds the log through the handle it inherited from `SDL_IOFromFile`, opened by `CreateFileW` with share mode 0 (`SDL_iostream.c:126-128`). A reopen while that handle lives fails, and `writeBytes`'s REQUIRE reads false (`:118`). Seen once: PR #135's run `42014951944`, attempt 1, Windows Release, one case of 2540; Debug passed in the same job, attempt 2 passed with no change, and none of the six earlier failed runs checked names BS8. The cause is read from the source, not reproduced: no Windows host is at hand | Low | Low | A red on this case alone, on a first attempt, is this race: rerun the failed job once, and treat a second red as a defect. The fix is its own small change (an unowned handoff below): wait for the child after the kill in `reset`, or give BS8's reopen a bounded retry |
 | **R40** | **A game component's storage leans on two private EnTT virtuals** (raised by Epic 4.5, 2026-11-08) — `World::registerComponent<T>` gives a game's own type a `RuntimeStorage` (`world.cpp`), a storage sized at run time that overrides two of EnTT's private virtuals so it can live in the registry beside the typed pools. A version `static_assert` fences the pinned EnTT 3.16, so a bump fails to compile rather than misbehaving. A run-time pool id can also collide with a later typed pool, at about 2^-32 per pair. That is reachable only through a typed registration made after the World is built, which only tests do. MSVC and GCC first compiled and ran it on PR #136's CI, green | Low | Med | An EnTT bump re-reads the two virtuals, re-runs RG1–RG18 and re-measures the pool-id walk before the `static_assert` moves. Never widen the fence to a version range |
 | **R41** | **kubazip's upstream can move under the pin again** (raised by #141, 2026-11-29) — upstream rewrote `kuba--/zip`'s history and re-pointed both `v0.3.14` and `v0.3.15`, so the baseline's port named a hash GitHub no longer serves and every cold configure failed at kubazip, an assimp dependency. `cmake/vcpkg-ports/kubazip/` pins `9aa49a35` by commit id, a commit `master` reaches today, whose tree (`104cbe5f`) is the one `0230fd90` held. A second rewrite, or a commit archive whose bytes change (GitHub does not promise them stable), fails every lane the same way, and GitHub removes an Actions cache unused for seven days, so a quiet week makes the next run cold | Low | High | **Mitigated by the overlay; nothing watches upstream.** A configure that fails on kubazip's hash is this risk: re-hash the archive, compare its tree with `104cbe5f`, and re-pin. The overlay goes only with a baseline bump to vcpkg `504152f3f` (2026-11-21) or later, which moves kubazip to 0.3.15, a different source (`.claude/rules/build-and-guards.md`) |
+| **R42** | **A full-screen start can be revealed by its fallback rather than its enter event** (raised by F.2.1, 2026-12-09) — on macOS a full-screen start stays transparent until its window's enter or leave event, or until the first event pump 3000 ms or more after the first, which logs `platform: window <id> did not enter full screen within 3000 ms of the first event pump` (`engine/platform/src/full_screen_reveal.hpp`). A refused transition sends no event (`SDL_cocoawindow.m:1437-1440`) and has never been provoked, and no test tier can make a window transparent: WN11, WN12, WN14 and WN15 pin the fallback's gate and its wiring, not its effect. The 3000 ms is about twice the longest gap measured from the first pump to the enter event, 1486 ms under two permission prompts (spike 2). Story 2's demo ran past it once on 2026-12-09: a first launch under the same two prompts logged the WARN, and the window then entered full screen. What showed between the reveal and the enter event was not recorded | Med | Low | **Accepted (F.2.1's G13 and G14).** The fallback never leaves a window invisible, and a reveal before the transition shows at worst the windowed window the transparent start exists to hide, until the transition runs. The WARN on a start with no permission prompt pending is this risk: measure that start, with Tracy or a recording like row 1's, before changing the 3000 ms, and never time the fallback from the show |
 
 ---
 
@@ -75,7 +76,7 @@ Decisions deliberately deferred until there is data or the relevant phase arrive
 Work a task found, measured or declined that no task in `docs/tasks/` owns yet. The list moved here from
 `CLAUDE.md`'s state block on 2026-10-26, where a pointer to this section remains.
 
-**ONE HUNDRED AND SIX UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
+**ONE HUNDRED AND EIGHT UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
 "NINE" over a list that already held thirteen, because two "smaller" items, the exposure clause and
 `FillMode::Line` were never counted. Handoffs recorded in their own paragraphs in `CLAUDE.md`'s state block (fact
 4's four permitted cases, the inspector-row gap, the closed `File` section, E.1.1's fired thick-line handoff) are
@@ -369,6 +370,14 @@ not repeated here.
   frames. The rhi also cycles colour targets whose load op is not `Load`, which covers `PostProcess`'s HDR target and
   the output `RenderTarget`; their backing counts, and the thumbnail batch's, were not measured. No task owns
   measuring them.
+- **One stretched frame at a full-screen start** (F.2.1, its plan's G12) — the transparent start's opacity returns at
+  the enter event, so the first visible frame can be the last windowed-size image scaled to the display (validation
+  row 1 counted one, before the first full-screen frame). Making the window opaque at the first pump after the enter
+  event, a change to `FullScreenReveal`'s two calls, would remove it; it is unmeasured and delays the editor by a pump.
+  No task owns it.
+- **The editor camera's pose is not remembered** (F.2.2, its spec's non-goals) — View ▸ Viewport's options are kept
+  per user in `editor_prefs.json`, but the camera's pivot, distance and angles start from their defaults at every
+  launch, and nothing keeps them per project or per scene. No task owns it.
 
 ---
 
@@ -592,6 +601,22 @@ seed V1 (the inset rendered at point resolution). PR #145's CI run (`47600023759
 is the first run on MSVC, libstdc++, D3D12 and Vulkan of CF1–CF9, CV1–CV7, GZ18–GZ23, VG18–VG21, VO16–VO22 and
 I459–I473, among them I464's and I469's byte identity of the inset with Play and I470's pixel count, which were
 measured on Metal alone.
+
+**F.2.1 + F.2.2 OWE A WINDOWS PAGE AND A LINUX PAGE.** No manual pass has run off macOS, and all fifteen of the
+page's rows are owed by hand on both, with Ctrl for Cmd and F11 for Ctrl+Cmd+F: a first run full screen with no
+windowed frame; leaving full screen to 1920 × 1080; a full-screen quit and relaunch; a windowed rect kept exactly on
+two displays; a maximized window kept through a minimize; off-display, oversize and corrupt saved rects; the 1024 ×
+640 minimum and the HUD at it; the chord toggling once without framing the selection; each View ▸ Viewport control
+and the two "Viewport" items; no chip; six options kept over a restart; the submenu in Play and Pause; the gizmo inert
+under a dismissing click and a slider drag; a held slider writing once; and the minimum on a display of another UI
+scale, NOT EXECUTABLE on this Mac's two 1× displays too. The transparent start is Cocoa's alone, so rows 1 and 3
+decide whether a windowed frame shows on Windows, X11 and Wayland (G15). Windows' row 1 is the only witness of
+sabotage seed S136 (the hidden flag deleted): there only a pending full screen lets `WIN_ShowWindow` hide the
+borders, while on macOS the transparent start leaves the seed nothing to show. Wayland can neither read nor set a
+toplevel's position, so row 4's position cannot be kept there (G3), and the 1920 × 1080 default is in pixels on
+Windows and X11, a smaller window on a 150 % desktop (G5). PR #146's CI run (`48252351835`, 6 / 6 green on its first
+attempt) is the first run on MSVC, libstdc++, D3D12 and Vulkan of WN1–WN15, GI14–GI15, WS1–WS19, EP19–EP28, HK7–HK8,
+VW1–VW4, VO23 and I474–I490.
 
 **METHOD TRAPS FOR DRIVING THE EDITOR, ALL MEASURED.** A pending TCC prompt stalls the editor to ~0.2% CPU
 with a window that **NEVER RENDERS** (a black capture); the prompts **CASCADE**, one per bundle identity, and

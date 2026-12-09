@@ -85,6 +85,8 @@ validation pass exists for any task in any phase.** N-E = not executable, N-R = 
 | F.1.3 Delete from the viewport and the Edit menu | #144 | `73201b2` | **14 / 14** executable rows with F.1.4, one page for both; row 15 (a 2× display) NOT EXECUTABLE (macOS, Release at `1eb29bd` as a signed throwaway `.app` on two 1× displays: Delete, Backspace and a held Cmd+D in the viewport, each undone by one Cmd+Z, the kept search, the whole boat deleted and restored at once, the Edit menu's order, hints and enabled states, and the keys inert in Play, in the view popover, while flying, mid gizmo drag and with the Inspector focused; row 5 witnesses sabotage seeds S33 and S49) |
 | F.1.4 View-axis widget arrows | #144 | `73201b2` | **14 / 14**: the same page, PR and merge as F.1.3 (rows 1–10 are F.1.3's, rows 11–15 this task's: each line in its ball's colour, 2 px wide, dimming with its ball, painted behind nearer balls, growing ×1.25 on hover and following the snaps; row 15 NOT EXECUTABLE; rows 11–13 witness S78–S81) |
 | F.1.5 Camera frustum and preview | #145 | `28e745f` | **9 / 9** executable rows; row 10 (a 2× display) NOT EXECUTABLE (macOS, Release at `ac5df79` with profiling on, row 8 in Debug, on two 1× displays: Main Camera's twelve frustum lines and the inset's one-dp outline, a field-of-view drag, a gizmo move and three Undos followed at once, Gizmos off and on, Play showing the inset's framing, the inset hiding, returning and taking the widget's corner, a click on the inset, a light and two cameras, the near plane through 0 in Edit, and Debug Play at a near plane of 0 with no abort; row 9 recorded the inset's cost, 124.9 µs per frame; row 10 is the only witness of seed V1) |
+| F.2.1 Full-screen start and remembered window state | #146 | `bcee313` | **14 / 14** executable rows with F.2.2, one page for both; row 15 (a display of another UI scale) NOT EXECUTABLE (macOS, Release at `613d557`, rows 7 and 10 carried from `fa83813`, on two 1× displays: a first run with 0 title-bar frames in 559 recorded, leaving full screen to 1920 × 1080 at (760, 180), the green button and a full-screen relaunch with 0 in 459, a windowed rect kept exactly on both displays, a zoomed window kept through a minimize and a Dock quit, off-display, oversize and corrupt saved rects, the 1024 × 640 minimum, and Ctrl+Cmd+F toggling once with the top band kept). The first pass, at `fa83813`, scored 12 / 14: row 1 saw the windowed window for about 83 ms before the full-screen Space, which `1562f9f`'s transparent start fixed, and row 6's own input was wrong (a 4000 × 3000 rect whose centre lies on no display). Story 1's demo waits on F.3.1 |
+| F.2.2 Viewport options in the View menu | #146 | `bcee313` | **14 / 14**: the same page, PR and merge as F.2.1 (rows 1–8 and 15 are F.2.1's, rows 9–14 and row 7's HUD at the minimum this task's: each View ▸ Viewport control changing the view and no ID-conflict box on the two "Viewport" items, no chip, six options kept over a restart, the submenu live in Play and Pause, the gizmo inert under a dismissing click and a slider drag, and a held slider writing the file once, 33 ms after its release). The first pass found the two "Viewport" items sharing one ImGui ID, fixed in `6af7301`. Story 2's demo: 5 / 5 executable rows PASS on a build of `main` (2026-12-09) |
 
 **E.3.2 landed before E.3.1** — legal, disjointly id-reserved; the reservation is discharged and the
 numbering is contiguous.
@@ -23503,3 +23505,251 @@ new doctest cases. Next free: CF10, CV8, GZ24, VG22, VO23, I474.
 shader-tools-OFF, 107 reflect-tools-OFF). doctest 2086 / 2726 / 479 / 52 / 77 / 14 / 28 (`aero_tests` +22, shell
 +11, ImGui +15); reflect-tools-OFF `aero_tests` 2054, shader-tools-OFF 1946. Resident memory: about 32 MiB more
 shadow memory once the inset has shown.
+
+### F.2.1 + F.2.2 — Full-screen start and remembered window state, and Viewport options in the View menu — the editor opens full screen with no windowed frame and comes back the way it was left, and the viewport's options live in View ▸ Viewport and survive a restart; Story 1's third task and Story 2's last
+
+**What shipped** (PR #146, merge `bcee313`, fifteen commits `48c3acd..613d557`): the plan's eight steps, one commit
+each; round 1's fix (`1935c92`); three test-only commits that closed the first sabotage run's holes (`34df9f4`,
+`9ad0542`, `fa83813`); the manual pass's two fixes, the plan addendum's Steps 9 and 10 (`1562f9f`, `6af7301`); and one
+test-only commit that closed the second run's holes (`613d557`).
+- **The platform's window API** (`engine/platform`, Step 1). `WindowConfig` gains `position` (optional),
+  `minimumSize`, `fullScreen` and `maximized`, appended so that no designated initialiser moves. `Window` gains
+  `position` and `setPosition`, `minimumSize` and `setMinimumSize` (which grows a smaller window), `setFullScreen`, a
+  request whose result arrives as an event, and `fullScreen()` and `maximized()`. `EventType` gains `WindowMoved`
+  (with `Event::position`), `WindowMaximized`, `WindowEnteredFullScreen` and `WindowLeftFullScreen`, and
+  `PlaySession::feed`'s exhaustive switch takes all four. `Context::displays()` returns each display's bounds, usable
+  bounds and primary flag in SDL's order, and skips a display whose bounds call fails.
+  `ContextConfig::hideMenuBarInFullScreen` sets SDL's macOS full-screen menu visibility to "0" before `SDL_Init`. With
+  no new field set, `createWindow` makes today's window byte for byte.
+- **The window's model** (`editor_window.{hpp,cpp}`, new, Step 2). `resolveStartupWindow(saved, displays, minimum)`
+  turns the saved state into the start. With no keys it is full screen. A saved rect whose centre lies on a display is
+  kept on that display, its position clamped into the usable area and its size fitted to it. A rect whose centre lies
+  on no display is dropped with its size, and the window gets the default, 1920 × 1080, centred on the primary
+  display's usable area (the plan's rule 3, corrected; see the errata). `editorMinimumWindowSize(uiScale)` is 1024 ×
+  640 times the UI scale, and `effectiveMinimumWindowSize` gives way to a smaller usable area. `WindowStateTracker`
+  follows the events and records the windowed rect only while the window is neither full screen nor maximized, because
+  SDL cannot report it then. `windowPrefsWriteDue` is true for a full-screen or maximize change, and at quit for any
+  change.
+- **The window keys** (`editor_prefs`, Step 3). Six root keys in `editor_prefs.json`: `windowFullScreen` (absent:
+  true), `windowMaximized`, and `windowX`, `windowY`, `windowWidth` and `windowHeight`, the last four written only when
+  present (`docs/09` §8.5). The file's one writer moved into a private member, `EditorApp::flushEditorPrefs`, which
+  starts from the loaded document and overwrites only the keys this app owns (C8, `I474`).
+- **The managed window** (`main.cpp`, `EditorApp`, Step 4). `main.cpp` reads the preferences and resolves the start.
+  It creates the window from it, hidden, with its minimum set and full screen or maximize requested before the show,
+  then the device, then the app with `EditorAppConfig::managedWindow`. Only `main.cpp` sets it (`I476`). A managed app
+  applies the minimum fitted to the display that holds the windowed rect, applies it again when the UI scale changes,
+  feeds every event to the tracker, marks the preferences dirty on a full-screen or maximize change, and writes the
+  window at quit.
+- **View ▸ Full Screen** (`shell_ui.cpp`, `shortcut_hint`, Step 5). The item is last in View, enabled only for a
+  managed window, and checked from `window->fullScreen()`. Its hint is `fullScreenChordHint(host)`: Ctrl+Cmd+F on
+  macOS, F11 elsewhere. F11 is bound only where `fullScreenChordBound(host)` is true, which is off macOS. On macOS the
+  chord is SDL's own Window-menu item: the editor never binds it, and follows the enter and leave events (D3). A click,
+  F11 or an accepted request sets one flag, which `EditorApp` turns into `window->setFullScreen(!window->fullScreen())`
+  after `drawShellUi`, never during the draw walk. The game's feed drops the chord (`GI15`), and the viewport's F
+  ignores a press carrying Ctrl or Super (`I478`, `I485`).
+- **The viewport options as one value** (`viewport_options.{hpp,cpp}`, new, Step 6). `ViewportOptions{projection,
+  fovDegrees, tonemap, grid, gizmos, viewAxis, stats}` holds today's defaults: Perspective, 60°, ACES at exposure 1,
+  and the four toggles on. The field of view is whole degrees from 10 to 120 (`VIEWPORT_FOV_MIN_DEGREES`,
+  `VIEWPORT_FOV_MAX_DEGREES`), converted by `viewportFovDegrees` and `viewportFovRadians`. Eight root keys follow the
+  window's six: `viewportProjection`, `viewportFovDegrees`, `viewportTonemap`, `viewportExposure` (2⁻⁶ to 2⁶),
+  `viewportGrid`, `viewportGizmos`, `viewportViewAxis` and `viewportStats`, so the file holds twenty.
+- **View ▸ Viewport** (`shell_ui.cpp`, `EditorApp`, Step 7). The submenu follows the panel items. It edits a copy of
+  `viewportOptions()` handed in through `ShellUiState`, in draw order, so Field of View reads the projection the radio
+  items above it left. Field of View is a `SliderInt` in whole degrees, inside `BeginDisabled` in Orthographic with a
+  tooltip; Exposure is a logarithmic `SliderFloat`, always clamped. `EditorApp` applies the copy after `drawShellUi`
+  through `ViewportPanel::applyViewportOptions`, the one write path. It writes the projection, the field of view and
+  the tonemap only when they differ, so an untouched field keeps its exact live value; the four toggles, plain bools,
+  are written as given. The six panel setters each became a one-field call of it, `requestStatsVisible` among them.
+  The one request seam, `EditorApp::requestViewportOptions`, is resolved before `BeginMainMenuBar` as requested,
+  available and no modal, through `resolveViewportOptionsRequest`, and dropped when refused. Persistence is a
+  comparison: after the apply, the preferences are marked dirty when `viewportOptions()` differs from the written
+  document and no menu slider is held. That covers a menu click, a slider's release, the view-axis badge, F's camera
+  reset and every setter, and it cannot write per frame.
+- **The chip goes** (`viewport_hud`, `viewport_panel`, Step 8). The settings chip, its popover and the strip it held
+  are removed. The HUD's drop order is now the camera inset, the hints or the fly chip, then the stats card, and `VO23`
+  pins that all of them show, with no overlap, at the minimum window. `overlayOwnsPress` is `hudOwnsPoint(...) ||
+  viewAxisOwnsPoint(...)`. The gizmo's `Enable` term trades the popover's `!viewOptionsOpenValue` for `!anyPopupOpen`,
+  any popup at any level, so a click that dismisses a View-menu popup over the image, or a menu slider dragged across
+  it, never reaches the gizmo (`I328`, a source pin; validation row 13). I138, I141, I330, I342 and VO8 retired, 23
+  cases were repointed, and every comment naming a removed symbol was reworded: a whole-word grep for those symbols
+  read 81 lines in eight files at the base and 0 after.
+- **The transparent full-screen start** (`engine/platform`, Step 9, `1562f9f`, the manual pass's first fix). On Cocoa,
+  read from the video driver's name at run time, a window created full screen and shown is made transparent with
+  `SDL_SetWindowOpacity(window, 0)` before `SDL_ShowWindow`, and the conceal is recorded only when that call succeeds.
+  `pollEvent` makes the window opaque at its `ENTER_FULLSCREEN` or `LEAVE_FULLSCREEN`, or, as the fallback, at the
+  first pump 3000 ms or more after the first pump, which logs one WARN: `platform: window <id> did not enter full
+  screen within 3000 ms of the first event pump`. A zoomed start is never concealed, since no enter event would come.
+  The decisions are a private, pure header, `engine/platform/src/full_screen_reveal.hpp` (`detail::FullScreenReveal`,
+  `concealsUntilFullScreen`), which `Context` holds through a `unique_ptr` to a forward-declared type. The public API
+  and the editor are unchanged, and `createWindow`'s comment, which repeated the spec's false S1, was rewritten.
+- **The submenu's own ID** (`shell_ui.cpp`, Step 10, `6af7301`, the second fix). View held two items labelled
+  "Viewport": the panel's `MenuItem` (a panel's title is its id) and the options' `BeginMenu`. The two hashed to one
+  ImGui ID, so a held hover drew ImGui's red "conflicting ID" box, and hovering the panel item opened the submenu. The
+  submenu is now `BeginMenu("Viewport##viewportOptions", ...)`, its label unchanged on screen. `I490` checks the rule
+  rather than a hover: every View-menu label and every live panel title hash to distinct IDs under `ImHashStr`'s `##`
+  and `###` rule. `I484` was repointed to the new label.
+
+**Code-review rounds.** Round 1 (`1cf0863..4612a8c`, the eight steps): one gap, a minor, nothing blocking.
+`viewport_hud.hpp` still included `viewport_options.hpp` for a constant Step 8 had stopped using; `1935c92` dropped it
+and gave `viewport_panel.hpp` its own include for `TonemapParams`. Round 2 (`fa83813..6af7301`, the manual pass's two
+fixes) approved with no finding. It traced `WN14` red under five sabotages of the wiring: the leave event dropped, the
+fallback check moved after the loop, the conceal moved after the show, the conceal call dropped, and opacity 1 written
+as 0.
+
+**The sabotage matrix.** Every row on `macos-debug`.
+- The first run, 147 seeds at `1935c92`: 136 on binaries (19 `aero_tests`, 74 shell, 43 ImGui) and eleven validation
+  seeds, `S136`–`S146`, witnessed by rows 1, 4, 5, 8 and 9. It read 124 RED, 11 VALIDATION and twelve HOLEs, exactly
+  the twelve predicted at seed design: `S8` (the window's creation flags), `S11` (a negative minimum), `S32`, `S36`,
+  `S37`, `S42` and `S43` (the resolver's edges and its clamp), `S58` (a minimize, then a maximize), `S121` (the Super
+  term in F's guard), `S123` (the field of view rewritten on every apply), and `S125` and `S126` (two toggles crossed).
+  Three rows joined for lines the design had left unseeded: `S148` (the held-slider record's assignment), `S149` (the
+  minimum re-applied on a UI-scale change) and `S150` (`applyWindowMinimum`'s scale record). WN7 and WN8 (`34df9f4`),
+  WS14–WS19 (`9ad0542`) and I485–I489 (`fa83813`) closed all fifteen, and each re-ran red. I488 and I489 are source
+  pins: no tier here can hold a menu slider or change a display's scale.
+- After the manual pass's fixes, the 31 rows whose files changed re-ran (`S1`–`S19` in `platform.cpp`, `S89`–`S99` in
+  `shell_ui.cpp`, `S135` on I484), with 40 new rows for the fixes' lines (`S151`–`S190`). They read 67 RED, `S187`
+  VALIDATION (row 1) and three HOLEs: `S179` (the clock read in nanoseconds), `S180` (the fallback's WARN switched off)
+  and `S185` (the event's reveal warning too). `S184`, predicted green, went red, because WN14's spans caught the moved
+  check. `WN15` (`613d557`), a source pin, closed the three, and each re-ran red.
+
+Final: 190 rows, 178 RED and 12 VALIDATION, 0 HOLE, 0 INVALID. `S136` deletes the hidden flag. Under the transparent
+start, no windowed frame is left on macOS for it to bring back, so it stays VALIDATION, NOT EXECUTABLE here. Its witness
+is Windows' row 1, where only a pending full screen lets `WIN_ShowWindow` hide the borders (G16).
+
+**Traps found, each measured.**
+- **On macOS a window reaches the screen at the first event pump, not at `SDL_ShowWindow`** (spike 2, Q1). Created
+  hidden, with full screen requested, then shown, the editor's window showed windowed, title bar and all, for 3–4
+  recorded frames in 8 of 8 launches. AppKit runs the `toggleFullScreen:` SDL queued during the first pump
+  (`SDL_cocoawindow.m:940-944`), frame 1 is presented windowed about 20–25 ms later, and the Space transition starts
+  only in the second pump. Deferring the show, an `SDL_SyncWindow` after it, one early pump, and presenting nothing
+  before the enter event each still showed it, for 2–5 frames, black or with the UI. Only a window made transparent
+  before the first pump showed none: 0 title-bar frames in 9 of 9 launches, with no added delay (971–1047 ms from
+  `open` to the first full-screen present, against 1002–1157 ms).
+- **The full-screen Space slides in over about 0.25 s; it does not cut** (spike 2). Spike 1 read a hard cut from
+  20-fps captures.
+- **A refused full-screen transition sends no event** (HA7, read in the pinned source):
+  `windowDidFailToEnterFullScreen:` clears SDL's pending operations and sends nothing (`SDL_cocoawindow.m:1437-1440`),
+  so a window kept transparent until its enter event would never show. The fallback is required. Its clock starts at
+  the first pump, never at the show: under a permission prompt, `EditorApp::create` held the thread for 1913 ms before
+  the first pump, and a clock started at the show fired early once in Debug.
+- **The longest gap measured from the first pump to the enter event was 1486 ms**, under two permission prompts at a
+  fresh bundle identity's first launch (spike 2, `w0`), and it sized the 3000 ms fallback (G14). Story 2's demo then
+  ran past it once: its first launch, under the same two prompts, logged the fallback's WARN, and the window went on
+  to enter full screen with View ▸ Full Screen checked. Its three later launches logged nothing. What showed between
+  the reveal and the enter event was not recorded (`docs/08`, R42).
+- **No test tier can make a window transparent** (HA6). The dummy driver implements neither `SetWindowOpacity` nor
+  `SetWindowFullscreen`, so `SDL_SetWindowOpacity` returns unsupported there and the stored opacity stays 1. The
+  transparent start is row 1's to witness. Its decisions are WN9–WN13's, through the pure header, and WN14 and WN15
+  pin its wiring in `platform.cpp` as source text.
+- **ImGui's ID-conflict box needs a hover held across two frames** (HA8; `imgui.cpp:5072-5082`, `:5773-5775`,
+  `:11872-11876`), so no tier here can see it. A `MenuItem` and a `BeginMenu` both push their label and submit
+  `Selectable("")`, so their IDs are equal exactly when their labels hash equal, and `ImHashStr` hashes `##` and what
+  follows it, restarting only at `###` (`imgui.cpp:2539-2545`).
+- **SDL cannot report the windowed rect while a window is full screen or maximized** (spike 1): the size and position
+  it reads back are the full-screen or zoomed ones, so the tracker records the rect only while neither holds.
+- **On macOS, Ctrl+Cmd+F also arrives as a key event, F with Ctrl and GUI, queued before the menu acts** (spike 1).
+  The full-screen flag still reads the old state at that event, so the editor follows the enter and leave events, and
+  the viewport's F and the game's feed both ignore the chord.
+
+**Where the implementation departed from the plan.**
+- Step 1: `displays()` skips a display whose bounds call fails, and `GI14` also holds a mouse button and a pad button
+  and axis.
+- Step 2: `WS4`'s rect is `{-1050, 100}` at 1024 × 800, because the plan's 1000-wide rect is raised to the minimum and
+  could not be kept exactly.
+- Steps 2 and 4: US9 lists `editor_window.hpp`'s two `float uiScale` parameters ("PP").
+- Step 3: the end-of-tick write in a confirmed quit's tick has no case of its own, since no seam makes a change inside
+  that tick. Since Step 4, seed `S116`, which deletes the quit-time `flushEditorPrefs()`, is red with `I475`.
+- Step 4: `I475` seeds its scratch file with the window the start was resolved from. With no file the document's
+  window is full screen, so the first event would write at once.
+- Steps 3–7: the cases were written with the code, not watched red first. Hand sabotages reddened `I478` (F's Ctrl and
+  Super guard dropped) and `VW2` (`std::lround` truncated), and the matrix covers the rest.
+- Step 6: `EP20` was repointed as well as `EP15`, and `VIEW_OPTIONS_SLIDER_FONT_MULTIPLE` moved to
+  `viewport_options.hpp`.
+- Step 7: `I482` opens a TypeScript project, because with no project the Welcome window's text field takes F.
+  `applyViewportOptions` writes the four toggles as given and guards only the projection, the field of view and the
+  tonemap with a difference check.
+- Step 8: `I106`(b) keeps its `drawGizmoBar` walk. `I118` is untouched, because the source keeps its two-statement
+  shape. `VO3` sweeps both ways, since with the inset on the hints drop before the stats card (396 against 328 on its
+  sweep). The clang-tidy fixes for Steps 1–7's files were folded into Step 8's commit.
+- Steps 9 and 10: `WN14`'s title is shortened, and it has two file-local helpers, `spanBetween` and
+  `ifStatementAround`. `I490` has two helpers of its own.
+
+**Errata: what the plan, the spec and the page had wrong.**
+- The plan's rule 3 (Step 2). Its rule 1 kept the saved size when a saved position lands on no display, against the
+  spec's C5 and AC-4. The first cut followed rule 1 and bent `WS6` to match. The fix restored the default size for a
+  dropped position and `WS6` as planned, and rule 3 carries the erratum.
+- HA2: the spec's S1, "create hidden, request full screen, then show: the screen cuts straight to the full-screen
+  Space", is false for the editor. A probe that pumped nothing and drew nothing first measured it (the first trap).
+- HA3: spike 1's "hard cut" is a slide of about 0.25 s.
+- HA4: spike 1's caveat (c), a window pumped and drawn windowed first, was the case that applied.
+- HA5: the first pass noted the fresh identity's permission prompts leaving the windowed window on screen, black, for
+  about 2.2 s. Nothing is on screen while `EditorApp::create` is held (1913 ms); the window reaches the screen at pump
+  1 and stays black for about 0.8 s, until frame 1.
+- Row 6's input. A 4000 × 3000 rect at (0, 0) has its centre at (2000, 1500), on no display of this Mac, so the
+  default was the right answer. The row now uses 4000 × 2000, whose centre lies on the main display, and the window
+  filled the usable area.
+
+**What was deliberately left out, and which task holds each.**
+- The spec's non-goals, none of them owned by a task: an exclusive, mode-changing full screen; hiding the editor's own
+  menu bar, toolbar or status bar in full screen; a saved editor-camera pose; viewport options per project or per
+  scene; a second editor window or a per-display UI scale; a key-binding registry or rebinding; and any change to
+  `aero_editor.ini`.
+- Accepted, not built (the plan's G items):
+  - one stretched frame at a full-screen start, the last windowed-size image scaled to the display before the first
+    full-screen present (G12): row 1 counts it, and `docs/08` holds it as a handoff;
+  - the fallback's 3000 ms (G14), and a refused transition, never provoked on hardware (G13): `docs/08`, R42;
+  - un-minimizing a zoomed window from the Dock is unmeasured (G2): if macOS sends no maximize event then, a quit after
+    it writes `windowMaximized: false`;
+  - the 1920 × 1080 default is in window coordinates, which are pixels on Windows and X11 (G5): revisit with the
+    Windows rows;
+  - the menu's edit lands one frame late (G6), and the preferences are read twice at start-up (G7);
+  - a change followed by a direct `requestQuit()` is still not written (G8, as before; only tests call it);
+  - the minimum is re-fitted only on a UI-scale change, not on a move to a smaller display at the same scale (G9).
+- Windows, X11 and Wayland were read, not run (G3, G15). Wayland can neither read nor set a toplevel's position, the
+  transparent start is skipped off Cocoa, and F11 has never been pressed: `docs/08`'s validation debt.
+
+**The sentences that govern new work** (in `.claude/rules/boundary-guards.md` beside SDL3's backend,
+`.claude/rules/editor.md` at the HUD's drop order, the request seams and a new View-menu clause, and
+`.claude/rules/editor-invariants.md` at ImGuizmo's protection and a new paragraph on the editor's OS window).
+- A full-screen start on Cocoa is transparent until its enter or leave event, or the first pump 3 s after the first
+  (`full_screen_reveal.hpp`). Never time that fallback from the show, never make a zoomed start transparent, and never
+  widen it to another backend without measuring there.
+- Only `main.cpp` sets `managedWindow`: no test window and no sample manages, resizes or full-screens the OS window.
+- The windowed rect is tracked only while the window is neither full screen nor maximized. A full-screen toggle is a
+  request, acted on after `drawShellUi` and observed through the enter and leave events.
+- `editor_prefs.json` has one writer, `flushEditorPrefs`, which keeps every key it does not own. A new key joins
+  `docs/09` §8.5 in write order, under the absent-key-is-default rule.
+- A remembered option is written by comparing the live value with the written document, never from a list of
+  controls, and never while a menu slider is held.
+- The HUD's drop order is the camera inset, the hints or the fly chip, then the stats card.
+- The gizmo is inert while any popup is open (`anyPopupOpen`).
+- A menu label that repeats a panel title takes an ID of its own with `##` (`I490`).
+
+**Validation and sabotage status.** macOS **14 / 14** executable rows (2026-12-08, Release at `613d557`, rows 7 and
+10 carried from the first pass at `fa83813`, on two 1× displays, 3440 × 1440 and a 1080 × 1920 portrait). Row 15, the
+minimum on a display of another UI scale, is NOT EXECUTABLE here. The first pass scored 12 / 14: rows 1 and 6 failed,
+and row 9 found the ID conflict. Rows 1–6, 8, 9 and 11–14 ran again on the fixes. Windows and Linux unrun. Measured:
+- a first run recorded 0 title-bar frames in 559, with one stretched frame before the first full-screen one, and a
+  full-screen relaunch 0 in 459 (rows 1 and 3);
+- Ctrl+Cmd+F made one transition each way, the viewport image before and after differed in 0 of 728 376 px, and in
+  full screen no macOS menu bar slid over the editor's own (row 8);
+- a held Field of View drag of 5.82 s wrote nothing, then wrote once, 33 ms after the release (row 14);
+- six options set in View ▸ Viewport came back after a restart, with eight `viewport*` keys in the file (row 11).
+
+Story 2's demo ran on a build of `main` at `bcee313` on 2026-12-09: 5 / 5 executable rows PASS, none NOT EXECUTABLE.
+One click selected the whole boat and a second the paddles; the widget's lines held their order while orbiting; the
+frustum and the inset followed a held field-of-view drag in the same frame; View ▸ Viewport had no chip beside it, and
+Reinhard and Grid off survived a restart; the timed demo took 56 s against its two minutes. Story 2 is done.
+Sabotage: as above.
+
+**Case ids claimed:** WN1–WN15, GI14–GI15, WS1–WS19, EP19–EP28, HK7–HK8, VW1–VW4, VO23, I474–I490: 70 new doctest
+cases. I138, I141, I330, I342 and VO8 retired; Step 8 repointed 23 cases, among them I106, I107, I116 and I119, and
+Step 10 repointed I484. Next free: WN16, GI16, WS20, EP29, HK9, VW5, VO24, I491.
+
+**Build & dependency impact:** no new target or dependency. The seven new C-family files (`editor_window.{hpp,cpp}`,
+`viewport_options.{hpp,cpp}`, `full_screen_reveal.hpp`, `editor_window_test.cpp` and `viewport_options_test.cpp`) move
+the math guard 693 → 700 and, with the two in `editor/src`, project-no-delete's Check B 122 → 124.
+`full_screen_reveal.hpp`, a private engine header, moves rhi 200 → 201, golden-rule 202 → 203 and script's first
+figure 182 → 183; platform and scene stay at 100. `ctest -N` unchanged at 234 (221 shader-tools-OFF, 107
+reflect-tools-OFF). doctest 2101 / 2763 / 492 / 52 / 77 / 14 / 28 (`aero_tests` +15, shell +37, ImGui +13);
+reflect-tools-OFF `aero_tests` 2069, shader-tools-OFF 1961.
