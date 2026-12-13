@@ -852,6 +852,16 @@ std::vector<DisplayInfo> Context::displays() const {
     return out;
 }
 
+bool Context::systemMouseButtonHeld() const noexcept {
+    if (!initialized) {
+        return false;
+    }
+    assert(std::this_thread::get_id() == ownerThread && "systemMouseButtonHeld() off the main thread");
+    // The OS's own answer. SDL_GetMouseState would give SDL's record of this app's events, which never saw a press
+    // made in another app (spike 2: 0 on every frame of every drag).
+    return SDL_GetGlobalMouseState(nullptr, nullptr) != 0U;
+}
+
 bool Context::pollEvent(Event& out) {
     // Same guard-before-assert ordering as createWindow, and for the same reason: an inert Context
     // never set ownerThread, so the assert must not run before this check (AC-5/E2/D10).

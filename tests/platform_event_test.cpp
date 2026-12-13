@@ -601,3 +601,47 @@ TEST_CASE("a drag in flight never moves the game-facing mouse state (task F.3.1,
         CHECK_FALSE(ctx.input().mouseButtonDown(static_cast<engine::platform::MouseButton>(b)));
     }
 }
+
+TEST_CASE("the system's mouse button is the OS's answer, not the events this app received (task F.3.1, WN20)") {
+    engine::platform::Context ctx{{.headless = true}};
+    CHECK_FALSE(ctx.systemMouseButtonHeld());
+
+    SDL_Event press{};
+    press.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    press.button.windowID = 3;
+    press.button.which = 1;
+    press.button.button = SDL_BUTTON_LEFT;
+    press.button.down = true;
+    press.button.clicks = 1;
+    auto ev = roundTrip(ctx, press);
+    REQUIRE(ev.has_value());
+    CHECK(ev->type == engine::platform::EventType::MouseButtonDown);
+    // Anti-vacuity: the folded input state does see the press, so the query below is a different answer.
+    REQUIRE(ctx.input().mouseButtonDown(engine::platform::MouseButton::Left));
+    CHECK_FALSE(ctx.systemMouseButtonHeld());
+}
+
+TEST_CASE("platform.cpp asks SDL for the global mouse state, guarded before the assert (task F.3.1, WN21)") {
+    const std::string source = strippedSourceAt(AERO_PLATFORM_INCLUDE_DIR "/../src/platform.cpp");
+    REQUIRE_FALSE(source.empty());
+    CHECK(countOf(source, "SDL_GetGlobalMouseState(") == 1);
+    CHECK(countOf(source, "SDL_GetMouseState(") == 0);
+
+    const std::size_t displays = source.find("Context::displays(");
+    const std::size_t query = source.find("Context::systemMouseButtonHeld(");
+    const std::size_t pump = source.find("Context::pollEvent(");
+    REQUIRE(displays != std::string::npos);
+    REQUIRE(query != std::string::npos);
+    REQUIRE(pump != std::string::npos);
+    CHECK(displays < query);
+    CHECK(query < pump);
+
+    const std::string body = spanBetween(source, "Context::systemMouseButtonHeld(", "Context::pollEvent(");
+    CHECK(has(body, "SDL_GetGlobalMouseState(nullptr, nullptr)"));
+    CHECK_FALSE(has(body, "inputState"));
+    const std::size_t guard = body.find("if (!initialized)");
+    const std::size_t check = body.find("assert(");
+    REQUIRE(guard != std::string::npos);
+    REQUIRE(check != std::string::npos);
+    CHECK(guard < check);
+}
