@@ -504,7 +504,7 @@ TEST_CASE("file drop: an item is judged by both containment directions and its o
     CHECK(ed::classifyDropItem(base.join("x.meta"), project).refusal == ed::DropItemRefusal::Sidecar);
 }
 
-TEST_CASE("file drop: a link is never followed, yet a path reaching the project through one is caught (DF15)") {
+TEST_CASE("file drop: no link is followed, yet a path through one into the project is caught (task F.3.1, DF15)") {
     // THE MISTAKE: lexical-only containment; a link followed into its target.
     const DropTempDir base;
     const std::string project = base.join("P");
@@ -637,7 +637,7 @@ TEST_CASE("file drop: a stopped copy creates nothing and a vanished source fails
     CHECK(results[1].status == ed::DropCopyStatus::Copied);
 }
 
-TEST_CASE("file drop: a big file copies byte-equal and an existing staging entry is never overwritten (DF19)") {
+TEST_CASE("file drop: a big file copies byte-equal; no existing staging entry is overwritten (task F.3.1, DF19)") {
     // THE MISTAKE: overwrite_existing.
     const DropTempDir src;
     const DropTempDir assets;
@@ -674,7 +674,7 @@ TEST_CASE("file drop: a big file copies byte-equal and an existing staging entry
     CHECK_FALSE(existsPath(assets.join(".aero-drop-2/a.txt")));
 }
 
-TEST_CASE("file drop: a held job waits for release, and an unreleased one is destroyed without copying (DF20)") {
+TEST_CASE("file drop: a held job waits for release; an unreleased one is destroyed uncopied (task F.3.1, DF20)") {
     // THE MISTAKE: a hold that copies anyway; a destructor that deadlocks on a held job.
     const DropTempDir src;
     const DropTempDir assets;

@@ -39284,10 +39284,23 @@ TEST_CASE("editor: the act counter moves once per SelectEntry and by nothing els
     REQUIRE(app->projectRoot() != root);
     CHECK(app->assetSelectActCount() == 2U);
 
-    // A rename's, a move's or a creation's follow-up selection is an act (it goes through requestSelectEntry).
+    // A rename's follow-up selection is an act (G1): renameAssetEntry selects the new path through requestSelectEntry.
+    // Opening the modal is not an act; the commit renames on disk in its tick, and the follow-up drains in the next.
+    app->requestAssetBrowserRename("x.txt");
+    routingTicks(*app, 2);
+    REQUIRE(app->assetBrowserRenameModalPending());
+    CHECK(app->assetSelectActCount() == 2U);
+    app->requestAssetBrowserRenameCommit("y.txt");
+    routingTicks(*app, 3);
+    REQUIRE(engine::editor::fileExists(other + "/assets/y.txt"));
+    REQUIRE_FALSE(engine::editor::fileExists(other + "/assets/x.txt"));
+    CHECK(app->assetSelectActCount() == 3U);
+    CHECK(app->assetBrowserSelection() == "y.txt");
+
+    // A creation's follow-up selection is one too.
     app->requestAssetBrowserCreateMaterial();
     routingTicks(*app, 4);
-    CHECK(app->assetSelectActCount() == 3U);
+    CHECK(app->assetSelectActCount() == 4U);
 
     app->requestQuit();
     CHECK(app->tick() == false);
