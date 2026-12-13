@@ -622,12 +622,10 @@ TEST_CASE("the system's mouse button is the OS's answer, not the events this app
 }
 
 TEST_CASE("the system's mouse button query cannot throw, so the event pump may call it freely (task F.3.1, WN22)") {
-    engine::platform::Context ctx{{.headless = true}};
+    const engine::platform::Context ctx{{.headless = true}};
     // THE MISTAKE: the query declared without noexcept, so a caller's own noexcept wrapper starts to terminate on a
     // throw that was never meant to exist. The operator reads the declaration, never calls the function.
     CHECK(noexcept(ctx.systemMouseButtonHeld()));
-    const engine::platform::Context& view = ctx;
-    CHECK(noexcept(view.systemMouseButtonHeld()));
 }
 
 TEST_CASE("an inert Context, one whose video init failed, reports no mouse button held (task F.3.1, WN23)") {
@@ -637,7 +635,7 @@ TEST_CASE("an inert Context, one whose video init failed, reports no mouse butto
     bool held = true;
     bool inert = false;
     {
-        engine::platform::Context ctx{{.headless = false}};
+        const engine::platform::Context ctx{{.headless = false}};
         inert = ctx.displays().empty();
         held = ctx.systemMouseButtonHeld();
     }
