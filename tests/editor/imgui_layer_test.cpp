@@ -119,6 +119,7 @@
 #include <format>  // task 3.2.2, I65: truncatedFbxText()'s programmatic 257-node fixture
 #include <fstream>
 #include <initializer_list>  // task E.6.1 (I289): std::max over the three axis letters
+#include <iterator>          // task F.3.1 (I506): std::istreambuf_iterator over a dropped file's bytes
 #include <limits>            // task 3.6.3 regression, I107: a NaN press must be owned by nothing
 #include <memory>            // task 2.4.1: std::make_unique<TransformCommand>
 #include <mutex>             // task 4.3.1 (I361-I365): the log capture's lock
@@ -132,6 +133,7 @@
 #include <string>
 #include <string_view>   // I30: AERO_EDITOR_SRC_DIR's literal-concatenation target
 #include <system_error>  // std::error_code -- the non-throwing filesystem::remove overload
+#include <thread>        // task F.3.1 (I506): the settle loop's pause while the copy runs
 #include <type_traits>   // task 2.4.2, I11: std::is_nothrow_move_constructible_v/assignable_v
 #include <utility>       // task E.3.2, I159(d): std::pair over the header/literal roster
 #include <variant>       // task E.5.2: SeedComponent
@@ -39730,11 +39732,673 @@ TEST_CASE("editor: a drag that leaves leaves no target and no hover behind (task
     REQUIRE(app.tick());
     CHECK_FALSE(app.fileDropTarget().has_value());
     CHECK_FALSE(chrome.windowHovered);
+    CHECK_FALSE(app.fileDropBusy());
     CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
     CHECK(log.lines() == 0U);
     REQUIRE(app.tick());
     CHECK_FALSE(app.fileDropTarget().has_value());
     CHECK_FALSE(chrome.windowHovered);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+// ---- task F.3.1: the drop lands (I506-I514) ------------------------------------------------------------------------
+//
+// Each case pushes a whole drop as SDL events on the editor's only window -- POSITION over a site, then the FILEs, then
+// COMPLETE -- and ticks until no copy is pending. The scan database's generation is read before every tick, so "exactly
+// one rescan, in the commit tick" is a delta. The asset watcher is off: a rescan the watcher requested would move the
+// count the case reads. Do not move the mouse while they run (G6).
+
+namespace {
+
+// Every "drop: " and "assets: " record with its level, from any thread. Installed AFTER the app is created.
+class LandLogCapture {
+public:
+    LandLogCapture() {
+        engine::setLogCallback([this](const engine::LogRecord& record) {
+            if (!record.message.starts_with("drop: ") && !record.message.starts_with("assets: ")) {
+                return;
+            }
+            const std::lock_guard<std::mutex> lock{mutex};
+            lines.push_back(CapturedScriptLine{record.level, std::string{record.message}});
+        });
+    }
+    LandLogCapture(const LandLogCapture&) = delete;
+    LandLogCapture& operator=(const LandLogCapture&) = delete;
+    LandLogCapture(LandLogCapture&&) = delete;
+    LandLogCapture& operator=(LandLogCapture&&) = delete;
+    ~LandLogCapture() { engine::setLogCallback({}); }
+
+    // The texts at `level` that start with `prefix`.
+    [[nodiscard]] std::vector<std::string> at(engine::LogLevel level, std::string_view prefix) const {
+        const std::lock_guard<std::mutex> lock{mutex};
+        std::vector<std::string> out;
+        for (const CapturedScriptLine& line : lines) {
+            if (line.level == level && line.text.starts_with(prefix)) {
+                out.push_back(line.text);
+            }
+        }
+        return out;
+    }
+    // How many records start with `prefix`, at any level.
+    [[nodiscard]] std::size_t count(std::string_view prefix) const {
+        const std::lock_guard<std::mutex> lock{mutex};
+        return static_cast<std::size_t>(std::ranges::count_if(
+            lines, [prefix](const CapturedScriptLine& line) { return line.text.starts_with(prefix); }));
+    }
+
+private:
+    mutable std::mutex mutex;
+    std::vector<CapturedScriptLine> lines;
+};
+
+[[nodiscard]] std::string dropUtf8(const std::filesystem::path& path) {
+    const std::u8string bytes = path.u8string();
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
+void dropWriteBytes(const std::string& path, std::string_view bytes) {
+    const std::filesystem::path fsPath = scriptFsPath(path);
+    std::error_code ec;
+    std::filesystem::create_directories(fsPath.parent_path(), ec);
+    std::ofstream out(fsPath, std::ios::binary);
+    REQUIRE(out.is_open());
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+[[nodiscard]] std::string dropReadBytes(const std::string& path) {
+    std::ifstream in(scriptFsPath(path), std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+[[nodiscard]] bool dropPathExists(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::symlink_status(scriptFsPath(path), ec));
+}
+
+// The committed drag-in folder of the gate project, reached from the editor's source directory.
+[[nodiscard]] std::string dragInSamples() {
+    return dropUtf8(scriptFsPath(AERO_EDITOR_SRC_DIR).parent_path().parent_path() / "samples" / "phase-F-workflow" /
+                    "drag-in");
+}
+
+// The app on rig.root (no project when it is empty), the watcher off, the Console hidden, settled. False when the
+// platform or the GPU is absent.
+[[nodiscard]] bool openLandApp(DropRig& rig, const char* title) {
+    if (!rig.ctx.valid()) {
+        return false;
+    }
+    rig.window = rig.ctx.createWindow({.title = title, .width = 1280, .height = 720});
+    REQUIRE(rig.window.has_value());
+    rig.device = engine::rhi::Device::create();
+    if (!rig.device) {
+        return false;
+    }
+    rig.app = engine::editor::EditorApp::create(*rig.device, *rig.window, rig.ctx,
+                                                {.persistLayout = false,
+                                                 .unfocusedFrameCapHz = 0.0F,
+                                                 .projectPath = rig.root,
+                                                 .restoreLastProject = false,
+                                                 .recentProjectsPath = uniqueRecentsFile(),
+                                                 .assetWatch = {.enabled = false}});
+    REQUIRE(rig.app.has_value());
+    rig.app->panels().setVisible("Console", false);
+    rig.browser = dynamic_cast<engine::editor::AssetBrowserPanel*>(rig.app->panels().find("Assets"));
+    REQUIRE(rig.browser != nullptr);
+    rig.windowId = soleWindowId();
+    routingTicks(*rig.app, 2);
+    return true;
+}
+
+// POSITION over the site naming `folder` -- "" for empty contents, which is the folder shown -- ticked twice so the
+// panel records its sites and then hovers one. The window is still settling for a few frames after it opens (its size
+// and the host cursor's first events), so a try that finds the target elsewhere is made again, bounded. Returns the
+// point.
+[[nodiscard]] engine::Vec2 hoverFolder(DropRig& rig, std::string_view folder) {
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const engine::Vec2 contentsMin = chrome.contentsChildMin;
+        const engine::Vec2 contentsMax = chrome.contentsChildMax;
+        const engine::Vec2 contents = rectCentre(contentsMin, contentsMax);
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+        REQUIRE(app.tick());
+        engine::Vec2 at = contents;
+        if (!folder.empty()) {
+            const engine::editor::AssetDropSite* const site = siteIn(chrome, folder, contentsMin, contentsMax);
+            if (site == nullptr) {
+                continue;
+            }
+            at = clippedCentre(site->min, site->max, contentsMin, contentsMax);
+        }
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+        REQUIRE(app.tick());
+        if (app.fileDropTarget().has_value() && *app.fileDropTarget() == folder) {
+            return at;
+        }
+    }
+    FAIL("the drag never hovered '" << folder << "'");
+    return {};
+}
+
+// The FILEs, then COMPLETE, at `at`, and the one tick that handles them. `paths` must outlive the call.
+void dropPaths(DropRig& rig, engine::Vec2 at, const std::vector<std::string>& paths) {
+    for (const std::string& path : paths) {
+        pushDropEvent(SDL_EVENT_DROP_FILE, rig.windowId, at.x, at.y, path.c_str());
+    }
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+    REQUIRE(rig.app->tick());
+}
+
+// Hover `folder`, then drop `paths` on it.
+void dropOnFolder(DropRig& rig, std::string_view folder, const std::vector<std::string>& paths) {
+    dropPaths(rig, hoverFolder(rig, folder), paths);
+}
+
+struct LandSettle {
+    bool idle = false;
+    std::uint64_t movedInLastTick = 0;  // the scan generation's step in the tick the copy stopped being pending
+    std::uint64_t movedBefore = 0;      // its steps in every tick before that one
+};
+
+// Ticks until no copy is pending, bounded at 600 ticks; a short real pause per pending tick lets the worker run.
+[[nodiscard]] LandSettle settleDrop(engine::editor::EditorApp& app) {
+    LandSettle out;
+    for (int i = 0; i < 600; ++i) {
+        const std::uint64_t before = app.assetScanGeneration();
+        REQUIRE(app.tick());
+        const std::uint64_t moved = app.assetScanGeneration() - before;
+        if (!app.fileDropBusy()) {
+            out.idle = true;
+            out.movedInLastTick = moved;
+            return out;
+        }
+        out.movedBefore += moved;
+        std::this_thread::sleep_for(std::chrono::milliseconds{2});
+    }
+    return out;
+}
+
+[[nodiscard]] std::string landAssets(const DropRig& rig, std::string_view relative = {}) {
+    return relative.empty() ? rig.root + "/assets" : rig.root + "/assets/" + std::string(relative);
+}
+
+// Does any entry directly in `directory` start with the staging stem?
+[[nodiscard]] bool hasStagingEntry(const std::string& directory) {
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(scriptFsPath(directory), ec)) {
+        const std::string name = dropUtf8(entry.path().filename());
+        if (name.starts_with(engine::editor::DROP_STAGING_STEM)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("editor: a model dropped on a folder tile lands there, imports, and selects nothing (task F.3.1, I506)") {
+    // THE MISTAKE: a commit outside the reconcile block (no rescan that tick, or two); a drop that selects or
+    // navigates.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}, {"models/Textures/", ""}});
+    const std::string samples = dragInSamples();
+    const std::string boatBytes = dropReadBytes(samples + "/boat-sail-a.glb");
+    REQUIRE(boatBytes.size() > 1000U);
+    dropWriteBytes(landAssets(rig, "models/Textures/colormap.png"), dropReadBytes(samples + "/Textures/colormap.png"));
+    if (!openLandApp(rig, "drop i506")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    const std::string selectionBefore{app.assetBrowserSelection()};
+    const std::string directoryBefore = rig.browser->currentDirectory();
+    const std::string assetsLeaf{engine::editor::leafOf(rig.browser->root())};
+
+    const std::vector<std::string> paths{samples + "/boat-sail-a.glb"};
+    dropOnFolder(rig, "models", paths);
+    const LandSettle settled = settleDrop(app);
+    REQUIRE(settled.idle);
+    CHECK(settled.movedInLastTick == 1U);
+    CHECK(settled.movedBefore == 0U);
+
+    CHECK(dropReadBytes(landAssets(rig, "models/boat-sail-a.glb")) == boatBytes);
+    CHECK(dropPathExists(landAssets(rig, "models/boat-sail-a.glb.meta")));
+    CHECK_FALSE(hasStagingEntry(landAssets(rig, "models")));
+    const std::vector<std::string> infos = log.at(engine::LogLevel::Info, "drop: ");
+    REQUIRE(infos.size() == 1U);
+    CHECK(infos[0] == "drop: copied 'boat-sail-a.glb' into '" + assetsLeaf + "/models'");
+    CHECK(log.count("drop: ") == 1U);  // nothing else said a word
+    CHECK(std::string(app.assetBrowserSelection()) == selectionBefore);
+    CHECK(rig.browser->currentDirectory() == directoryBefore);
+
+    // It imports as if it had been placed there: selecting it reaches Imported.
+    app.requestAssetBrowserSelectEntry("models/boat-sail-a.glb");
+    for (int i = 0; i < 12 && app.modelImportState() != static_cast<int>(engine::editor::SessionState::Imported); ++i) {
+        REQUIRE(app.tick());
+    }
+    CHECK(app.modelImportState() == static_cast<int>(engine::editor::SessionState::Imported));
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a dropped folder lands whole, minus links, sidecars and special files (task F.3.1, I507)") {
+    // THE MISTAKE: a folder walk that follows links or copies sidecars, or a count dropped from the line.
+    DropRig rig;
+    rig.root = makeRoutingProject({});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/kit/a.png", "a-bytes");
+    dropWriteBytes(source + "/kit/.hidden", "h");
+    dropWriteBytes(source + "/kit/sub/b.txt", "b-bytes");
+    dropWriteBytes(source + "/kit/sub/c.meta", "sidecar");
+    std::error_code ec;
+    std::filesystem::create_symlink("a.png", scriptFsPath(source + "/kit/link"), ec);
+    const bool linked = !ec;
+    if (!linked) {
+        MESSAGE("symbolic link skipped: this platform refuses create_symlink");
+    }
+    if (!openLandApp(rig, "drop i507")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    const std::vector<std::string> paths{source + "/kit"};
+    dropOnFolder(rig, "", paths);
+    const LandSettle settled = settleDrop(app);
+    REQUIRE(settled.idle);
+    CHECK(settled.movedInLastTick == 1U);
+
+    CHECK(dropReadBytes(landAssets(rig, "kit/a.png")) == "a-bytes");
+    CHECK(dropReadBytes(landAssets(rig, "kit/.hidden")) == "h");
+    CHECK(dropReadBytes(landAssets(rig, "kit/sub/b.txt")) == "b-bytes");
+    CHECK_FALSE(dropPathExists(landAssets(rig, "kit/sub/c.meta")));
+    CHECK_FALSE(dropPathExists(landAssets(rig, "kit/link")));
+    const std::vector<std::string> infos = log.at(engine::LogLevel::Info, "drop: ");
+    REQUIRE(infos.size() == 1U);
+    const std::string counts =
+        std::string("(skipped ") + (linked ? "1" : "0") + " link(s), 1 sidecar(s), 0 special file(s))";
+    CHECK(infos[0].ends_with(counts));
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a taken name becomes the next free one and nothing is overwritten (task F.3.1, I508)") {
+    // THE MISTAKE: an overwrite; a byte-wise compare; an orphan sidecar adopted.
+    DropRig rig;
+    rig.root = makeRoutingProject(
+        {{"models/", ""}, {"models/boat.glb", "the old boat"}, {"models/boat-2.glb.meta", "orphan"}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/BOAT.glb", "the new boat");
+    if (!openLandApp(rig, "drop i508")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    const std::vector<std::string> paths{source + "/BOAT.glb"};
+    dropOnFolder(rig, "models", paths);
+    REQUIRE(settleDrop(app).idle);
+
+    CHECK(dropReadBytes(landAssets(rig, "models/BOAT-3.glb")) == "the new boat");
+    CHECK(dropReadBytes(landAssets(rig, "models/boat.glb")) == "the old boat");
+    const std::vector<std::string> infos = log.at(engine::LogLevel::Info, "drop: ");
+    REQUIRE(infos.size() == 1U);
+    CHECK(infos[0].find(" as 'BOAT-3.glb'") != std::string::npos);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a source inside the project, or holding it, is refused alone (task F.3.1, I509)") {
+    // THE MISTAKE: per-item refusal failing the whole drop, or a source that contains the project copied into itself.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"inside.png", "in"}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/ok.png", "ok-bytes");
+    if (!openLandApp(rig, "drop i509")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    const std::vector<std::string> first{landAssets(rig, "inside.png"), source + "/ok.png"};
+    dropOnFolder(rig, "", first);
+    REQUIRE(settleDrop(app).idle);
+    CHECK(dropReadBytes(landAssets(rig, "ok.png")) == "ok-bytes");
+    const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+    REQUIRE(warns.size() == 1U);
+    CHECK(warns[0].find("inside.png") != std::string::npos);
+    CHECK(warns[0].find("move it in the Assets panel instead") != std::string::npos);
+
+    // The folder that holds the whole project: nothing is copied and no copy starts.
+    const std::vector<std::string> second{dropUtf8(scriptFsPath(rig.root).parent_path())};
+    dropOnFolder(rig, "", second);
+    CHECK_FALSE(app.fileDropBusy());
+    REQUIRE(log.at(engine::LogLevel::Warn, "drop: ").size() == 2U);
+    CHECK_FALSE(hasStagingEntry(landAssets(rig)));
+    CHECK(log.at(engine::LogLevel::Info, "drop: ").size() == 1U);  // still only ok.png's line
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: each of the five refusals logs one line, copies nothing and starts no worker (task F.3.1, I510)") {
+    // THE MISTAKE: a rule order that reports the wrong reason, a refusal that logs twice, or a worker started anyway.
+    DropRig rig;
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    dropWriteBytes(source + "/b.png", "b-bytes");
+    const std::vector<std::string> one{source + "/a.png"};
+    const std::vector<std::string> other{source + "/b.png"};
+
+    SUBCASE("(a) no project is open") {
+        if (!openLandApp(rig, "drop i510a")) {
+            AERO_SKIP_OR_FAIL("no platform context or GPU device");
+        }
+        const LandLogCapture log;
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, 640.0F, 360.0F);
+        REQUIRE(rig.app->tick());
+        dropPaths(rig, engine::Vec2{640.0F, 360.0F}, one);
+        const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+        REQUIRE(warns.size() == 1U);
+        CHECK(warns[0] == "drop: refused, no project is open");
+        CHECK_FALSE(rig.app->fileDropBusy());
+        CHECK(log.count("drop: ") == 1U);
+    }
+    SUBCASE("(b) the game is running") {
+        rig.root = makeRoutingProject({});
+        if (!openLandApp(rig, "drop i510b")) {
+            AERO_SKIP_OR_FAIL("no platform context or GPU device");
+        }
+        engine::editor::EditorApp& app = *rig.app;
+        app.requestPlayControl(engine::editor::PlayControl::Play);
+        for (int i = 0; i < 8 && !app.playSession().active(); ++i) {
+            REQUIRE(app.tick());
+        }
+        REQUIRE(app.playSession().active());
+        routingTicks(app, 2);
+        const LandLogCapture log;
+        dropOnFolder(rig, "", one);
+        const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+        REQUIRE(warns.size() == 1U);
+        CHECK(warns[0] == "drop: refused, the game is running; stop it to add files");
+        CHECK_FALSE(app.fileDropBusy());
+        CHECK_FALSE(hasStagingEntry(landAssets(rig)));
+    }
+    SUBCASE("(c) the drop is over the Viewport") {
+        rig.root = makeRoutingProject({});
+        if (!openLandApp(rig, "drop i510c")) {
+            AERO_SKIP_OR_FAIL("no platform context or GPU device");
+        }
+        const LandLogCapture log;
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, 640.0F, 60.0F);
+        REQUIRE(rig.app->tick());
+        dropPaths(rig, engine::Vec2{640.0F, 60.0F}, one);
+        const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+        REQUIRE(warns.size() == 1U);
+        CHECK(warns[0] == "drop: refused, drop files onto the Assets panel");
+        CHECK_FALSE(rig.app->fileDropBusy());
+        CHECK_FALSE(hasStagingEntry(landAssets(rig)));
+    }
+    SUBCASE("(d) the drop holds text only") {
+        rig.root = makeRoutingProject({});
+        if (!openLandApp(rig, "drop i510d")) {
+            AERO_SKIP_OR_FAIL("no platform context or GPU device");
+        }
+        const LandLogCapture log;
+        const engine::Vec2 at = hoverFolder(rig, "");
+        const std::string text = "https://example.invalid/a.png";
+        pushDropEvent(SDL_EVENT_DROP_TEXT, rig.windowId, at.x, at.y, text.c_str());
+        pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+        REQUIRE(rig.app->tick());
+        const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+        REQUIRE(warns.size() == 1U);
+        CHECK(warns[0] == "drop: refused, the drop holds no file");
+        CHECK_FALSE(rig.app->fileDropBusy());
+        CHECK_FALSE(hasStagingEntry(landAssets(rig)));
+    }
+    SUBCASE("(e) a second drop while the first still copies") {
+        rig.root = makeRoutingProject({});
+        if (!openLandApp(rig, "drop i510e")) {
+            AERO_SKIP_OR_FAIL("no platform context or GPU device");
+        }
+        engine::editor::EditorApp& app = *rig.app;
+        const LandLogCapture log;
+        app.setFileDropHeldForTest(true);
+        dropOnFolder(rig, "", one);
+        REQUIRE(app.fileDropBusy());
+        dropOnFolder(rig, "", other);
+        const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+        REQUIRE(warns.size() == 1U);
+        CHECK(warns[0] == "drop: refused, a previous drop is still copying");
+        CHECK(app.fileDropBusy());
+
+        app.releaseFileDropForTest();
+        REQUIRE(settleDrop(app).idle);
+        CHECK(dropReadBytes(landAssets(rig, "a.png")) == "a-bytes");
+        CHECK_FALSE(dropPathExists(landAssets(rig, "b.png")));
+        CHECK(log.at(engine::LogLevel::Info, "drop: ").size() == 1U);
+    }
+    if (rig.app.has_value()) {
+        rig.app->requestQuit();
+        CHECK(rig.app->tick() == false);
+        rig.app.reset();
+    }
+}
+
+TEST_CASE("editor: a failed item leaves nothing in the folder and fails no other (task F.3.1, I511)") {
+    // THE MISTAKE: a failed item left in the folder under its hidden name, or one failure failing both.
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/good.png", "good-bytes");
+    dropWriteBytes(source + "/kit/ok.txt", "ok");
+    dropWriteBytes(source + "/kit/bad.txt", "locked");
+    std::error_code ec;
+    std::filesystem::permissions(scriptFsPath(source + "/kit/bad.txt"), std::filesystem::perms::none,
+                                 std::filesystem::perm_options::replace, ec);
+    REQUIRE_FALSE(ec);
+    {
+        const std::ifstream probe(scriptFsPath(source + "/kit/bad.txt"));
+        if (probe.is_open()) {
+            MESSAGE("skipped: the mode bits do not stop this process reading (root, or a platform without them)");
+            return;
+        }
+    }
+    DropRig rig;
+    rig.root = makeRoutingProject({});
+    if (!openLandApp(rig, "drop i511")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    const std::vector<std::string> paths{source + "/good.png", source + "/kit"};
+    dropOnFolder(rig, "", paths);
+    REQUIRE(settleDrop(app).idle);
+
+    CHECK(dropReadBytes(landAssets(rig, "good.png")) == "good-bytes");
+    CHECK_FALSE(dropPathExists(landAssets(rig, "kit")));
+    CHECK_FALSE(hasStagingEntry(landAssets(rig)));
+    CHECK(dropPathExists(rig.root + "/Library/Trash/0001/.aero-drop-2"));
+    const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+    REQUIRE(warns.size() == 1U);
+    CHECK(warns[0].find("'kit'") != std::string::npos);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+    std::filesystem::permissions(scriptFsPath(source + "/kit/bad.txt"), std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace, ec);
+}
+
+TEST_CASE("editor: while files copy into a folder, it and its ancestors cannot be changed (task F.3.1, I512)") {
+    // THE MISTAKE: a lock that is a raw prefix, or that blocks a sibling.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/props/", ""}, {"models/other.txt", "other"}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i512")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    app.requestAssetBrowserNavigate("models");
+    routingTicks(app, 3);
+
+    app.setFileDropHeldForTest(true);
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "models/props", paths);
+    REQUIRE(app.fileDropBusy());
+
+    const std::string lockText = "files are still being copied into 'models/props'";
+    app.requestAssetBrowserRename("models");
+    routingTicks(app, 2);
+    app.requestAssetBrowserRenameCommit("models2");
+    routingTicks(app, 2);
+    app.requestAssetBrowserMove("models/props", "");
+    routingTicks(app, 2);
+    app.requestAssetBrowserDelete("models/props");
+    routingTicks(app, 2);
+    app.requestAssetBrowserDeleteConfirm();
+    routingTicks(app, 2);
+    std::size_t refusals = 0;
+    for (const std::string& line : log.at(engine::LogLevel::Warn, "assets: ")) {
+        refusals += line.find(lockText) != std::string::npos ? 1U : 0U;
+    }
+    CHECK(refusals == 3U);
+    CHECK(dropPathExists(landAssets(rig, "models/props")));
+    CHECK_FALSE(dropPathExists(landAssets(rig, "models2")));
+
+    // A sibling of the destination is not locked.
+    app.requestAssetBrowserRename("models/other.txt");
+    routingTicks(app, 2);
+    app.requestAssetBrowserRenameCommit("renamed.txt");
+    routingTicks(app, 2);
+    CHECK(dropPathExists(landAssets(rig, "models/renamed.txt")));
+    CHECK_FALSE(dropPathExists(landAssets(rig, "models/other.txt")));
+
+    app.releaseFileDropForTest();
+    REQUIRE(settleDrop(app).idle);
+    CHECK(dropReadBytes(landAssets(rig, "models/props/a.png")) == "a-bytes");
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a project change or the app's end stops a copy and trashes it where it started (task F.3.1, I513)") {
+    // THE MISTAKE: a cancel that trashes into the NEW project, or a destructor that leaks a joinable thread.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    const std::string otherLocation = uniqueProjectLocation();
+    const engine::editor::ProjectCreateOutcome other =
+        engine::editor::createProject(otherLocation, "Other", "0.1.0", TS);
+    REQUIRE(other.problem == engine::editor::CreateProblem::Ok);
+    if (!openLandApp(rig, "drop i513")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    // A held copy into models/, dropped. Each arm then lets it begin and waits for its staged entry on the disk -- with
+    // no tick in between, so no commit has run -- and ends the copy its own way.
+    app.setFileDropHeldForTest(true);
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "models", paths);
+    REQUIRE(app.fileDropBusy());
+    const auto beginAndStage = [&]() {
+        app.releaseFileDropForTest();
+        const auto start = std::chrono::steady_clock::now();
+        while (!dropPathExists(landAssets(rig, "models/.aero-drop")) &&
+               std::chrono::steady_clock::now() - start < std::chrono::seconds{10}) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        REQUIRE(dropPathExists(landAssets(rig, "models/.aero-drop")));
+    };
+
+    SUBCASE("a project change") {
+        // The swap lands at the end of a tick, so the copy is held until the new project is open and then begun: the
+        // next tick finds a finished copy of the OLD project, which the commit leaves to the swap's cancel.
+        app.requestOpenProject(other.root);
+        for (int i = 0; i < 12 && app.projectRoot() != other.root; ++i) {
+            REQUIRE(app.tick());
+        }
+        REQUIRE(app.projectRoot() == other.root);
+        REQUIRE(app.fileDropBusy());
+        beginAndStage();
+        for (int i = 0; i < 12 && log.at(engine::LogLevel::Warn, "drop: cancelled").empty(); ++i) {
+            REQUIRE(app.tick());
+        }
+        CHECK(log.at(engine::LogLevel::Warn, "drop: cancelled").size() == 1U);
+        CHECK_FALSE(app.fileDropBusy());
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/.aero-drop")));
+        CHECK(dropPathExists(rig.root + "/Library/Trash/0001/models/.aero-drop"));
+        CHECK_FALSE(dropPathExists(other.root + "/assets/models"));
+        CHECK_FALSE(dropPathExists(other.root + "/Library/Trash"));
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/a.png")));
+    }
+    SUBCASE("the app's destruction") {
+        beginAndStage();
+        rig.app.reset();
+        CHECK(log.at(engine::LogLevel::Warn, "drop: cancelled").size() == 1U);
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/.aero-drop")));
+        CHECK(dropPathExists(rig.root + "/Library/Trash/0001/models/.aero-drop"));
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/a.png")));
+    }
+    if (rig.app.has_value()) {
+        rig.app->requestQuit();
+        CHECK(rig.app->tick() == false);
+        rig.app.reset();
+    }
+}
+
+TEST_CASE("editor: a copy that finishes while the game plays lands, and Stop leaves it (task F.3.1, I514)") {
+    // THE MISTAKE: a commit gated on Edit mode, so a copy that finishes in Play is lost.
+    DropRig rig;
+    rig.root = makeRoutingProject({});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i514")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+
+    app.setFileDropHeldForTest(true);
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "", paths);
+    REQUIRE(app.fileDropBusy());
+
+    app.requestPlayControl(engine::editor::PlayControl::Play);
+    for (int i = 0; i < 8 && !app.playSession().active(); ++i) {
+        REQUIRE(app.tick());
+    }
+    REQUIRE(app.playSession().active());
+    routingTicks(app, 2);
+    REQUIRE(app.fileDropBusy());
+
+    app.releaseFileDropForTest();
+    const LandSettle settled = settleDrop(app);
+    REQUIRE(settled.idle);
+    CHECK(app.playSession().active());
+    CHECK(settled.movedInLastTick == 1U);
+    CHECK(dropReadBytes(landAssets(rig, "a.png")) == "a-bytes");
+
+    app.requestPlayControl(engine::editor::PlayControl::Stop);
+    for (int i = 0; i < 8 && app.playSession().active(); ++i) {
+        REQUIRE(app.tick());
+    }
+    CHECK_FALSE(app.playSession().active());
+    CHECK(dropReadBytes(landAssets(rig, "a.png")) == "a-bytes");
 
     app.requestQuit();
     CHECK(app.tick() == false);

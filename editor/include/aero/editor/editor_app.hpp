@@ -121,6 +121,8 @@ class ScriptTranspiler;    // task 4.3.1: src-private (editor/src/script_transpi
                            // unique_ptr, the thumbnails posture.
 class PlayScripts;         // task 4.7.4: src-private (editor/src/play_scripts.hpp), held through a unique_ptr,
                            // the ScriptTranspiler posture: no public editor header names a script type.
+class FileDropCopy;        // task F.3.1: src-private (editor/src/file_drop_copy.hpp), the editor's one worker thread,
+                           // held through a unique_ptr, the PlayScripts posture.
 class SceneAssetLoader;    // task 3.1.5: src-private (editor/src/scene_asset_loader.hpp). Held through
                            // a unique_ptr, which is legal with an INCOMPLETE type here because
                            // ~EditorApp is defined OUT OF LINE in editor_app.cpp, where the definition
@@ -824,6 +826,13 @@ public:
     // the drop session's phase as static_cast<int>(FileDropPhase) -- the pendingFocusRoute() posture.
     [[nodiscard]] const std::optional<std::string>& fileDropTarget() const noexcept { return lastFileDropTarget; }
     [[nodiscard]] int fileDropPhase() const noexcept { return static_cast<int>(fileDropSession.phase()); }
+    // task F.3.1: a drop's copy is running or awaits its commit. Distinct names from the members behind them.
+    [[nodiscard]] bool fileDropBusy() const noexcept;
+    // The asset database's scan generation: one step per completed rescan, so "exactly one rescan ran" is a delta.
+    [[nodiscard]] std::uint64_t assetScanGeneration() const noexcept;
+    // Test seams for the copy: while held, a copy that starts waits to begin; releasing lets the running one begin.
+    void setFileDropHeldForTest(bool held) noexcept { fileDropHeldForTest = held; }
+    void releaseFileDropForTest() noexcept;
 
     // ---- task E.4.1: the per-project editor state's ONE observable ---------------------------------
     // SUCCESSFUL writes of <projectRoot>/Library/editor-state.json, lifetime, never reset. It is the
@@ -977,6 +986,17 @@ private:
     //
     // SEGMENT-WISE prefix, never a raw string prefix: "tex" must not contain "textures/a.aeromat".
     [[nodiscard]] bool assetOpBlockedByDirtyMaterial(std::string_view rel) const;
+
+    // task F.3.1 (D18): TRUE, with one WARN, when a copy into a folder is running and `rel` IS that folder or a folder
+    // above it. A sibling, a child and the assets root are not refused.
+    [[nodiscard]] bool assetOpBlockedByFileDrop(std::string_view verb, std::string_view rel) const;
+    // task F.3.1: the post-draw step of a Dropped session -- the verdict, the per-item checks, the copy's start.
+    void startFileDrop();
+    // task F.3.1: a finished copy lands (renames each staged entry to its final name, trashes what cannot land). TRUE
+    // when anything moved, so the same tick rescans once. Never selects and never navigates.
+    [[nodiscard]] bool commitFinishedFileDrop();
+    // task F.3.1: stops a running copy, trashes what it staged in the project it started in, and drops the job.
+    void cancelFileDrop();
 
     // task E.4.3 (D12): New Asset > Material records the SAME ActionKind::CreateMaterial the header's
     // New Material button records -- two affordances, ONE implementation, and createMaterialAsset is
@@ -1296,6 +1316,8 @@ private:
     // panel drew for it on the last tick (drained after every draw walk).
     FileDropSession fileDropSession;
     std::optional<std::string> lastFileDropTarget;
+    std::unique_ptr<FileDropCopy> fileDropJob;  // one drop at a time; joined on every path that drops it
+    bool fileDropHeldForTest = false;           // setFileDropHeldForTest(): later copies start held
 
     // ---- task E.4.1 ------------------------------------------------------------------------------
     // The (project root, recorded scene) pair last known to be on disk. A project CHANGE adopts them
