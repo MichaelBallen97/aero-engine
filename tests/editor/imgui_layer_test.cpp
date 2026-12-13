@@ -40644,3 +40644,41 @@ TEST_CASE("editor: a landed drop's pointer leaves ImGui, so no hover lingers in 
     CHECK(app.tick() == false);
     rig.app.reset();
 }
+
+TEST_CASE("editor: the INFO line counts skipped links, sidecars and special files each under its own name "
+          "(task F.3.1, I519)") {
+    // THE MISTAKE: two counters swapped in the line. The sample holds ONE link and TWO sidecars, so no swap reads the
+    // same (I507's one-and-one does).
+    DropRig rig;
+    rig.root = makeRoutingProject({});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/kit/a.png", "a-bytes");
+    dropWriteBytes(source + "/kit/one.meta", "sidecar-1");
+    dropWriteBytes(source + "/kit/sub/two.meta", "sidecar-2");
+    std::error_code ec;
+    std::filesystem::create_symlink("a.png", scriptFsPath(source + "/kit/link"), ec);
+    const bool linked = !ec;
+    if (!linked) {
+        MESSAGE("symbolic link skipped: this platform refuses create_symlink");
+    }
+    if (!openLandApp(rig, "drop i519")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    const std::vector<std::string> paths{source + "/kit"};
+    dropOnFolder(rig, "", paths);
+    REQUIRE(settleDrop(app).idle);
+
+    CHECK(dropReadBytes(landAssets(rig, "kit/a.png")) == "a-bytes");
+    const std::vector<std::string> infos = log.at(engine::LogLevel::Info, "drop: ");
+    REQUIRE(infos.size() == 1U);
+    const std::string counts =
+        std::string("(skipped ") + (linked ? "1" : "0") + " link(s), 2 sidecar(s), 0 special file(s))";
+    CHECK(infos[0].ends_with(counts));
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
