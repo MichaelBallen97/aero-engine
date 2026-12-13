@@ -40614,3 +40614,33 @@ TEST_CASE("editor: a target the panel drew once is not reported again while the 
     CHECK(app.tick() == false);
     rig.app.reset();
 }
+
+TEST_CASE("editor: a landed drop's pointer leaves ImGui, so no hover lingers in the panel (task F.3.1, I520)") {
+    // THE MISTAKE: the pointer left Live after a drop that landed, so ImGui keeps hovering the panel (and ignores the
+    // real mouse) from the drop point on.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i520")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+
+    const std::vector<std::string> paths{source + "/a.png"};
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(chrome.windowHovered);  // ANTI-VACUITY: the drag's pointer is what hovers the panel
+    dropPaths(rig, at, paths);
+    REQUIRE(settleDrop(app).idle);
+    routingTicks(app, 3);
+    REQUIRE(dropReadBytes(landAssets(rig, "models/a.png")) == "a-bytes");
+
+    CHECK_FALSE(chrome.windowHovered);
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK_FALSE(chrome.fileDropHovered);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
