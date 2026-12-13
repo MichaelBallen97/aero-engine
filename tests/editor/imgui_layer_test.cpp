@@ -40711,3 +40711,48 @@ TEST_CASE("editor: a staging name is chosen over the hidden names too, so a left
     CHECK(app.tick() == false);
     rig.app.reset();
 }
+
+TEST_CASE("editor: an item with nothing staged is not sent to the trash (task F.3.1, I522)") {
+    // THE MISTAKE: the cleanup of a failed or stopped item moves whatever its staging name points at, staged or not, and
+    // says it "left" an entry that was never there.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i522")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    // A held copy into models/, dropped: the worker has not begun, so nothing is staged.
+    app.setFileDropHeldForTest(true);
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "models", paths);
+    REQUIRE(app.fileDropBusy());
+    REQUIRE_FALSE(dropPathExists(landAssets(rig, "models/.aero-drop")));
+
+    SUBCASE("the app ends before the worker reaches the item") {
+        rig.app.reset();
+        CHECK(log.at(engine::LogLevel::Warn, "drop: cancelled").size() == 1U);
+        CHECK(log.at(engine::LogLevel::Warn, "drop: left").empty());
+        CHECK_FALSE(dropPathExists(rig.root + "/Library/Trash/0001"));
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/a.png")));
+    }
+    SUBCASE("the source is gone by the time the worker reaches it") {
+        std::error_code ec;
+        std::filesystem::remove(scriptFsPath(source + "/a.png"), ec);
+        REQUIRE_FALSE(ec);
+        app.releaseFileDropForTest();
+        REQUIRE(settleDrop(app).idle);
+        CHECK(log.at(engine::LogLevel::Warn, "drop: could not copy 'a.png'").size() == 1U);
+        CHECK(log.at(engine::LogLevel::Warn, "drop: left").empty());
+        CHECK_FALSE(dropPathExists(rig.root + "/Library/Trash/0001"));
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/a.png")));
+    }
+    if (rig.app.has_value()) {
+        rig.app->requestQuit();
+        CHECK(rig.app->tick() == false);
+        rig.app.reset();
+    }
+}
