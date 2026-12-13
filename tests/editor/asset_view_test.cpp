@@ -47,6 +47,7 @@ using engine::editor::iconColorFor;
 using engine::editor::iconLabelFor;
 using engine::editor::IGNORED_ASSET_NAME_SUFFIXES;
 using engine::editor::IGNORED_ASSET_NAMES;
+using engine::editor::importNotNeededText;
 using engine::editor::isBrowserVisibleName;
 using engine::editor::isIgnoredAssetName;
 using engine::editor::isMetaFileName;
@@ -1944,4 +1945,32 @@ TEST_CASE("asset view: every classifyAssetKind call passes a language it earned 
                                             "thumbnail_cache.cpp"};
     CHECK(neutral == expected);
     CHECK(calls >= 12U);  // anti-vacuity: 12 production calls at the branch point
+}
+
+// ---- AV78-AV79: task F.2.3 -- Import Details names what needs no import --------------------------------------------
+
+TEST_CASE("asset view: importNotNeededText names the eight kinds that need no import (task F.2.3, AV78)") {
+    CHECK(importNotNeededText("models", true, TS) == "'models' is a folder: it needs no import.");
+    // A folder is a folder whatever it is called.
+    CHECK(importNotNeededText("a.glb", true, TS) == "'a.glb' is a folder: it needs no import.");
+    // A scene is Text by kind, so the scene test must come first.
+    CHECK(importNotNeededText("levels/x.scene.json", false, TS) ==
+          "'levels/x.scene.json' is a scene: it needs no import.");
+    CHECK(importNotNeededText("textures/a.png", false, TS) == "'textures/a.png' is a texture: it needs no import.");
+    CHECK(importNotNeededText("sounds/a.wav", false, TS) == "'sounds/a.wav' is an audio file: it needs no import.");
+    CHECK(importNotNeededText("materials/red.aeromat", false, TS) ==
+          "'materials/red.aeromat' is a material: it needs no import.");
+    CHECK(importNotNeededText("prefabs/a.aeroprefab", false, TS) ==
+          "'prefabs/a.aeroprefab' is a prefab: it needs no import.");
+    CHECK(importNotNeededText("notes.txt", false, TS) == "'notes.txt' is a text file: it needs no import.");
+    // A .ts is a script in a TypeScript project and a text file in a C++ project (task 4.6.1).
+    CHECK(importNotNeededText("scripts/a.ts", false, TS) == "'scripts/a.ts' is a script: it needs no import.");
+    CHECK(importNotNeededText("scripts/a.ts", false, CPP) == "'scripts/a.ts' is a text file: it needs no import.");
+}
+
+TEST_CASE("asset view: importNotNeededText keeps the old sentence for a file no importer claims (task F.2.3, AV79)") {
+    CHECK(importNotNeededText("notes", false, TS) == "'notes': no importer claims this file type.");
+    CHECK(importNotNeededText("odd.xyz", false, TS) == "'odd.xyz': no importer claims this file type.");
+    // A Model-kind name reaching here is one no importer claimed: it is never told it "needs no import".
+    CHECK(importNotNeededText("boat.glb", false, TS) == "'boat.glb': no importer claims this file type.");
 }

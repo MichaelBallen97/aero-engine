@@ -3,14 +3,17 @@
 // std::span literal with no context of any kind.
 #include <aero/editor/asset_view.hpp>
 #include <aero/editor/editor_glyphs.hpp>
-#include <aero/editor/editor_theme.hpp>  // task E.6.1 -- iconColorFor's seven colours
-#include <aero/editor/esbuild_tool.hpp>  // task 4.4.1 -- isScriptAssetName (pure)
+#include <aero/editor/editor_theme.hpp>   // task E.6.1 -- iconColorFor's seven colours
+#include <aero/editor/esbuild_tool.hpp>   // task 4.4.1 -- isScriptAssetName (pure)
+#include <aero/editor/project_files.hpp>  // task F.2.3 -- leafOf
+#include <aero/editor/project_state.hpp>  // task F.2.3 -- isSceneFileName
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <span>
 #include <string>
 #include <string_view>
@@ -151,6 +154,45 @@ std::string_view assetKindLabel(AssetKind kind) noexcept {
             return "Unknown";
     }
     return "Unknown";  // unreachable; enumerated so a new AssetKind is a -Wswitch warning, not silent
+}
+
+std::string importNotNeededText(std::string_view relativePath, bool isFolder, ProjectLanguage language) {
+    const std::string_view leaf = leafOf(relativePath);
+    std::string_view noun;
+    if (!isFolder && isSceneFileName(leaf)) {
+        noun = "a scene";  // before the kind: a scene is Text by kind
+    } else {
+        switch (classifyAssetKind(leaf, isFolder, language)) {
+            case AssetKind::Folder:
+                noun = "a folder";
+                break;
+            case AssetKind::Texture:
+                noun = "a texture";
+                break;
+            case AssetKind::Audio:
+                noun = "an audio file";
+                break;
+            case AssetKind::Text:
+                noun = "a text file";
+                break;
+            case AssetKind::Material:
+                noun = "a material";
+                break;
+            case AssetKind::Script:
+                noun = "a script";
+                break;
+            case AssetKind::Prefab:
+                noun = "a prefab";
+                break;
+            case AssetKind::Model:
+            case AssetKind::Unknown:
+                break;
+        }
+    }
+    if (noun.empty()) {
+        return std::format("'{}': no importer claims this file type.", relativePath);
+    }
+    return std::format("'{}' is {}: it needs no import.", relativePath, noun);
 }
 
 namespace {

@@ -17,9 +17,11 @@
 // theme") -- "." / "-" / "..." stand in for full-width punctuation.
 #include "import_details_panel.hpp"
 
+#include <aero/editor/asset_view.hpp>       // task F.2.3: importNotNeededText
 #include <aero/editor/blender_service.hpp>  // task 3.2.4: the Blender section reads it, never writes it
 #include <aero/editor/model_import.hpp>
 #include <aero/editor/panel_context.hpp>
+#include <aero/editor/project.hpp>        // task F.2.3: effectiveProjectLanguage
 #include <aero/editor/project_files.hpp>  // task 3.2.2 (§A-2): leafOf, for the importer-identity fix
 
 #include "editor_theme_imgui.hpp"  // task E.6.1: toImVec4
@@ -733,10 +735,10 @@ void drawFailed(const ModelImportSession& session) {
 ImportDetailsPanel::ImportDetailsPanel() : cardPainter(std::make_unique<CardPainter>()) {}
 ImportDetailsPanel::~ImportDetailsPanel() = default;
 
-void ImportDetailsPanel::onDraw(PanelContext& /*context*/) {  // no World/Selection/Project read (D18's
-                                                              // "context is ignored" precedent)
+void ImportDetailsPanel::onDraw(PanelContext& context) {  // task F.2.3: reads context.project for the language only
     // task E.6.3 (D14): one recorded frame per onDraw, opened before any early return.
     beginCardRecordFrame(cardRecordValue);
+    statusTextValue.clear();
     if (sessionPtr == nullptr) {
         // The very first frame of a session's life: EditorApp::tick() reconciles and services the
         // session AFTER drawShellUi (INV-M12), so onDraw() can run once before setSession() ever has.
@@ -765,8 +767,9 @@ void ImportDetailsPanel::onDraw(PanelContext& /*context*/) {  // no World/Select
             mutedText("Select an asset in the Assets panel.");
             return;
         case SessionState::NotImportable: {
-            labelScratch = std::format("'{}': no importer claims this file type.", sessionPtr->target());
-            ImGui::TextWrapped("%s", labelScratch.c_str());
+            statusTextValue =
+                importNotNeededText(sessionPtr->target(), targetIsFolder, effectiveProjectLanguage(context.project));
+            ImGui::TextWrapped("%s", statusTextValue.c_str());
             return;
         }
         case SessionState::Failed:

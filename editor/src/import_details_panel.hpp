@@ -32,6 +32,12 @@ public:
     void onDraw(PanelContext& context) override;
 
     void setSession(const ModelImportSession* s) noexcept { sessionPtr = s; }  // reconciled, NEVER owned
+    // task F.2.3: whether the session's target is a folder -- a fact the session cannot know (it classifies by leaf
+    // alone). Reconciled by EditorApp every tick, never owned.
+    void setTargetIsFolder(bool folder) noexcept { targetIsFolder = folder; }
+    // task F.2.3: the sentence the NotImportable arm handed to the text widget on the last onDraw; "" when that arm
+    // did not draw. Exists because the sentence is otherwise unreadable by any tier that does not read pixels.
+    [[nodiscard]] const std::string& statusText() const noexcept { return statusTextValue; }
 
     ImportDetailsPanel();            // task E.6.3: allocates the card painter
     ~ImportDetailsPanel() override;  // out of line: CardPainter is incomplete here
@@ -82,6 +88,8 @@ public:
 
 private:
     const ModelImportSession* sessionPtr = nullptr;  // non-owning; ALWAYS null-check
+    bool targetIsFolder = false;                     // task F.2.3: setTargetIsFolder's value
+    std::string statusTextValue;                     // task F.2.3: statusText()'s member (the collision rule)
     bool applyRequested = false;
     bool revertRequested = false;
     // task 3.2.4

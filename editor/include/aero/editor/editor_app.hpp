@@ -580,6 +580,9 @@ public:
     [[nodiscard]] int modelImportState() const noexcept;  // static_cast<int>(SessionState) -- the enum
                                                           // itself stays out of this header's surface
     [[nodiscard]] std::string_view modelImportTarget() const noexcept;
+    // task F.2.3: the sentence Import Details drew for a NotImportable target on its last draw ("" if it drew none).
+    // A view into the panel's member: compare it, never store it.
+    [[nodiscard]] std::string_view importDetailsStatusText() const noexcept;
     // ---- task 3.2.1 request hooks: drive the form and Apply without a widget ----------------------
     void requestModelImportSettings(ImportSettings s) noexcept;
     void requestModelImportApply() noexcept;
@@ -1141,11 +1144,12 @@ private:
     std::string lastTitle;  // D16: setTitle() only when this string CHANGES
 
     // ---- task 3.2.1 -----------------------------------------------------------------------------
-    ModelImportSession importSession;                       // task 3.2.1 -- a VALUE member (INV-M13)
-    ImportDetailsPanel* importDetailsPanel = nullptr;       // non-owning; owned by `registry` (unique_ptr ->
-                                                            // address-stable, survives an EditorApp move).
-                                                            // Null when registerDefaultPanels == false --
-                                                            // ALWAYS null-check.
+    ModelImportSession importSession;                  // task 3.2.1 -- a VALUE member (INV-M13)
+    ImportDetailsPanel* importDetailsPanel = nullptr;  // non-owning; owned by `registry` (unique_ptr ->
+                                                       // address-stable, survives an EditorApp move).
+                                                       // Null when registerDefaultPanels == false --
+                                                       // ALWAYS null-check.
+    bool importTargetIsFolder = false;  // task F.2.3: set where importSession.setTarget runs, handed to the panel
     std::optional<ImportSettings> requestedImportSettings;  // one-shot, consumed by the next tick()
     bool requestedImportApply = false;                      // one-shot, ditto
 

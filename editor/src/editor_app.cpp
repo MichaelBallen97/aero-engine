@@ -1190,6 +1190,9 @@ bool EditorApp::tick() {
             const std::uint64_t gen = assetDatabase.generation();
             if (importSession.target() != selected || importSession.generation() != gen) {
                 importSession.setTarget(selected, gen);
+                // task F.2.3: the one fact the session cannot know. One stat per retarget, never per frame.
+                importTargetIsFolder =
+                    !selected.empty() && !canonicalDirectory(joinRelative(project.assetsRoot(), selected)).empty();
             }
         }
         // F9, a FIFTH application: EVERY one-shot is drained as its OWN statement, unconditionally,
@@ -1760,6 +1763,7 @@ bool EditorApp::tick() {
     importSession.service(project.assetsRoot(), assetDatabase, frameClock.deltaSeconds());
     if (importDetailsPanel != nullptr) {
         importDetailsPanel->setSession(&importSession);
+        importDetailsPanel->setTargetIsFolder(importTargetIsFolder);
     }
     // task 3.4.2 (D6/INV-5): the FOURTH occupant of this slot -- renderScene, serviceThumbnails, the
     // import session, and now the material preview. OUTSIDE the ImGui draw walk and BEFORE endFrame,
@@ -2077,6 +2081,9 @@ void EditorApp::drainScriptLog() {
 // select -> reconcile -> service loop has no black-box signature at all.
 std::size_t EditorApp::modelImportCount() const noexcept { return importSession.importCount(); }
 int EditorApp::modelImportState() const noexcept { return static_cast<int>(importSession.state()); }
+std::string_view EditorApp::importDetailsStatusText() const noexcept {
+    return importDetailsPanel != nullptr ? std::string_view(importDetailsPanel->statusText()) : std::string_view();
+}
 std::string_view EditorApp::modelImportTarget() const noexcept { return importSession.target(); }
 
 // task 3.2.4: the same black-box shape a second time -- an int, so BlenderState itself never reaches

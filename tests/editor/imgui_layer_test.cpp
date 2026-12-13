@@ -39351,3 +39351,42 @@ TEST_CASE("editor: a fallback raise into an overflowing tab row leaves the raise
     CHECK(app->tick() == false);
     app.reset();
 }
+
+// ---- task F.2.3: Import Details names what needs no import (I500) -------------------------------------------------
+
+TEST_CASE("editor: Import Details names a material and a folder as needing no import (task F.2.3, I500)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i500", .width = 640, .height = 360});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"materials/", ""}, {"models/", ""}});
+    REQUIRE(engine::editor::writeTextFileAtomic(root + "/assets/materials/red.aeromat", MINIMAL_AEROMAT_TEXT).empty());
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    // Routing off: a material act would otherwise raise Material over Import Details and the panel would not draw.
+    app->setFocusRoutingEnabled(false);
+    CHECK(app->importDetailsStatusText().empty());  // nothing drawn yet: the control for the two checks below
+
+    // The browser takes the selection in its own draw and the session retargets after the draw walk, so the sentence
+    // is drawn on the third tick.
+    app->requestAssetBrowserSelectEntry("materials/red.aeromat");
+    app->requestPanelFocus("Import Details");
+    routingTicks(*app, 3);
+    CHECK(app->importDetailsStatusText() == "'materials/red.aeromat' is a material: it needs no import.");
+
+    app->requestAssetBrowserSelectEntry("models");
+    app->requestPanelFocus("Import Details");
+    routingTicks(*app, 3);
+    CHECK(app->importDetailsStatusText() == "'models' is a folder: it needs no import.");
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
