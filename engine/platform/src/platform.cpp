@@ -435,6 +435,34 @@ std::optional<Event> translate(const SDL_Event& e) {
             ev.mouseWheel = MouseWheelData{x, y};
             return ev;
         }
+        // ---- file drops (task F.3.1): pollEvent copies the path of a DROP_FILE / DROP_TEXT ----
+        case SDL_EVENT_DROP_BEGIN:
+        case SDL_EVENT_DROP_POSITION:
+        case SDL_EVENT_DROP_FILE:
+        case SDL_EVENT_DROP_TEXT:
+        case SDL_EVENT_DROP_COMPLETE: {
+            Event ev;
+            switch (e.type) {
+                case SDL_EVENT_DROP_BEGIN:
+                    ev.type = EventType::DropBegin;
+                    break;
+                case SDL_EVENT_DROP_POSITION:
+                    ev.type = EventType::DropPosition;
+                    break;
+                case SDL_EVENT_DROP_FILE:
+                    ev.type = EventType::DropFile;
+                    break;
+                case SDL_EVENT_DROP_TEXT:
+                    ev.type = EventType::DropText;
+                    break;
+                default:
+                    ev.type = EventType::DropComplete;
+                    break;
+            }
+            ev.window = WindowId{e.drop.windowID};
+            ev.drop = DropData{e.drop.x, e.drop.y};
+            return ev;
+        }
         default:
             return std::nullopt;  // still-unmodeled events (display, text…) are drained, dropped
     }
@@ -831,6 +859,7 @@ bool Context::pollEvent(Event& out) {
         return false;
     }
     assert(std::this_thread::get_id() == ownerThread && "pollEvent() off the main thread");
+    dropTextValue.clear();  // a dropped path is offered with its own event only (task F.3.1)
     if (fullScreenReveal->pending()) {
         makeOpaque(fullScreenReveal->onPump(SDL_GetTicks()), true);
     }
@@ -855,6 +884,10 @@ bool Context::pollEvent(Event& out) {
         }
         if (ev) {
             inputState.process(*ev);  // tasks 0.3.2 and 4.4.3: fold key/mouse/gamepad/focus into the polled state
+            if (ev->type == EventType::DropFile || ev->type == EventType::DropText) {
+                // SDL frees its string at the next SDL_PollEvent, so the Context keeps its own copy (task F.3.1).
+                dropTextValue = (e.drop.data != nullptr) ? e.drop.data : "";
+            }
             out = *ev;
             return true;  // a modeled event: hand it out
         }

@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -93,6 +94,11 @@ public:
     //     while (ctx.pollEvent(ev)) { /* handle ev */ }
     bool pollEvent(Event& out);
 
+    // The UTF-8 path or text of the DropFile or DropText the last pollEvent returned; "" after any other event or after
+    // a false return. It is a copy owned by the Context: valid until the next pollEvent, and not the backend's string,
+    // which the backend frees at its next poll (task F.3.1).
+    [[nodiscard]] std::string_view droppedText() const noexcept { return dropTextValue; }
+
     // Advance input to a new frame: clears this-frame key/button edges, every gamepad slot's button
     // edges and the per-frame mouse motion/wheel deltas; held state (keyDown, held pad buttons, axes)
     // and the last mouse position persist. Call ONCE at the top of each frame, before the pollEvent
@@ -115,6 +121,7 @@ private:
     // pollEvent, before translate/discard. Cleared to {nullptr,nullptr} by default.
     void (*rawEventSink)(void* user, const void* sdlEvent) = nullptr;
     void* rawEventSinkUser = nullptr;
+    std::string dropTextValue;  // the last DropFile / DropText's string, copied in pollEvent
 };
 
 // The folder a game reads its shipped data from: UTF-8, ending in a separator, empty when the OS cannot say. It is the

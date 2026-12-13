@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>  // WHITE-BOX: this TU drives the backend directly to inject events.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -488,4 +489,115 @@ TEST_CASE("platform.cpp reads the clock in milliseconds and warns only on the fa
     // The event reveal is the normal path and logs nothing, so its second argument is false.
     CHECK(countOf(pump, "makeOpaque(fullScreenReveal->onFullScreenChange(e.window.windowID), false);") == 1U);
     CHECK(countOf(pump, "onFullScreenChange(") == 1U);
+}
+
+TEST_CASE(
+    "each of the five SDL drop events reaches its own EventType with its window and position (task F.3.1, WN16)") {
+    engine::platform::Context ctx{{.headless = true}};
+    struct Row {
+        SDL_EventType sdl;
+        engine::platform::EventType type;
+    };
+    const std::array<Row, 5> rows{Row{SDL_EVENT_DROP_BEGIN, engine::platform::EventType::DropBegin},
+                                  Row{SDL_EVENT_DROP_POSITION, engine::platform::EventType::DropPosition},
+                                  Row{SDL_EVENT_DROP_FILE, engine::platform::EventType::DropFile},
+                                  Row{SDL_EVENT_DROP_TEXT, engine::platform::EventType::DropText},
+                                  Row{SDL_EVENT_DROP_COMPLETE, engine::platform::EventType::DropComplete}};
+    for (const Row& row : rows) {
+        CAPTURE(static_cast<int>(row.type));
+        SDL_Event e{};
+        e.type = row.sdl;
+        e.drop.windowID = 9;
+        e.drop.x = 150.5F;
+        e.drop.y = 100.25F;
+        auto ev = roundTrip(ctx, e);
+        REQUIRE(ev.has_value());
+        CHECK(ev->type == row.type);
+        CHECK(ev->window.value == 9);
+        CHECK(ev->drop.x == doctest::Approx(150.5F));
+        CHECK(ev->drop.y == doctest::Approx(100.25F));
+    }
+}
+
+TEST_CASE("the Context keeps a copy of a dropped path that outlives the pushed buffer (task F.3.1, WN17)") {
+    engine::platform::Context ctx{{.headless = true}};
+    const std::string original = "/tmp/aero drop/\xC3\xBCn\xC3\xAF.glb";
+    auto* buffer = new char[original.size() + 1U];
+    std::copy(original.begin(), original.end(), buffer);
+    buffer[original.size()] = '\0';
+
+    SDL_Event e{};
+    e.type = SDL_EVENT_DROP_FILE;
+    e.drop.windowID = 3;
+    e.drop.data = buffer;
+    auto ev = roundTrip(ctx, e);
+    REQUIRE(ev.has_value());
+    CHECK(ev->type == engine::platform::EventType::DropFile);
+    std::fill(buffer, buffer + original.size(), 'X');  // the backend frees or reuses its own copy at the next poll
+    CHECK(ctx.droppedText() == original);
+    delete[] buffer;  // under ASan a Context that kept this pointer reads freed memory on the next line
+    CHECK(ctx.droppedText() == original);
+}
+
+TEST_CASE("a dropped path is offered with its own event only (task F.3.1, WN18)") {
+    engine::platform::Context ctx{{.headless = true}};
+    const auto pushDrop = [&ctx](SDL_EventType type, const char* data) {
+        SDL_Event e{};
+        e.type = type;
+        e.drop.windowID = 3;
+        e.drop.data = data;
+        return roundTrip(ctx, e);
+    };
+
+    auto file = pushDrop(SDL_EVENT_DROP_FILE, "/tmp/a.glb");
+    REQUIRE(file.has_value());
+    CHECK(ctx.droppedText() == "/tmp/a.glb");
+    SDL_Event focus{};
+    focus.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+    focus.window.windowID = 3;
+    auto next = roundTrip(ctx, focus);
+    REQUIRE(next.has_value());
+    CHECK(next->type == engine::platform::EventType::WindowFocusGained);
+    CHECK(ctx.droppedText().empty());
+
+    auto text = pushDrop(SDL_EVENT_DROP_TEXT, "some dropped text");
+    REQUIRE(text.has_value());
+    CHECK(text->type == engine::platform::EventType::DropText);
+    CHECK(ctx.droppedText() == "some dropped text");
+
+    auto none = pushDrop(SDL_EVENT_DROP_FILE, nullptr);
+    REQUIRE(none.has_value());
+    CHECK(none->type == engine::platform::EventType::DropFile);
+    CHECK(ctx.droppedText().empty());
+
+    pushDrop(SDL_EVENT_DROP_FILE, "/tmp/b.glb");
+    REQUIRE(ctx.droppedText() == "/tmp/b.glb");
+    engine::platform::Event drained;
+    CHECK_FALSE(ctx.pollEvent(drained));  // a poll that returns false offers nothing
+    CHECK(ctx.droppedText().empty());
+}
+
+TEST_CASE("a drag in flight never moves the game-facing mouse state (task F.3.1, WN19)") {
+    engine::platform::Context ctx{{.headless = true}};
+    SDL_Event motion{};
+    motion.type = SDL_EVENT_MOUSE_MOTION;
+    motion.motion.x = 10.0F;
+    motion.motion.y = 20.0F;
+    auto moved = roundTrip(ctx, motion);
+    REQUIRE(moved.has_value());
+    REQUIRE(ctx.input().mousePosition().x == doctest::Approx(10.0F));
+
+    for (const SDL_EventType type : {SDL_EVENT_DROP_BEGIN, SDL_EVENT_DROP_POSITION, SDL_EVENT_DROP_COMPLETE}) {
+        SDL_Event e{};
+        e.type = type;
+        e.drop.x = 300.0F;
+        e.drop.y = 400.0F;
+        auto ev = roundTrip(ctx, e);
+        REQUIRE(ev.has_value());
+    }
+    CHECK(ctx.input().mousePosition().x == doctest::Approx(10.0F));
+    CHECK(ctx.input().mousePosition().y == doctest::Approx(20.0F));
+    for (std::size_t b = 0; b < static_cast<std::size_t>(engine::platform::MouseButton::Count); ++b) {
+        CHECK_FALSE(ctx.input().mouseButtonDown(static_cast<engine::platform::MouseButton>(b)));
+    }
 }
