@@ -40537,8 +40537,9 @@ TEST_CASE("editor: a file drag still hovers and lands while the search field hol
 //
 // Each one drives the same SDL drop events as I501-I515 and reads what the Assets panel drew or what the folder holds.
 
-TEST_CASE("editor: a drag that moves off a folder tile onto a file tile or empty contents loses the tile's target "
-          "(task F.3.1, I517)") {
+TEST_CASE(
+    "editor: a drag that moves off a folder tile onto a file tile or empty contents loses the tile's target "
+    "(task F.3.1, I517)") {
     // THE MISTAKE: the hovered site kept from an earlier frame, so a drag that left a folder tile still drops into it.
     DropRig rig;
     if (!openDropRig(rig, "drop i517")) {
@@ -40645,8 +40646,9 @@ TEST_CASE("editor: a landed drop's pointer leaves ImGui, so no hover lingers in 
     rig.app.reset();
 }
 
-TEST_CASE("editor: the INFO line counts skipped links, sidecars and special files each under its own name "
-          "(task F.3.1, I519)") {
+TEST_CASE(
+    "editor: the INFO line counts skipped links, sidecars and special files each under its own name "
+    "(task F.3.1, I519)") {
     // THE MISTAKE: two counters swapped in the line. The sample holds ONE link and TWO sidecars, so no swap reads the
     // same (I507's one-and-one does).
     DropRig rig;
@@ -40683,8 +40685,9 @@ TEST_CASE("editor: the INFO line counts skipped links, sidecars and special file
     rig.app.reset();
 }
 
-TEST_CASE("editor: a staging name is chosen over the hidden names too, so a leftover one is never touched "
-          "(task F.3.1, I521)") {
+TEST_CASE(
+    "editor: a staging name is chosen over the hidden names too, so a leftover one is never touched "
+    "(task F.3.1, I521)") {
     // THE MISTAKE: the staging name picked over a listing without hidden entries, so a leftover `.aero-drop` collides
     // with it: the copy fails, and the cleanup then trashes the leftover.
     DropRig rig;
@@ -40713,8 +40716,8 @@ TEST_CASE("editor: a staging name is chosen over the hidden names too, so a left
 }
 
 TEST_CASE("editor: an item with nothing staged is not sent to the trash (task F.3.1, I522)") {
-    // THE MISTAKE: the cleanup of a failed or stopped item moves whatever its staging name points at, staged or not, and
-    // says it "left" an entry that was never there.
+    // THE MISTAKE: the cleanup of a failed or stopped item moves whatever its staging name points at, staged or not,
+    // and says it "left" an entry that was never there.
     DropRig rig;
     rig.root = makeRoutingProject({{"models/", ""}});
     const std::string source = uniqueProjectLocation();
@@ -40757,8 +40760,9 @@ TEST_CASE("editor: an item with nothing staged is not sent to the trash (task F.
     }
 }
 
-TEST_CASE("editor: a second drag over the panel while a copy runs is told so, and no outline promises it "
-          "(task F.3.1, I523)") {
+TEST_CASE(
+    "editor: a second drag over the panel while a copy runs is told so, and no outline promises it "
+    "(task F.3.1, I523)") {
     // THE MISTAKE: the hover verdict ignoring a running copy, so the tooltip promises a copy the commit then refuses.
     DropRig rig;
     rig.root = makeRoutingProject({{"models/", ""}});
@@ -40790,8 +40794,9 @@ TEST_CASE("editor: a second drag over the panel while a copy runs is told so, an
     rig.app.reset();
 }
 
-TEST_CASE("editor: a drag over a folder tile hovers it while the window holds the keyboard and the host cursor is "
-          "elsewhere (task F.3.1, I524)") {
+TEST_CASE(
+    "editor: a drag over a folder tile hovers it while the window holds the keyboard and the host cursor is "
+    "elsewhere (task F.3.1, I524)") {
     // THE MISTAKE: the drag's position fed to ImGui BEFORE the backend's NewFrame. A window with the keyboard and no
     // mouse focus gets the host cursor queued by the backend (imgui_impl_sdl3.cpp:778), which then wins over the fed
     // position, so the drag hovers whatever the real cursor is over. Only a focused window shows it, so the case
