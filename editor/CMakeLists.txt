@@ -170,6 +170,7 @@ add_library(aero_editor_core STATIC
     src/viewport_options.cpp     # task F.2.2 -- the viewport's options as one value and its request; PURE
     src/context_router.cpp       # task E.3.2 -- the pure routing decision and the one-slot latch
     src/file_drop.cpp            # task F.3.1 -- the drop session, the verdict and its words; PURE, no <filesystem>
+    src/file_drop_copy.cpp       # task F.3.1 -- the drop's copy job and its ONE worker thread; logs nothing
     src/script_types.cpp         # task 4.2.2 -- the project's script declarations and tsconfig: the embedded texts and
                                  # the one writer; never logs
     src/cpp_project_template.cpp # task 4.5.2 -- the C++ project template's pure render; includes only its own header,
@@ -235,6 +236,11 @@ aero_embed_text_files(aero_editor_core
         cppProjectReadmeTemplate=${CMAKE_CURRENT_SOURCE_DIR}/templates/cpp-project/README.md.in
         cppProjectGitignoreTemplate=${CMAKE_CURRENT_SOURCE_DIR}/templates/cpp-project/gitignore.in)
 target_include_directories(aero_editor_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# task F.3.1: src/file_drop_copy.cpp starts the editor's one worker thread. tests/CMakeLists.txt (the console_model_test
+# note above find_package(Threads)) states the reason for an explicit link: on macOS and Windows nothing else provides
+# Threads::Threads, and a link inferred through static archives is green on one lane and red on another.
+find_package(Threads REQUIRED)
+target_link_libraries(aero_editor_core PRIVATE Threads::Threads)
 # SYSTEM so nothing lints or warns on a vendored header we neither own nor may patch. PRIVATE for the
 # same reason imgui is. NOTE (A13): this does NOT confine stb_image.h to one TU -- FindStb resolves to
 # vcpkg's SHARED per-triplet include root, which is already on every doctest-linking target's compile

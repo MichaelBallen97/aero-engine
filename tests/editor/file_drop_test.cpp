@@ -1,17 +1,33 @@
-// Aero Engine — the file-drop session, its verdict and its words (task F.3.1, DF1-DF10). Tier 0:
-// aero_editor_shell_test, no ImGui, no GPU, no window. Every case here is a statement about file_drop.hpp alone.
+// Aero Engine — the file-drop session, its verdict and its words (task F.3.1, DF1-DF10) and the copy job's names, lock,
+// classification and worker (DF11-DF22). Tier 0: aero_editor_shell_test, no ImGui, no GPU, no window; the copy cases do
+// bounded disk I/O under a scratch directory.
 #include <aero/editor/file_drop.hpp>
+#include <aero/editor/project_files.hpp>
 #include <aero/editor/text_file.hpp>
 #include <aero/platform/event.hpp>
+
+#include "../../editor/src/file_drop_copy.hpp"
 
 #include <doctest/doctest.h>
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
 #include <ostream>  // the 0.4.1 MSVC trap: this TU CHECKs std::string_view
+#include <random>
 #include <set>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace ed = engine::editor;
@@ -262,4 +278,482 @@ TEST_CASE("file drop: the pure session names no filesystem, log, ImGui or SDL sy
     for (const std::string& line : header) {
         CHECK(line.find("<filesystem>") == std::string::npos);
     }
+}
+
+// ================================================================================================
+// The copy job: names, lock, classification, the worker (DF11-DF22)
+// ================================================================================================
+
+namespace {
+
+class DropTempDir {
+public:
+    DropTempDir() {
+        std::error_code ec;
+        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+        static int counter = 0;  // doctest runs serially in one process
+        dirPath = base / ("aero_file_drop_test_" + std::to_string(++counter));
+        std::filesystem::remove_all(dirPath, ec);
+        std::filesystem::create_directories(dirPath, ec);
+    }
+    ~DropTempDir() {
+        std::error_code ec;
+        std::filesystem::permissions(dirPath, std::filesystem::perms::owner_all, std::filesystem::perm_options::add,
+                                     ec);
+        std::filesystem::remove_all(dirPath, ec);
+    }
+    DropTempDir(const DropTempDir&) = delete;
+    DropTempDir& operator=(const DropTempDir&) = delete;
+    DropTempDir(DropTempDir&&) = delete;
+    DropTempDir& operator=(DropTempDir&&) = delete;
+
+    [[nodiscard]] std::string utf8() const {
+        const std::u8string bytes = dirPath.u8string();
+        std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        for (char& c : text) {
+            if (c == '\\') {
+                c = '/';
+            }
+        }
+        return text;
+    }
+    [[nodiscard]] std::string join(std::string_view leaf) const { return utf8() + '/' + std::string(leaf); }
+
+private:
+    std::filesystem::path dirPath;
+};
+
+[[nodiscard]] std::filesystem::path pathOf(std::string_view utf8) {
+    const std::u8string bytes(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size());
+    return std::filesystem::path(bytes);
+}
+
+void makeDirs(std::string_view absolute) {
+    std::error_code ec;
+    std::filesystem::create_directories(pathOf(absolute), ec);
+    REQUIRE_FALSE(ec);
+}
+
+void writeBytes(std::string_view absolute, std::string_view bytes) {
+    std::ofstream out(pathOf(absolute), std::ios::binary | std::ios::trunc);
+    REQUIRE(static_cast<bool>(out));
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+[[nodiscard]] std::string readBytes(std::string_view absolute) {
+    std::ifstream in(pathOf(absolute), std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+[[nodiscard]] bool existsPath(std::string_view absolute) {
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::symlink_status(pathOf(absolute), ec));
+}
+
+// True when the link was made; a platform that refuses (Windows without Developer Mode) reports false.
+[[nodiscard]] bool makeFileLink(std::string_view target, std::string_view link) {
+    std::error_code ec;
+    std::filesystem::create_symlink(pathOf(target), pathOf(link), ec);
+    return !ec;
+}
+[[nodiscard]] bool makeDirectoryLink(std::string_view target, std::string_view link) {
+    std::error_code ec;
+    std::filesystem::create_directory_symlink(pathOf(target), pathOf(link), ec);
+    return !ec;
+}
+
+// A named pipe through the shell, so no preprocessor arm is needed: where `mkfifo` is absent (Windows) the path is
+// simply not a FIFO afterwards and the caller reports the skip.
+[[nodiscard]] bool makeFifo(std::string_view absolute) {
+    const std::string command = "mkfifo '" + std::string(absolute) + "' > /dev/null 2>&1";
+    const int status = std::system(command.c_str());  // NOLINT(cert-env33-c, concurrency-mt-unsafe)
+    std::error_code ec;
+    return status == 0 && std::filesystem::is_fifo(pathOf(absolute), ec);
+}
+
+[[nodiscard]] std::vector<std::string_view> views(const std::vector<std::string>& names) {
+    return {names.begin(), names.end()};
+}
+
+[[nodiscard]] std::string pseudoRandomBytes(std::size_t count, std::uint32_t seed) {
+    std::mt19937 engine(seed);
+    std::string bytes(count, '\0');
+    for (char& byte : bytes) {
+        byte = static_cast<char>(engine() & 0xFFU);
+    }
+    return bytes;
+}
+
+[[nodiscard]] ed::FileDropJobSpec specOver(const DropTempDir& assets, std::string_view destination) {
+    ed::FileDropJobSpec spec;
+    spec.projectRoot = assets.join("project");
+    spec.assetsRoot = assets.utf8();
+    spec.destinationRelative = std::string(destination);
+    return spec;
+}
+
+[[nodiscard]] bool waitFinished(const ed::FileDropCopy& job, std::chrono::milliseconds cap) {
+    const auto deadline = std::chrono::steady_clock::now() + cap;
+    while (!job.finished()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+[[nodiscard]] std::string rawText(std::string_view absolutePathUtf8) {
+    const ed::FileReadResult read = ed::readTextFile(absolutePathUtf8);
+    REQUIRE(read.text.has_value());
+    return *read.text;
+}
+
+}  // namespace
+
+TEST_CASE("file drop: a copy locks the destination and the folders above it, nothing else (task F.3.1, DF11)") {
+    // THE MISTAKE: a raw string prefix ("model" locking "models"), or a child of the destination refused.
+    CHECK(ed::dropDestinationLocked("models/props", "models"));
+    CHECK(ed::dropDestinationLocked("models/props", "models/props"));
+    CHECK_FALSE(ed::dropDestinationLocked("models/props", "models/props/x"));
+    CHECK_FALSE(ed::dropDestinationLocked("models/props", "model"));
+    CHECK_FALSE(ed::dropDestinationLocked("models/props", "models2"));
+    CHECK_FALSE(ed::dropDestinationLocked("models", ""));
+    CHECK_FALSE(ed::dropDestinationLocked("", "models"));
+    CHECK_FALSE(ed::dropDestinationLocked("", ""));
+}
+
+TEST_CASE("file drop: a leaf splits at its last dot, a free name stays and a taken one counts up (task F.3.1, DF12)") {
+    // THE MISTAKE: an orphan sidecar adopted; a byte-wise compare on a case-insensitive volume; a folder split at its
+    // dot.
+    const auto parts = [](std::string_view leaf, bool isDirectory) {
+        const ed::DropLeafParts split = ed::splitDropLeaf(leaf, isDirectory);
+        return std::pair<std::string, std::string>(std::string(split.stem), std::string(split.suffix));
+    };
+    using Parts = std::pair<std::string, std::string>;
+    CHECK(parts("boat.glb", false) == Parts("boat", ".glb"));
+    CHECK(parts("a.tar.gz", false) == Parts("a.tar", ".gz"));
+    CHECK(parts("noext", false) == Parts("noext", ""));
+    CHECK(parts(".env", false) == Parts(".env", ""));
+    CHECK(parts("trailing.", false) == Parts("trailing", "."));
+    CHECK(parts("my.models", true) == Parts("my.models", ""));
+
+    const std::vector<std::string> taken = {"Boat.GLB", "boat-2.glb.meta"};
+    CHECK(ed::dropFinalLeaf("boat.glb", false, views(taken)) == "boat-3.glb");
+    const std::vector<std::string> folders = {"Models"};
+    CHECK(ed::dropFinalLeaf("models", true, views(folders)) == "models-2");
+    CHECK(ed::dropFinalLeaf("free.png", false, views(taken)) == "free.png");
+    // A name whose sidecar is present is taken even when the name itself is not listed.
+    const std::vector<std::string> orphan = {"wood.png.meta"};
+    CHECK(ed::dropFinalLeaf("wood.png", false, views(orphan)) == "wood-2.png");
+
+    std::vector<std::string> crowded;
+    crowded.emplace_back("a.bin");
+    for (std::size_t n = 2; n <= ed::MAX_DROP_NAME_ATTEMPTS; ++n) {
+        crowded.push_back("a-" + std::to_string(n) + ".bin");
+    }
+    CHECK(ed::dropFinalLeaf("a.bin", false, views(crowded)).empty());
+}
+
+TEST_CASE("file drop: staging leaves are distinct, free and hidden (task F.3.1, DF13)") {
+    // THE MISTAKE: two items sharing one staging entry.
+    const std::vector<std::string> listing = {".aero-drop", "x"};
+    const std::vector<std::string> leaves = ed::dropStagingLeaves(3, views(listing));
+    REQUIRE(leaves.size() == 3U);
+    CHECK(leaves[0] == ".aero-drop-2");
+    CHECK(leaves[1] == ".aero-drop-3");
+    CHECK(leaves[2] == ".aero-drop-4");
+    for (const std::string& leaf : leaves) {
+        CHECK(ed::isHiddenName(leaf));
+    }
+    const std::vector<std::string> none;
+    const std::vector<std::string> fresh = ed::dropStagingLeaves(2, views(none));
+    REQUIRE(fresh.size() == 2U);
+    CHECK(fresh[0] == ".aero-drop");
+    CHECK(fresh[1] == ".aero-drop-2");
+    CHECK(ed::dropStagingLeaves(0, views(none)).empty());
+}
+
+TEST_CASE("file drop: an item is judged by both containment directions and its own kind (task F.3.1, DF14)") {
+    // THE MISTAKE: containment tested in one direction only; a trailing separator giving an empty leaf.
+    const DropTempDir base;
+    const std::string project = base.join("P");
+    makeDirs(project + "/assets");
+    writeBytes(project + "/project.json", "{}");
+    writeBytes(project + "/assets/a.png", "png");
+    makeDirs(base.join("outdir"));
+    writeBytes(base.join("out.txt"), "text");
+    writeBytes(base.join("x.meta"), "meta");
+
+    CHECK(ed::classifyDropItem(project + "/assets/a.png", project).refusal == ed::DropItemRefusal::InsideProject);
+    CHECK(ed::classifyDropItem(project + "/project.json", project).refusal == ed::DropItemRefusal::InsideProject);
+    CHECK(ed::classifyDropItem(project, project).refusal == ed::DropItemRefusal::InsideProject);
+    CHECK(ed::classifyDropItem(base.utf8(), project).refusal == ed::DropItemRefusal::ContainsProject);
+
+    const ed::DropItemCheck file = ed::classifyDropItem(base.join("out.txt"), project);
+    CHECK(file.refusal == ed::DropItemRefusal::None);
+    CHECK(file.leaf == "out.txt");
+    CHECK_FALSE(file.isDirectory);
+
+    const ed::DropItemCheck folder = ed::classifyDropItem(base.join("outdir") + "/", project);
+    CHECK(folder.refusal == ed::DropItemRefusal::None);
+    CHECK(folder.leaf == "outdir");
+    CHECK(folder.isDirectory);
+
+    CHECK(ed::classifyDropItem(base.join("missing.png"), project).refusal == ed::DropItemRefusal::Gone);
+    CHECK(ed::classifyDropItem(base.join("x.meta"), project).refusal == ed::DropItemRefusal::Sidecar);
+}
+
+TEST_CASE("file drop: a link is never followed, yet a path reaching the project through one is caught (DF15)") {
+    // THE MISTAKE: lexical-only containment; a link followed into its target.
+    const DropTempDir base;
+    const std::string project = base.join("P");
+    makeDirs(project + "/assets");
+    writeBytes(project + "/assets/a.png", "png");
+    writeBytes(base.join("real.txt"), "text");
+
+    if (!makeDirectoryLink(project + "/assets", base.join("L"))) {
+        MESSAGE("directory link skipped: this platform refuses create_directory_symlink");
+    } else {
+        CHECK(ed::classifyDropItem(base.join("L") + "/a.png", project).refusal == ed::DropItemRefusal::InsideProject);
+        CHECK(ed::classifyDropItem(base.join("L"), project).refusal == ed::DropItemRefusal::SymbolicLink);
+    }
+    if (!makeFileLink(base.join("real.txt"), base.join("flink"))) {
+        MESSAGE("file link skipped: this platform refuses create_symlink");
+    } else {
+        CHECK(ed::classifyDropItem(base.join("flink"), project).refusal == ed::DropItemRefusal::SymbolicLink);
+    }
+    if (!makeFifo(base.join("pipe"))) {
+        MESSAGE("FIFO skipped: this platform has no mkfifo");
+    } else {
+        CHECK(ed::classifyDropItem(base.join("pipe"), project).refusal == ed::DropItemRefusal::Special);
+    }
+}
+
+TEST_CASE("file drop: a folder copies whole, skipping links, sidecars and special files (task F.3.1, DF16)") {
+    // THE MISTAKE: a symlink followed; a sidecar copied; a hidden or roster file dropped.
+    const DropTempDir src;
+    const DropTempDir assets;
+    const std::string pack = src.join("pack");
+    makeDirs(pack + "/sub");
+    writeBytes(pack + "/a.png", "alpha");
+    writeBytes(pack + "/.hidden", "secret");
+    writeBytes(pack + "/Thumbs.db", "roster");
+    writeBytes(pack + "/sub/b.txt", "beta");
+    writeBytes(pack + "/sub/c.meta", "sidecar");
+    const bool linked = makeFileLink(pack + "/a.png", pack + "/link");
+    const bool piped = makeFifo(pack + "/pipe");
+
+    ed::FileDropJobSpec spec = specOver(assets, "");
+    spec.items.push_back(
+        ed::FileDropItem{.sourceAbsolute = pack, .leaf = "pack", .isDirectory = true, .stagingLeaf = ".aero-drop"});
+    std::vector<ed::DropItemResult> results;
+    const std::atomic<bool> stop{false};
+    ed::runDropCopy(spec, results, stop);
+
+    REQUIRE(results.size() == 1U);
+    CHECK(results[0].status == ed::DropCopyStatus::Copied);
+    CHECK(results[0].error.empty());
+    CHECK(results[0].skippedLinks == (linked ? 1U : 0U));
+    CHECK(results[0].skippedSidecars == 1U);
+    CHECK(results[0].skippedSpecial == (piped ? 1U : 0U));
+    const std::string staged = assets.join(".aero-drop");
+    CHECK(readBytes(staged + "/a.png") == "alpha");
+    CHECK(readBytes(staged + "/.hidden") == "secret");
+    CHECK(readBytes(staged + "/Thumbs.db") == "roster");
+    CHECK(readBytes(staged + "/sub/b.txt") == "beta");
+    CHECK_FALSE(existsPath(staged + "/sub/c.meta"));
+    CHECK_FALSE(existsPath(staged + "/link"));
+    CHECK_FALSE(existsPath(staged + "/pipe"));
+}
+
+TEST_CASE("file drop: one unreadable file fails its item and no other (task F.3.1, DF17)") {
+    // THE MISTAKE: an error swallowed into Copied, or one bad item failing the whole drop.
+    const DropTempDir src;
+    const DropTempDir assets;
+    makeDirs(src.join("bad"));
+    writeBytes(src.join("bad/ok.txt"), "fine");
+    writeBytes(src.join("bad/bad.txt"), "locked");
+    writeBytes(src.join("good.txt"), "good");
+    std::error_code ec;
+    std::filesystem::permissions(pathOf(src.join("bad/bad.txt")), std::filesystem::perms::none,
+                                 std::filesystem::perm_options::replace, ec);
+    REQUIRE_FALSE(ec);
+    {
+        const std::ifstream probe(pathOf(src.join("bad/bad.txt")));
+        if (probe.is_open()) {
+            MESSAGE("skipped: the mode bits do not stop this process reading (root, or a platform without them)");
+            return;
+        }
+    }
+
+    ed::FileDropJobSpec spec = specOver(assets, "");
+    spec.items.push_back(ed::FileDropItem{
+        .sourceAbsolute = src.join("bad"), .leaf = "bad", .isDirectory = true, .stagingLeaf = ".aero-drop"});
+    spec.items.push_back(ed::FileDropItem{.sourceAbsolute = src.join("good.txt"),
+                                          .leaf = "good.txt",
+                                          .isDirectory = false,
+                                          .stagingLeaf = ".aero-drop-2"});
+    std::vector<ed::DropItemResult> results;
+    const std::atomic<bool> stop{false};
+    ed::runDropCopy(spec, results, stop);
+
+    REQUIRE(results.size() == 2U);
+    CHECK(results[0].status == ed::DropCopyStatus::Failed);
+    CHECK_FALSE(results[0].error.empty());
+    CHECK(existsPath(assets.join(".aero-drop")));
+    CHECK(results[1].status == ed::DropCopyStatus::Copied);
+    CHECK(readBytes(assets.join(".aero-drop-2")) == "good");
+}
+
+TEST_CASE("file drop: a stopped copy creates nothing and a vanished source fails (task F.3.1, DF18)") {
+    // THE MISTAKE: a cancelled copy that runs to completion; a vanished source reported Copied.
+    const DropTempDir src;
+    const DropTempDir assets;
+    writeBytes(src.join("a.txt"), "a");
+    writeBytes(src.join("b.txt"), "b");
+
+    ed::FileDropJobSpec spec = specOver(assets, "");
+    spec.items.push_back(ed::FileDropItem{
+        .sourceAbsolute = src.join("a.txt"), .leaf = "a.txt", .isDirectory = false, .stagingLeaf = ".aero-drop"});
+    spec.items.push_back(ed::FileDropItem{
+        .sourceAbsolute = src.join("b.txt"), .leaf = "b.txt", .isDirectory = false, .stagingLeaf = ".aero-drop-2"});
+    std::vector<ed::DropItemResult> results;
+    const std::atomic<bool> stopped{true};
+    ed::runDropCopy(spec, results, stopped);
+    REQUIRE(results.size() == 2U);
+    CHECK(results[0].status == ed::DropCopyStatus::Stopped);
+    CHECK(results[1].status == ed::DropCopyStatus::Stopped);
+    CHECK_FALSE(existsPath(assets.join(".aero-drop")));
+    CHECK_FALSE(existsPath(assets.join(".aero-drop-2")));
+
+    std::error_code ec;
+    std::filesystem::remove(pathOf(src.join("a.txt")), ec);
+    const std::atomic<bool> running{false};
+    ed::runDropCopy(spec, results, running);
+    REQUIRE(results.size() == 2U);
+    CHECK(results[0].status == ed::DropCopyStatus::Failed);
+    CHECK_FALSE(results[0].error.empty());
+    CHECK(results[1].status == ed::DropCopyStatus::Copied);
+}
+
+TEST_CASE("file drop: a big file copies byte-equal and an existing staging entry is never overwritten (DF19)") {
+    // THE MISTAKE: overwrite_existing.
+    const DropTempDir src;
+    const DropTempDir assets;
+    const std::string bytes = pseudoRandomBytes(std::size_t{3} * 1024U * 1024U, 19U);
+    writeBytes(src.join("big.bin"), bytes);
+
+    ed::FileDropJobSpec spec = specOver(assets, "");
+    spec.items.push_back(ed::FileDropItem{
+        .sourceAbsolute = src.join("big.bin"), .leaf = "big.bin", .isDirectory = false, .stagingLeaf = ".aero-drop"});
+    std::vector<ed::DropItemResult> results;
+    const std::atomic<bool> stop{false};
+    ed::runDropCopy(spec, results, stop);
+    REQUIRE(results.size() == 1U);
+    CHECK(results[0].status == ed::DropCopyStatus::Copied);
+    CHECK(readBytes(assets.join(".aero-drop")) == bytes);
+
+    writeBytes(assets.join(".aero-drop"), "precious");
+    ed::runDropCopy(spec, results, stop);
+    REQUIRE(results.size() == 1U);
+    CHECK(results[0].status == ed::DropCopyStatus::Failed);
+    CHECK(readBytes(assets.join(".aero-drop")) == "precious");
+
+    // A staging FOLDER that is already there is refused the same way: it is never adopted.
+    const DropTempDir folderSrc;
+    makeDirs(folderSrc.join("pack"));
+    writeBytes(folderSrc.join("pack/a.txt"), "a");
+    makeDirs(assets.join(".aero-drop-2"));
+    ed::FileDropJobSpec folderSpec = specOver(assets, "");
+    folderSpec.items.push_back(ed::FileDropItem{
+        .sourceAbsolute = folderSrc.join("pack"), .leaf = "pack", .isDirectory = true, .stagingLeaf = ".aero-drop-2"});
+    ed::runDropCopy(folderSpec, results, stop);
+    REQUIRE(results.size() == 1U);
+    CHECK(results[0].status == ed::DropCopyStatus::Failed);
+    CHECK_FALSE(existsPath(assets.join(".aero-drop-2/a.txt")));
+}
+
+TEST_CASE("file drop: a held job waits for release, and an unreleased one is destroyed without copying (DF20)") {
+    // THE MISTAKE: a hold that copies anyway; a destructor that deadlocks on a held job.
+    const DropTempDir src;
+    const DropTempDir assets;
+    writeBytes(src.join("a.txt"), "held");
+
+    const auto makeSpec = [&] {
+        ed::FileDropJobSpec spec = specOver(assets, "");
+        spec.items.push_back(ed::FileDropItem{
+            .sourceAbsolute = src.join("a.txt"), .leaf = "a.txt", .isDirectory = false, .stagingLeaf = ".aero-drop"});
+        return spec;
+    };
+    {
+        std::unique_ptr<ed::FileDropCopy> job = ed::FileDropCopy::start(makeSpec(), true);
+        REQUIRE(job != nullptr);
+        CHECK_FALSE(waitFinished(*job, std::chrono::milliseconds(200)));
+        CHECK_FALSE(existsPath(assets.join(".aero-drop")));
+        job->release();
+        REQUIRE(waitFinished(*job, std::chrono::milliseconds(10000)));
+        job->join();
+        job->join();  // idempotent
+        REQUIRE(job->results().size() == 1U);
+        CHECK(job->results()[0].status == ed::DropCopyStatus::Copied);
+        CHECK(readBytes(assets.join(".aero-drop")) == "held");
+        CHECK(job->spec().items.size() == 1U);
+    }
+    const DropTempDir other;
+    ed::FileDropJobSpec spec = specOver(other, "");
+    spec.items.push_back(ed::FileDropItem{
+        .sourceAbsolute = src.join("a.txt"), .leaf = "a.txt", .isDirectory = false, .stagingLeaf = ".aero-drop"});
+    {
+        const std::unique_ptr<ed::FileDropCopy> job = ed::FileDropCopy::start(std::move(spec), true);
+        REQUIRE(job != nullptr);
+    }
+    CHECK_FALSE(existsPath(other.join(".aero-drop")));
+}
+
+TEST_CASE("file drop: the worker's source names no log, database, scene or UI and no delete (task F.3.1, DF21)") {
+    // THE MISTAKE: a worker that logs or touches the database; a second thread site.
+    const std::string worker = rawText(AERO_EDITOR_SRC_DIR "/file_drop_copy.cpp");
+    REQUIRE(worker.size() > 500U);
+    for (const std::string_view needle : {"AERO_LOG", "AssetDatabase", "World", "ImGui", "remove", "rename"}) {
+        CAPTURE(needle);
+        CHECK(worker.find(needle) == std::string::npos);
+    }
+    std::size_t threadSites = 0;
+    std::set<std::string> namingFiles;
+    std::error_code ec;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(AERO_EDITOR_SRC_DIR, ec)) {
+        if (entry.path().extension() != ".cpp") {
+            continue;
+        }
+        const std::u8string name = entry.path().filename().u8string();
+        const std::string leaf(reinterpret_cast<const char*>(name.data()), name.size());
+        for (const std::string& line : sourceCodeLines(std::string(AERO_EDITOR_SRC_DIR) + "/" + leaf)) {
+            if (line.find("std::thread") != std::string::npos) {
+                namingFiles.insert(leaf);
+                ++threadSites;
+            }
+        }
+    }
+    CHECK_FALSE(ec);
+    CHECK(threadSites >= 1U);
+    CHECK(namingFiles == std::set<std::string>{"file_drop_copy.cpp"});
+}
+
+TEST_CASE(
+    "file drop: a hidden folder and a roster file are refused by name, a sidecar by its kind (task F.3.1, DF22)") {
+    // THE MISTAKE: a top-level item the final rename would refuse, copied and then trashed.
+    const DropTempDir base;
+    const std::string project = base.join("P");
+    makeDirs(project + "/assets");
+    makeDirs(base.join(".cache"));
+    writeBytes(base.join("Thumbs.db"), "t");
+    writeBytes(base.join("x.meta"), "m");
+
+    const ed::DropItemCheck hidden = ed::classifyDropItem(base.join(".cache"), project);
+    CHECK(hidden.refusal == ed::DropItemRefusal::BadName);
+    CHECK(hidden.isDirectory);
+    CHECK(hidden.leaf == ".cache");
+    CHECK(ed::classifyDropItem(base.join("Thumbs.db"), project).refusal == ed::DropItemRefusal::BadName);
+    CHECK(ed::classifyDropItem(base.join("x.meta"), project).refusal == ed::DropItemRefusal::Sidecar);
 }

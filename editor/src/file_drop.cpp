@@ -1,6 +1,16 @@
 // Aero Engine — the file-drop session's out-of-line half (task F.3.1). PURE std C++ and the engine's event type:
 // no ImGui, no SDL, no logging, no filesystem. Every function here is total.
+#include <aero/editor/asset_actions.hpp>
+#include <aero/editor/asset_meta.hpp>
 #include <aero/editor/file_drop.hpp>
+#include <aero/editor/scene_containment.hpp>
+
+#include <cstddef>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace engine::editor {
 
@@ -129,6 +139,67 @@ std::string fileDropTooltipText(std::string_view assetsLabel, std::string_view d
         text += destinationRelative;
     }
     return text;
+}
+
+bool dropDestinationLocked(std::string_view destinationRelative, std::string_view operandRelative) noexcept {
+    // The operand is a folder at or above the destination: the destination lies within it, segment by segment.
+    return directoryWithin(destinationRelative, operandRelative);
+}
+
+DropLeafParts splitDropLeaf(std::string_view leaf, bool isDirectory) noexcept {
+    if (isDirectory) {
+        return {.stem = leaf, .suffix = {}};
+    }
+    const std::size_t dot = leaf.rfind('.');
+    if (dot == std::string_view::npos || dot == 0U) {
+        return {.stem = leaf, .suffix = {}};
+    }
+    return {.stem = std::string_view(leaf.data(), dot),
+            .suffix = std::string_view(leaf.data() + dot, leaf.size() - dot)};
+}
+
+namespace {
+
+// The listing plus, for every sidecar "X.meta", the name X it belongs to: an item must never adopt an orphan sidecar.
+std::vector<std::string> takenNames(std::span<const std::string_view> listingNames) {
+    std::vector<std::string> taken;
+    taken.reserve(listingNames.size() * 2U);
+    for (const std::string_view name : listingNames) {
+        taken.emplace_back(name);
+        if (isMetaFileName(name)) {
+            taken.emplace_back(name.substr(0, name.size() - ASSET_META_SUFFIX.size()));
+        }
+    }
+    return taken;
+}
+
+std::vector<std::string_view> viewsOf(const std::vector<std::string>& names) { return {names.begin(), names.end()}; }
+
+}  // namespace
+
+std::string dropFinalLeaf(std::string_view leaf, bool isDirectory, std::span<const std::string_view> listingNames) {
+    const DropLeafParts parts = splitDropLeaf(leaf, isDirectory);
+    const std::vector<std::string> taken = takenNames(listingNames);
+    return uniqueAssetFileName(parts.stem, parts.suffix, viewsOf(taken), MAX_DROP_NAME_ATTEMPTS);
+}
+
+std::vector<std::string> dropStagingLeaves(std::size_t count, std::span<const std::string_view> listingNames) {
+    std::vector<std::string> taken;
+    taken.reserve(listingNames.size() + count);
+    for (const std::string_view name : listingNames) {
+        taken.emplace_back(name);
+    }
+    std::vector<std::string> leaves;
+    leaves.reserve(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        std::string leaf = uniqueAssetFileName(DROP_STAGING_STEM, {}, viewsOf(taken), MAX_DROP_NAME_ATTEMPTS);
+        if (leaf.empty()) {
+            return {};
+        }
+        taken.push_back(leaf);
+        leaves.push_back(std::move(leaf));
+    }
+    return leaves;
 }
 
 }  // namespace engine::editor

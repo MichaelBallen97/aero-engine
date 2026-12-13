@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -69,5 +70,35 @@ struct FileDropFacts {
 // "Cannot drop here: <reason>" when refused.
 [[nodiscard]] std::string fileDropTooltipText(std::string_view assetsLabel, std::string_view destinationRelative,
                                               FileDropRefusal refusal);
+
+// ---- the copy's names and its lock (D16-D18) ---------------------------------------------------------------------
+// The hidden entry a dropped item is copied to first: the scan, the watcher and the browser all skip a leading '.'.
+inline constexpr std::string_view DROP_STAGING_STEM = ".aero-drop";
+inline constexpr std::size_t MAX_DROP_NAME_ATTEMPTS = 1000;
+
+// D18: is an operation on `operandRelative` refused while a copy into `destinationRelative` runs? True iff the operand
+// IS the destination or a folder above it, compared segment-wise. "" (the assets root) is never an operand: every
+// operation already refuses it.
+[[nodiscard]] bool dropDestinationLocked(std::string_view destinationRelative,
+                                         std::string_view operandRelative) noexcept;
+
+struct DropLeafParts {
+    std::string_view stem;
+    std::string_view suffix;
+};
+// A file splits at its LAST '.' that is not the first character ("boat.glb" -> boat|.glb, "a.tar.gz" -> a.tar|.gz,
+// "noext" -> noext|""); a folder never splits ("my.models" -> my.models|"").
+[[nodiscard]] DropLeafParts splitDropLeaf(std::string_view leaf, bool isDirectory) noexcept;
+
+// The final leaf for a dropped item: its own, or uniqueAssetFileName's next free one, over `listingNames` -- the
+// destination's COMPLETE, unfiltered listing -- PLUS every name X whose sidecar "X.meta" is present (a dropped file
+// must never adopt an orphan sidecar). "" when no name is free within MAX_DROP_NAME_ATTEMPTS.
+[[nodiscard]] std::string dropFinalLeaf(std::string_view leaf, bool isDirectory,
+                                        std::span<const std::string_view> listingNames);
+
+// `count` distinct staging leaves -- ".aero-drop", ".aero-drop-2", ... -- free in `listingNames` and of each other.
+// Empty when `count` names cannot be found within MAX_DROP_NAME_ATTEMPTS each.
+[[nodiscard]] std::vector<std::string> dropStagingLeaves(std::size_t count,
+                                                         std::span<const std::string_view> listingNames);
 
 }  // namespace engine::editor
