@@ -1,5 +1,5 @@
 // Aero Engine — the file-drop session, its verdict and its words (task F.3.1, DF1-DF10) and the copy job's names, lock,
-// classification and worker (DF11-DF27; DF28 and DF31 for the button rule, DF29 and DF30 for the resume). Tier 0:
+// classification and worker (DF11-DF27; DF28 and DF31 for the button rule, DF29, DF30 and DF32 for the resume). Tier 0:
 // aero_editor_shell_test, no ImGui, no GPU, no window; the copy cases do bounded disk I/O under a scratch directory.
 #include <aero/editor/file_drop.hpp>
 #include <aero/editor/project_files.hpp>
@@ -1026,6 +1026,8 @@ TEST_CASE(
         }
         if (line.find("fileDropSession.feed(") != std::string::npos) {
             ++feedLines;
+            // The third argument is the answer the ask line computed, never a constant.
+            CHECK(line.find("ctx->droppedText(), buttonHeld);") != std::string::npos);
         }
         if (line.find("void EditorApp::handleEvent(const platform::Event& ev) {") != std::string::npos) {
             handleBegin = i;
@@ -1036,6 +1038,7 @@ TEST_CASE(
         }
         if (line.find("fileDropSession.needsSystemButton(") != std::string::npos) {
             ++askLines;
+            CHECK(line.find("const bool buttonHeld = ") != std::string::npos);
             CHECK(i > handleBegin);
             CHECK(i < firstSwitch);
         }
@@ -1092,6 +1095,35 @@ TEST_CASE("file drop: a drop event after a mouse end resumes the drag with its i
     third.feed(dropEvent(pf::EventType::DropText, 1.0F, 1.0F), "some words", false);
     CHECK(third.phase() == ed::FileDropPhase::Dragging);
     CHECK(third.textItems() == 1U);
+}
+
+TEST_CASE(
+    "file drop: a COMPLETE right after a mouse end resumes the drag, then ends it by COMPLETE (task F.3.1, DF32)") {
+    // THE MISTAKE: a COMPLETE left out of the events that prove a drag, so a leave's COMPLETE that follows a mouse end
+    // in one tick is ignored: the session stays a mouse end, endedByComplete() stays false, and "the mouse left" is
+    // never fed.
+    ed::FileDropSession empty;
+    empty.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
+    empty.feed(mouseEvent(pf::EventType::MouseMoved), {}, false);
+    REQUIRE(empty.phase() == ed::FileDropPhase::Abandoned);
+    REQUIRE_FALSE(empty.endedByComplete());
+    empty.feed(dropEvent(pf::EventType::DropComplete, 6.0F, 7.0F), {}, false);
+    CHECK(empty.phase() == ed::FileDropPhase::Abandoned);
+    CHECK(empty.endedByComplete());
+    CHECK(empty.files().empty());
+    CHECK(empty.pointerX() == 6.0F);
+    CHECK(empty.pointerY() == 7.0F);
+
+    ed::FileDropSession withFile;
+    withFile.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
+    feedFile(withFile, "/tmp/a.png", 1.0F, 1.0F);
+    withFile.feed(mouseEvent(pf::EventType::MouseButtonUp), {}, false);
+    REQUIRE(withFile.phase() == ed::FileDropPhase::Abandoned);
+    withFile.feed(dropEvent(pf::EventType::DropComplete, 1.0F, 1.0F), {}, false);
+    CHECK(withFile.phase() == ed::FileDropPhase::Dropped);
+    CHECK(withFile.endedByComplete());
+    REQUIRE(withFile.files().size() == 1U);
+    CHECK(withFile.files()[0] == "/tmp/a.png");
 }
 
 TEST_CASE("file drop: an end by COMPLETE is final until the reset, whatever follows (task F.3.1, DF30)") {

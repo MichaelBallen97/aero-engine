@@ -621,6 +621,31 @@ TEST_CASE("the system's mouse button is the OS's answer, not the events this app
     CHECK_FALSE(ctx.systemMouseButtonHeld());
 }
 
+TEST_CASE("the system's mouse button query cannot throw, so the event pump may call it freely (task F.3.1, WN22)") {
+    engine::platform::Context ctx{{.headless = true}};
+    // THE MISTAKE: the query declared without noexcept, so a caller's own noexcept wrapper starts to terminate on a
+    // throw that was never meant to exist. The operator reads the declaration, never calls the function.
+    CHECK(noexcept(ctx.systemMouseButtonHeld()));
+    const engine::platform::Context& view = ctx;
+    CHECK(noexcept(view.systemMouseButtonHeld()));
+}
+
+TEST_CASE("an inert Context, one whose video init failed, reports no mouse button held (task F.3.1, WN23)") {
+    // The environment names a video driver SDL does not have, so SDL_Init(VIDEO) fails and the Context stays inert
+    // (D10). A non-headless Context leaves the hint alone, so the variable decides.
+    REQUIRE(SDL_setenv_unsafe("SDL_VIDEO_DRIVER", "aero_no_such_video_driver", 1) == 0);
+    bool held = true;
+    bool inert = false;
+    {
+        engine::platform::Context ctx{{.headless = false}};
+        inert = ctx.displays().empty();
+        held = ctx.systemMouseButtonHeld();
+    }
+    REQUIRE(SDL_unsetenv_unsafe("SDL_VIDEO_DRIVER") == 0);
+    REQUIRE(inert);  // anti-vacuity: the Context really was inert, so the answer below is the inert guard's
+    CHECK_FALSE(held);
+}
+
 TEST_CASE("platform.cpp asks SDL for the global mouse state, guarded before the assert (task F.3.1, WN21)") {
     const std::string source = strippedSourceAt(AERO_PLATFORM_INCLUDE_DIR "/../src/platform.cpp");
     REQUIRE_FALSE(source.empty());
