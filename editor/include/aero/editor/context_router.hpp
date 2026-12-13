@@ -114,6 +114,20 @@ struct RouteRaiseFacts {
 // the fall-back last. RT29 pins every adjacent pair.
 [[nodiscard]] RouteRaise routeRaise(const RouteRaiseFacts& facts) noexcept;
 
+// What a dock tab looks like after layout (task F.2.3): ImGui's own clip rule for a central-section tab
+// (imgui_widgets.cpp:10761, :10768). Named floats, never an ImGui type.
+struct DockTabSpan {
+    bool found = false;        // the window, its dock node's tab bar and its tab all exist
+    float tabMinX = 0.0F;      // BarRect.Min.x + trunc(tab->Offset - tab_bar->ScrollingAnim)
+    float tabMaxX = 0.0F;      // tabMinX + tab->Width
+    float visibleMinX = 0.0F;  // tab_bar->ScrollingRectMinX
+    float visibleMaxX = 0.0F;  // tab_bar->ScrollingRectMaxX
+};
+// performance-enum-size: the explicit underlying type is mandatory, like every engine enum.
+enum class DockTabView : std::uint8_t { Missing = 0, Clipped, InView };
+// Clipped iff the tab starts before the visible span or ends after it; a tab exactly on an edge is InView.
+[[nodiscard]] DockTabView dockTabView(const DockTabSpan& span) noexcept;
+
 // What EditorApp reads off the selection and the two sessions each tick, as VALUES (task F.2.3). Every
 // default is inert, so a partially-filled aggregate says "nothing happened", and a case names only what it
 // is about. The string_views point into the sessions and live only for the observe call.

@@ -72,6 +72,16 @@ RouteRaise routeRaise(const RouteRaiseFacts& facts) noexcept {
     return RouteRaise::FocusWindow;  // docked, no usable tab bar: frames 1-2 -- today's behaviour
 }
 
+DockTabView dockTabView(const DockTabSpan& span) noexcept {
+    if (!span.found) {
+        return DockTabView::Missing;
+    }
+    if (span.tabMinX < span.visibleMinX || span.tabMaxX > span.visibleMaxX) {
+        return DockTabView::Clipped;
+    }
+    return DockTabView::InView;
+}
+
 void ContextRouter::setEnabled(bool on) noexcept {
     enabledValue = on;
     if (!on) {

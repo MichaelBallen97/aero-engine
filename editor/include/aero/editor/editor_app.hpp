@@ -811,6 +811,11 @@ public:
     // contract). Exists because "the route raised the Inspector" and "the route took the keyboard" were
     // indistinguishable at every automated tier.
     [[nodiscard]] std::string_view keyboardFocusPanelId() const noexcept;
+    // task F.2.3: measure this panel's dock tab after every draw ("" stops, and it persists until changed), and read
+    // the last measurement as static_cast<int>(DockTabView) -- the pendingFocusRoute() posture. Exists because "the
+    // raised tab is in the bar" and "the raised tab is clipped out of it" read the same at every other seam.
+    void probeDockTab(std::string_view panelId);
+    [[nodiscard]] int dockTabProbeView() const noexcept;
 
     // ---- task E.4.1: the per-project editor state's ONE observable ---------------------------------
     // SUCCESSFUL writes of <projectRoot>/Library/editor-state.json, lifetime, never reset. It is the
@@ -1275,6 +1280,9 @@ private:
     // keyboardFocusPanelId()'s value, copied out of ShellUiState after every drawShellUi. A distinct name
     // from its accessor (the databasePtr/database() rule); a std::string, so the noexcept move survives it.
     std::string keyboardFocusPanel;
+    // task F.2.3: probeDockTab()'s panel id and the span its last measurement gave (found == false until one).
+    std::string tabProbePanel;
+    DockTabSpan tabProbeSpan{};
 
     // ---- task E.4.1 ------------------------------------------------------------------------------
     // The (project root, recorded scene) pair last known to be on disk. A project CHANGE adopts them

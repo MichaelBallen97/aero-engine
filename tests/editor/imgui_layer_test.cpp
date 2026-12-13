@@ -38841,6 +38841,22 @@ void routingTicks(engine::editor::EditorApp& app, int count) {
     }
 }
 
+// The longest a dock tab bar's scroll is waited on. The scroll reaches its target within 0.3 s of io.DeltaTime
+// (imgui_widgets.cpp:10186-10200), which is the real time between two NewFrames (imgui_impl_sdl3.cpp:1011-1018).
+constexpr std::chrono::milliseconds TAB_SCROLL_LIMIT{2000};
+
+// Ticks until the probed tab reads `want` or TAB_SCROLL_LIMIT of real time has passed; returns the ticks taken.
+[[nodiscard]] int ticksUntilTabView(engine::editor::EditorApp& app, engine::editor::DockTabView want) {
+    const auto start = std::chrono::steady_clock::now();
+    int ticks = 0;
+    while (app.dockTabProbeView() != static_cast<int>(want) &&
+           std::chrono::steady_clock::now() - start < TAB_SCROLL_LIMIT) {
+        REQUIRE(app.tick());
+        ++ticks;
+    }
+    return ticks;
+}
+
 // Puts the Inspector in front through an entity act, and checks that it came.
 void routeInspector(engine::editor::EditorApp& app, engine::Entity entity) {
     const std::size_t appliesBefore = app.focusRouteApplyCount();
@@ -39268,6 +39284,68 @@ TEST_CASE("editor: the act counter moves once per SelectEntry and by nothing els
     app->requestAssetBrowserCreateMaterial();
     routingTicks(*app, 4);
     CHECK(app->assetSelectActCount() == 3U);
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+// ---- task F.2.3: a fallback raise shows its tab (I499) ----------------------------------------------------------
+
+TEST_CASE("editor: a fallback raise into an overflowing tab row leaves the raised tab un-clipped (task F.2.3, I499)") {
+    // WHY: a keyboard in a sibling tab makes routeRaise choose SetWindowFocus, which only sets SelectedTabId
+    // (imgui.cpp:19611-19613). That is no scroll target, so in a node whose tab row overflows the raised tab stayed
+    // clipped out of the bar. The FocusWindow arm now queues the tab too (TabBarQueueFocus sets NextSelectedTabId, a
+    // scroll target, imgui_widgets.cpp:9997-10006). The probe reads ImGui's own clip rule on the tab after layout.
+    // 640 wide: the narrowest width whose span (84 px) holds the Inspector's 80-px tab, with a row that still
+    // overflows.
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i499", .width = 640, .height = 360});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"brick.aeromat", MINIMAL_AEROMAT_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    REQUIRE(app->focusRoutingEnabled());
+    using engine::editor::DockTabView;
+
+    // THE FIT PRECONDITION: the Inspector's tab lies wholly inside the span, so a later Clipped is a scroll's doing and
+    // InView can be reached. A narrower window, or a UI scale above 1, fails here with the cause named.
+    app->probeDockTab("Inspector");
+    static_cast<void>(ticksUntilTabView(*app, DockTabView::InView));
+    REQUIRE(app->dockTabProbeView() == static_cast<int>(DockTabView::InView));
+
+    // A SelectTab raise queues Material's tab, a scroll target: the Inspector slides left out of the span.
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    REQUIRE(app->lastRoutedPanelId() == "Material");
+    app->requestPanelFocus("Material");  // the keyboard into the sibling tab; scrolls nothing
+    routingTicks(*app, 2);
+    static_cast<void>(ticksUntilTabView(*app, DockTabView::Clipped));
+    REQUIRE(app->dockTabProbeView() == static_cast<int>(DockTabView::Clipped));
+    REQUIRE(app->keyboardFocusPanelId() == "Material");
+
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+    const std::size_t appliesBefore = app->focusRouteApplyCount();
+    app->selection().set(probe);
+    for (int i = 0; i < 4 && app->focusRouteApplyCount() == appliesBefore; ++i) {
+        REQUIRE(app->tick());
+    }
+    REQUIRE(app->focusRouteApplyCount() == appliesBefore + 1U);
+
+    const int scrollTicks = ticksUntilTabView(*app, DockTabView::InView);
+    INFO("ticks until the raised tab was in view: ", scrollTicks);
+    CHECK(app->dockTabProbeView() == static_cast<int>(DockTabView::InView));
+    CHECK(app->lastRoutedPanelId() == "Inspector");
+    CHECK(app->keyboardFocusPanelId() == "Inspector");
 
     app->requestQuit();
     CHECK(app->tick() == false);

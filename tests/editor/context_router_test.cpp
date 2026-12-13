@@ -13,6 +13,9 @@
 #include <utility>
 
 using engine::editor::ContextRouter;
+using engine::editor::DockTabSpan;
+using engine::editor::DockTabView;
+using engine::editor::dockTabView;
 using engine::editor::routedPanelId;
 using engine::editor::RouteGuards;
 using engine::editor::RouteObservation;
@@ -688,4 +691,36 @@ TEST_CASE("editor: RouteRaise's shape, and RouteRaiseFacts' defaults describe th
     CHECK_FALSE(facts.soleWindowInNode);
     CHECK_FALSE(facts.keyboardInSiblingTab);
     CHECK(facts.tabQueueable);
+}
+
+namespace {
+
+// A span over [minX, maxX] in a visible range of [0, 100], found.
+DockTabSpan spanAt(float minX, float maxX) {
+    return {.found = true, .tabMinX = minX, .tabMaxX = maxX, .visibleMinX = 0.0F, .visibleMaxX = 100.0F};
+}
+
+}  // namespace
+
+TEST_CASE("editor: dockTabView reads ImGui's own clip rule, edge-aligned is in view (task F.2.3, RT44)") {
+    static_assert(std::is_same_v<std::underlying_type_t<DockTabView>, std::uint8_t>);
+    static_assert(noexcept(dockTabView(DockTabSpan{})));
+    static_assert(static_cast<int>(DockTabView::Missing) == 0);
+
+    // The tab, its bar and its window must all exist: anything else is Missing, whatever the numbers say.
+    CHECK((dockTabView(DockTabSpan{}) == DockTabView::Missing));
+    DockTabSpan notFound = spanAt(10.0F, 20.0F);
+    notFound.found = false;
+    CHECK((dockTabView(notFound) == DockTabView::Missing));
+
+    // A tab exactly at both edges is IN view: ImGui clips on `<` and `>`, never `<=` and `>=`.
+    CHECK((dockTabView(spanAt(0.0F, 100.0F)) == DockTabView::InView));
+    CHECK((dockTabView(spanAt(40.0F, 60.0F)) == DockTabView::InView));
+
+    // 0.5 past either edge is clipped.
+    CHECK((dockTabView(spanAt(-0.5F, 50.0F)) == DockTabView::Clipped));
+    CHECK((dockTabView(spanAt(50.0F, 100.5F)) == DockTabView::Clipped));
+
+    // A tab wider than the visible span is clipped at both edges at once.
+    CHECK((dockTabView(spanAt(-10.0F, 110.0F)) == DockTabView::Clipped));
 }

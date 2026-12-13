@@ -1542,7 +1542,8 @@ bool EditorApp::tick() {
                     .fullScreenRequested = pendingFullScreenToggle,
                     .viewportOptionsAvailable = viewportPanel != nullptr,
                     .viewportOptions = viewportPanel != nullptr ? viewportPanel->viewportOptions() : ViewportOptions{},
-                    .viewportOptionsRequest = pendingViewportOptions};
+                    .viewportOptionsRequest = pendingViewportOptions,
+                    .tabProbeId = tabProbePanel};
     // Consumed: a request never survives the tick that carried it. Unlike applyDefaultLayout below,
     // these are NOT read back out of `ui` -- drawShellUi clears them as it applies them, and reading
     // them back would re-arm the request every frame (task 2.4.1).
@@ -1705,6 +1706,7 @@ bool EditorApp::tick() {
     // task E.3.2's keyboard fix: which window holds the keyboard after this tick's draw walk. A plain
     // string copied out of the shell state, so this file still names no ImGui symbol (I159(c)).
     keyboardFocusPanel = std::move(ui.keyboardFocusWindow);
+    tabProbeSpan = ui.tabProbe;  // task F.2.3: measured after the draw walk, copied out as plain floats
     // task 4.7.1: the control the toolbar accepted (a click, a request or a chord), applied once; then game focus is
     // decided from the keyboard's new holder (the Viewport two ticks after Play, D5).
     if (ui.playControlPressed.has_value()) {
@@ -2239,6 +2241,13 @@ std::uint64_t EditorApp::assetSelectActCount() const noexcept {
 std::string_view EditorApp::lastRoutedPanelId() const noexcept { return lastRoutedPanel; }
 
 std::string_view EditorApp::keyboardFocusPanelId() const noexcept { return keyboardFocusPanel; }
+
+void EditorApp::probeDockTab(std::string_view panelId) {
+    tabProbePanel = std::string(panelId);
+    tabProbeSpan = DockTabSpan{};  // a measurement of another panel's tab must not outlive the change
+}
+
+int EditorApp::dockTabProbeView() const noexcept { return static_cast<int>(dockTabView(tabProbeSpan)); }
 
 std::size_t EditorApp::focusRouteApplyCount() const noexcept { return focusRouteApplies; }
 std::size_t EditorApp::focusRouteHoldCount() const noexcept { return focusRouteHolds; }
