@@ -612,6 +612,77 @@ TEST_CASE("editor: an empty entity act does not cancel an asset act of the same 
     CHECK(router.awaitingVerdict());
 }
 
+TEST_CASE("editor: turning routing OFF ends a waiting act, so ON again resolves nothing (task F.2.3, RT45)") {
+    ContextRouter router;
+    const RouteObservation unsettled{.assetActs = 1,
+                                     .assetSelection = "models/a.gltf",
+                                     .importTarget = "models/a.gltf",
+                                     .importSettled = false,
+                                     .importClaimed = true};
+    router.observe(unsettled);
+    REQUIRE(router.awaitingVerdict());  // the wait exists BEFORE the switch goes off
+
+    router.setEnabled(false);
+    CHECK_FALSE(router.awaitingVerdict());
+    router.setEnabled(true);
+    CHECK_FALSE(router.awaitingVerdict());
+
+    // The session settles claimed on the very path the act named, with no new act: a wait that survived the
+    // switch would fire a raise for a click made before it went off.
+    RouteObservation settled = unsettled;
+    settled.importSettled = true;
+    router.observe(settled);
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.latchCount() == 0U);
+}
+
+TEST_CASE("editor: a waiting act ignores a verdict the import session gives for another path (task F.2.3, RT46)") {
+    ContextRouter router;
+    RouteObservation tick{.assetActs = 1,
+                          .assetSelection = "models/a.gltf",
+                          .importTarget = "models/a.gltf",
+                          .importSettled = false,
+                          .importClaimed = true};
+    router.observe(tick);
+    REQUIRE(router.awaitingVerdict());
+
+    // The selection still names a.gltf, but the settled verdict is about b.gltf: it says nothing of a.gltf.
+    tick.importTarget = "models/b.gltf";
+    tick.importSettled = true;
+    router.observe(tick);
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.latchCount() == 0U);
+    CHECK(router.awaitingVerdict());  // still waiting for a.gltf's own verdict
+
+    tick.importTarget = "models/a.gltf";  // now the verdict is a.gltf's
+    router.observe(tick);
+    CHECK((router.pending() == RouteSource::ImportableAsset));
+    CHECK(router.latchCount() == 1U);
+    CHECK_FALSE(router.awaitingVerdict());
+}
+
+TEST_CASE(
+    "editor: the asset baseline starts at 0, so a first tick over a selected asset is silent (task F.2.3, RT47)") {
+    // A project that opens with the browser already naming an asset (nothing clicked yet: act count 0) must not
+    // raise a panel. RT12 pins the entity baseline; this pins the asset one, on each of its two routes.
+    ContextRouter material;
+    material.observe(RouteObservation{.assetActs = 0, .assetSelection = "a.aeromat", .materialTarget = "a.aeromat"});
+    CHECK((material.pending() == RouteSource::None));
+    CHECK(material.latchCount() == 0U);
+
+    ContextRouter model;
+    model.observe(RouteObservation{.assetActs = 0,
+                                   .assetSelection = "models/a.gltf",
+                                   .importTarget = "models/a.gltf",
+                                   .importSettled = false,
+                                   .importClaimed = true});
+    CHECK_FALSE(model.awaitingVerdict());
+
+    // ...and the first real act is then seen as one.
+    material.observe(RouteObservation{.assetActs = 1, .assetSelection = "a.aeromat", .materialTarget = "a.aeromat"});
+    CHECK((material.pending() == RouteSource::MaterialAsset));
+}
+
 TEST_CASE("editor: the routing types' shape, priority values and noexcept contract (RT27)") {
     // THE VALUE PIN. RouteSource's numeric order IS its priority, so an enumerator reordered for
     // "readability" is a behaviour change, and this is where it stops.
