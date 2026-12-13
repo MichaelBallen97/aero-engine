@@ -40532,3 +40532,85 @@ TEST_CASE("editor: a file drag still hovers and lands while the search field hol
     CHECK(app.tick() == false);
     rig.app.reset();
 }
+
+// ---- task F.3.1: the hole-closing cases (I517-I523) -----------------------------------------------------------------
+//
+// Each one drives the same SDL drop events as I501-I515 and reads what the Assets panel drew or what the folder holds.
+
+TEST_CASE("editor: a drag that moves off a folder tile onto a file tile or empty contents loses the tile's target "
+          "(task F.3.1, I517)") {
+    // THE MISTAKE: the hovered site kept from an earlier frame, so a drag that left a folder tile still drops into it.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i517")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 contentsMin = chrome.contentsChildMin;
+    const engine::Vec2 contentsMax = chrome.contentsChildMax;
+    const engine::Vec2 contents = rectCentre(contentsMin, contentsMax);
+
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    const engine::editor::AssetDropSite* const found = siteIn(chrome, "models", contentsMin, contentsMax);
+    REQUIRE(found != nullptr);
+    const engine::editor::AssetDropSite tile = *found;  // the record is rewritten by the next tick
+    const engine::Vec2 tileAt = clippedCentre(tile.min, tile.max, contentsMin, contentsMax);
+    const float tileWidth = tile.max.x - tile.min.x;
+    const engine::Vec2 fileAt{tile.min.x + tileWidth * 1.5F + 6.0F, tileAt.y};  // notes.txt, the tile after models
+    REQUIRE(fileAt.x < contentsMax.x);
+
+    for (const engine::Vec2 off : {fileAt, contents}) {
+        // ANTI-VACUITY: the drag is over the tile first, so a site is held when it moves off.
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, tileAt.x, tileAt.y);
+        REQUIRE(app.tick());
+        REQUIRE(app.fileDropTarget().has_value());
+        REQUIRE(*app.fileDropTarget() == "models");
+        REQUIRE(chrome.fileDropOnSite);
+
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, off.x, off.y);
+        REQUIRE(app.tick());
+        REQUIRE(app.fileDropTarget().has_value());
+        CHECK(app.fileDropTarget()->empty());  // the root is the folder shown
+        CHECK_FALSE(chrome.fileDropOnSite);
+        CHECK(chrome.fileDropOutline.drawn);
+        CHECK(chrome.fileDropOutline.min == contentsMin);
+        CHECK(chrome.fileDropOutline.max == contentsMax);
+    }
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a target the panel drew once is not reported again while the panel is hidden (task F.3.1, I518)") {
+    // THE MISTAKE: a taken target left engaged (a moved-from empty string), so a hidden panel reports the root as the
+    // drop's target.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i518")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(app.fileDropTarget().has_value());
+    REQUIRE(*app.fileDropTarget() == "models");  // ANTI-VACUITY: a target was drawn, taken and reported
+
+    // The Console in front of the Assets tab: the panel stops drawing, with the drag still live over its old place.
+    app.panels().setVisible("Console", true);
+    app.requestPanelFocus("Console");
+    routingTicks(app, 3);
+    const std::uint64_t assetsBefore = app.panelDrawnCount("Assets");
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    routingTicks(app, 2);
+    REQUIRE(app.panelDrawnCount("Assets") == assetsBefore);  // hidden: nothing drew a target these ticks
+    CHECK_FALSE(app.fileDropTarget().has_value());
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
