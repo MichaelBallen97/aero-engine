@@ -40789,3 +40789,43 @@ TEST_CASE("editor: a second drag over the panel while a copy runs is told so, an
     CHECK(app.tick() == false);
     rig.app.reset();
 }
+
+TEST_CASE("editor: a drag over a folder tile hovers it while the window holds the keyboard and the host cursor is "
+          "elsewhere (task F.3.1, I524)") {
+    // THE MISTAKE: the drag's position fed to ImGui BEFORE the backend's NewFrame. A window with the keyboard and no
+    // mouse focus gets the host cursor queued by the backend (imgui_impl_sdl3.cpp:778), which then wins over the fed
+    // position, so the drag hovers whatever the real cursor is over. Only a focused window shows it, so the case
+    // raises the window and reads the focus it got; where the platform gives none, or the real cursor is over the
+    // window, the state this guards cannot be made and the case says so.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i524")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    SDL_Window* const window = SDL_GetWindowFromID(rig.windowId);
+    REQUIRE(window != nullptr);
+    SDL_RaiseWindow(window);
+    for (int i = 0; i < 100 && SDL_GetKeyboardFocus() != window; ++i) {
+        REQUIRE(app.tick());
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    routingTicks(app, 2);
+    if (SDL_GetKeyboardFocus() != window || SDL_GetMouseFocus() == window) {
+        MESSAGE("skipped: the window cannot be given the keyboard without the mouse here");
+        app.requestQuit();
+        CHECK(app.tick() == false);
+        rig.app.reset();
+        return;
+    }
+
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    static_cast<void>(hoverFolder(rig, "models"));  // FAILs when the drag never hovers the tile
+    REQUIRE(app.fileDropTarget().has_value());
+    CHECK(*app.fileDropTarget() == "models");
+    CHECK(chrome.fileDropOnSite);
+    CHECK(chrome.fileDropOutline.drawn);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
