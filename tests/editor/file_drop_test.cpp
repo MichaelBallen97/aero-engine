@@ -1,5 +1,5 @@
 // Aero Engine — the file-drop session, its verdict and its words (task F.3.1, DF1-DF10) and the copy job's names, lock,
-// classification and worker (DF11-DF25). Tier 0: aero_editor_shell_test, no ImGui, no GPU, no window; the copy cases do
+// classification and worker (DF11-DF27). Tier 0: aero_editor_shell_test, no ImGui, no GPU, no window; the copy cases do
 // bounded disk I/O under a scratch directory.
 #include <aero/editor/file_drop.hpp>
 #include <aero/editor/project_files.hpp>
@@ -886,4 +886,90 @@ TEST_CASE("file drop: an item that changed kind after the drop fails alone and s
     CHECK(results[1].error.find("it is now a folder") != std::string::npos);
     CHECK_FALSE(existsPath(base.join("P/assets/.aero-drop")));
     CHECK_FALSE(existsPath(base.join("P/assets/.aero-drop-2")));
+}
+
+TEST_CASE(
+    "file drop: skipped links and skipped sidecars are counted apart, from an unequal sample (task F.3.1, DF26)") {
+    // THE MISTAKE: the two counters swapped. DF16's sample holds one of each, where a swap reads the same; here the
+    // sidecars outnumber the links (3 against 1, or 3 against 0 where the platform refuses a link).
+    const DropTempDir src;
+    const DropTempDir assets;
+    const std::string pack = src.join("pack");
+    makeDirs(pack + "/sub");
+    writeBytes(pack + "/a.png", "alpha");
+    writeBytes(pack + "/a.png.meta", "one");
+    writeBytes(pack + "/sub/b.txt", "beta");
+    writeBytes(pack + "/sub/b.txt.meta", "two");
+    writeBytes(pack + "/sub/c.meta", "three");
+    const bool linked = makeFileLink(pack + "/a.png", pack + "/link");
+
+    ed::FileDropJobSpec spec = specOver(assets, "");
+    spec.items.push_back(
+        ed::FileDropItem{.sourceAbsolute = pack, .leaf = "pack", .isDirectory = true, .stagingLeaf = ".aero-drop"});
+    std::vector<ed::DropItemResult> results;
+    const std::atomic<bool> stop{false};
+    ed::runDropCopy(spec, results, stop);
+
+    REQUIRE(results.size() == 1U);
+    CHECK(results[0].status == ed::DropCopyStatus::Copied);
+    CHECK(results[0].skippedSidecars == 3U);
+    CHECK(results[0].skippedLinks == (linked ? 1U : 0U));
+    CHECK(results[0].skippedSpecial == 0U);
+}
+
+TEST_CASE("file drop: a stop that arrives between a folder's entries ends the walk early (task F.3.1, DF27)") {
+    // THE MISTAKE: the stop flag read only between items, so a stop raised while one big folder copies is honoured
+    // after the whole folder is on disk. A watcher raises the flag as soon as the first entry reaches the staged
+    // folder; the folder holds far more entries than the watcher needs a moment to react to. A watcher that is
+    // starved on a loaded machine loses the race, which a fresh attempt repairs: a defect that never reads the flag
+    // between entries loses every attempt.
+    constexpr std::size_t ENTRIES = 3000U;
+    const DropTempDir src;
+    const DropTempDir assets;
+    const std::string big = src.join("big");
+    makeDirs(big);
+    for (std::size_t i = 0; i < ENTRIES; ++i) {
+        writeBytes(big + "/f" + std::to_string(i) + ".txt", "x");
+    }
+
+    constexpr int ATTEMPTS = 5;
+    bool stoppedMidWalk = false;
+    for (int attempt = 0; attempt < ATTEMPTS && !stoppedMidWalk; ++attempt) {
+        const std::string leaf = ".aero-drop-" + std::to_string(attempt);
+        ed::FileDropJobSpec spec = specOver(assets, "");
+        spec.items.push_back(
+            ed::FileDropItem{.sourceAbsolute = big, .leaf = "big", .isDirectory = true, .stagingLeaf = leaf});
+        std::vector<ed::DropItemResult> results;
+        std::atomic<bool> stop{false};
+        const std::filesystem::path staged = pathOf(assets.join(leaf));
+        std::thread watcher([&stop, &staged] {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (std::chrono::steady_clock::now() < deadline) {
+                std::error_code ec;
+                const std::filesystem::directory_iterator it(staged, ec);
+                if (!ec && it != std::filesystem::directory_iterator()) {
+                    break;  // the first entry is staged: the walk is between entries now
+                }
+            }
+            stop.store(true, std::memory_order_relaxed);
+        });
+        ed::runDropCopy(spec, results, stop);
+        watcher.join();
+
+        REQUIRE(results.size() == 1U);
+        if (results[0].status != ed::DropCopyStatus::Stopped) {
+            CHECK(results[0].status == ed::DropCopyStatus::Copied);  // the race was lost, never a failure
+            continue;
+        }
+        stoppedMidWalk = true;
+        CHECK(results[0].error.empty());
+        std::size_t stagedEntries = 0;
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(staged, ec); !ec && it != std::filesystem::directory_iterator();
+             it.increment(ec)) {
+            ++stagedEntries;
+        }
+        CHECK(stagedEntries < ENTRIES);  // the walk ended early; the main thread trashes what it left
+    }
+    CHECK(stoppedMidWalk);
 }
