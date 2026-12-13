@@ -250,6 +250,12 @@ struct AssetFolderTileCount {
     std::string relative;
     std::size_t count = 0;
 };
+// task F.3.1: a folder a file can be dropped onto -- a tree row, a folder tile or row, a crumb -- as the item's rect.
+struct AssetDropSite {
+    std::string folder;  // assets-relative, "" == the root
+    Vec2 min{};
+    Vec2 max{};
+};
 struct AssetChromeRecord {
     std::uint64_t framesRecorded = 0;
     AssetHeaderMode headerMode = AssetHeaderMode::Full;
@@ -274,6 +280,15 @@ struct AssetChromeRecord {
     // submitted between a crumb and its call, whatever its id, rebinds the target, moves no count and reads there as
     // a mismatch.
     std::vector<std::uint32_t> folderDropTargetItemIds;
+    // task F.3.1: every site attached this frame, recorded ONLY while a file drag is live; the contents pane's own
+    // rect (contentsChildMin/Max) is the "folder shown" site.
+    std::vector<AssetDropSite> folderDropSites;
+    bool windowHovered = false;        // IsWindowHovered(ChildWindows), every frame
+    bool fileDropHovered = false;      // a live file drag is over this window
+    std::string fileDropTarget;        // meaningful only when fileDropHovered
+    bool fileDropOnSite = false;       // the target came from a drop site, not the folder shown
+    AssetDrawnRect fileDropOutline{};  // drawn only for an accepted target (the peek rule)
+    std::string fileDropTooltip;       // the text handed to SetTooltip; "" when none
     std::vector<std::uint32_t> crumbDropTargetItemIds;
     std::vector<std::uint32_t> crumbItemIds;
     // The mode the contents pane drew in: true with the crumb row, false FOLDED (assetBrowserLayout's crumbRowShown,

@@ -2,9 +2,6 @@
 // ImGui, no SDL, no entt, no logging, no filesystem. Every function here is total.
 #include <aero/editor/context_router.hpp>
 
-#include <cstdint>
-#include <string_view>
-
 namespace engine::editor {
 
 const char* routedPanelId(RouteSource source) noexcept {
@@ -75,66 +72,91 @@ RouteRaise routeRaise(const RouteRaiseFacts& facts) noexcept {
     return RouteRaise::FocusWindow;  // docked, no usable tab bar: frames 1-2 -- today's behaviour
 }
 
+DockTabView dockTabView(const DockTabSpan& span) noexcept {
+    if (!span.found) {
+        return DockTabView::Missing;
+    }
+    if (span.tabMinX < span.visibleMinX || span.tabMaxX > span.visibleMaxX) {
+        return DockTabView::Clipped;
+    }
+    return DockTabView::InView;
+}
+
 void ContextRouter::setEnabled(bool on) noexcept {
     enabledValue = on;
     if (!on) {
         pendingSource = RouteSource::None;  // OFF empties the latch; it never queues behind the switch
+        awaitingPath.clear();               // ...and the wait: an act made before OFF must not fire after ON
+        awaiting = false;
     }
 }
 
 void ContextRouter::latch(RouteSource source) noexcept {
-    // <=, not <: a SECOND observation of the SAME source in one tick is not a second latch, so
-    // latchCount() counts ticks-that-routed rather than observe calls (RT15).
-    if (static_cast<std::uint8_t>(source) <= static_cast<std::uint8_t>(pendingSource)) {
-        return;
-    }
     pendingSource = source;
     ++latches;
 }
 
-// ---- THE BASELINE ADVANCES WHILE DISABLED; ONLY THE LATCH IS GATED. ------------------------------
-// `enabledValue` appears in the LATCH condition of all three, and in the early return of NONE of them,
-// and that asymmetry is the whole contract. Gating the early return instead leaves a STALE baseline
-// behind, so the first observation after the preference is turned back on compares this tick's value
-// against one from before it was turned off, sees a "change", and raises a panel for something the
-// user did minutes ago -- a focus steal triggered by ticking a menu item, which is the exact behaviour
-// this task exists to remove. Reachable in three clicks: routing off, click an entity, tick
-// View > Focus Follows Selection back on.
-//
-// An observation made while disabled is therefore SEEN and FORGOTTEN, never SKIPPED. RT24 drives it.
+// ---- THE BASELINES ADVANCE WHILE DISABLED; ONLY THE EFFECT IS GATED. -----------------------------------------
+// Step 1 below runs before the `enabledValue` test, and that order is the whole contract. Gating the baselines
+// instead leaves a STALE one behind, so the first observation after the preference is turned back on compares
+// this tick's counter against one from before it was turned off, sees an "act", and raises a panel for something
+// done minutes ago -- a focus steal triggered by ticking a menu item, which is the exact behaviour this task
+// exists to remove. Reachable in three clicks: routing off, click an entity, tick View > Focus Follows
+// Selection back on. An observation made while disabled is SEEN and FORGOTTEN, never SKIPPED. RT24 drives it.
+void ContextRouter::observe(const RouteObservation& tick) {
+    // 1. Both baselines advance, always.
+    const bool entityAct = tick.selectionRevision != lastRevision;
+    const bool assetAct = tick.assetActs != lastAssetActs;
+    lastRevision = tick.selectionRevision;
+    lastAssetActs = tick.assetActs;
 
-void ContextRouter::observeEntitySelection(std::uint64_t revision, bool nonEmpty) {
-    if (revision == lastRevision) {
+    // 2. Disabled: seen and forgotten. setEnabled(false) already emptied the pending route and the wait.
+    if (!enabledValue) {
         return;
     }
-    lastRevision = revision;
-    if (enabledValue && nonEmpty) {
-        latch(RouteSource::EntitySelection);
-    }
-}
 
-void ContextRouter::observeMaterialTarget(std::string_view targetPath) {
-    if (targetPath == lastMaterialTarget) {
-        return;
+    // 3. A later act REPLACES what an earlier tick left, whatever its priority: the pending route and any wait go
+    // first, then the act routes (or routes nowhere, which is itself a cancel).
+    if (entityAct || assetAct) {
+        pendingSource = RouteSource::None;
+        awaitingPath.clear();
+        awaiting = false;
+        RouteSource best = RouteSource::None;
+        if (entityAct && tick.selectionNonEmpty) {
+            best = RouteSource::EntitySelection;  // within one tick E.3.2's priority decides: the entity first
+        }
+        if (assetAct && best == RouteSource::None) {
+            if (!tick.assetSelection.empty() && tick.assetSelection == tick.materialTarget) {
+                best = RouteSource::MaterialAsset;  // the material session's own sticky answer
+            } else if (!tick.assetSelection.empty() && tick.importTarget == tick.assetSelection) {
+                if (!tick.importSettled) {
+                    // The verdict is one tick away (setTarget leaves Idle, service() classifies post-draw): wait
+                    // for it. A wait is NOT a Hold -- nothing is pending, so the next act replaces it.
+                    awaitingPath = tick.assetSelection;
+                    awaiting = true;
+                } else if (tick.importClaimed) {
+                    best = RouteSource::ImportableAsset;
+                }
+            }
+        }
+        if (best != RouteSource::None) {
+            latch(best);
+        }
+        return;  // an act that routes nowhere has already cancelled
     }
-    lastMaterialTarget = targetPath;
-    if (enabledValue && !targetPath.empty()) {
-        latch(RouteSource::MaterialAsset);
-    }
-}
 
-void ContextRouter::observeImportTarget(std::string_view targetPath, bool settled, bool claimed) {
-    // `!settled` STAYS IN THE EARLY RETURN, and it is the one place the rule above does not apply: an
-    // UNSETTLED tick must leave the BASELINE alone too, or the change is consumed by setTarget()'s Idle
-    // frame and never seen again (D4). That rule is about the SESSION's state machine and is wholly
-    // independent of the user preference, so `enabledValue` must not join it here -- RT18 and I155 are
-    // what hold that line.
-    if (!settled || targetPath == lastImportTarget) {
-        return;
-    }
-    lastImportTarget = targetPath;
-    if (enabledValue && !targetPath.empty() && claimed) {
-        latch(RouteSource::ImportableAsset);
+    // 4. No act this tick: resolve a waiting one.
+    if (awaiting) {
+        if (tick.assetSelection != awaitingPath) {
+            awaiting = false;  // the selection left the path with no act (a rename carry, a root change)
+            awaitingPath.clear();
+        } else if (tick.importSettled && tick.importTarget == awaitingPath) {
+            awaiting = false;
+            awaitingPath.clear();
+            if (tick.importClaimed) {
+                latch(RouteSource::ImportableAsset);
+            }
+        }
     }
 }
 

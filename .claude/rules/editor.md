@@ -637,12 +637,19 @@ straight back (validation row 8, measured). ImGui ends that Hold by its own rule
 a hidden target is a **Drop**, not a Hold. The explicit path may `setVisible(true)`; the automatic one
 may not. Closing a panel is the user's second, coarser off switch.
 
-**A preference that suppresses an EFFECT must not suppress the OBSERVATION that feeds it.** The three
-`observe*` functions gate the **latch**, never the early return: a baseline advances every tick whatever
-the preference says, so an act performed while routing is off is seen and forgotten rather than skipped.
-Gating the early return leaves the baseline stale, and the first observation after the preference comes
-back on raises a panel for a minutes-old act. **`observeImportTarget` keeps `!settled` in its early
-return** — that rule is the session's and is independent of the preference.
+**A preference that suppresses an EFFECT must not suppress the OBSERVATION that feeds it.** `ContextRouter::observe`
+advances both baselines (the scene selection's revision, the Assets panel's act counter) before it reads the
+preference: a baseline advances every tick whatever the preference says, so an act performed while routing is off is
+seen and forgotten rather than skipped. Gating the early return leaves the baseline stale, and the first observation
+after the preference comes back on raises a panel for a minutes-old act. **An unsettled import session WAITS, which is
+not a Hold**: a model act whose import verdict has not arrived is remembered by path, ends if the selection leaves
+that path, latches when the session settles on it claimed, and is replaced by any later act.
+
+**A route is caused by an ACT, never by a target change.** An entity act is a change of `Selection::revision()`; an
+asset act is a change of `AssetBrowserPanel::selectActCount()`, which a click on what is already selected moves with
+the selection unchanged. A later act replaces a route held or awaiting, and an act that routes nowhere (a texture, a
+folder, an empty selection) has already cancelled it. The router derives nothing: it reads the verdicts the sessions
+wrote.
 
 **`readEditorPrefs` must distinguish "missing" from "exists and cannot be read".** `readTextFile`
 disengages its `text` for a missing file, a directory and a permission-refused file alike, so the read
@@ -676,6 +683,22 @@ something else in front with an explicit request first, and `REQUIRE` that the t
 And **every Right-node panel draws once on the very first frame**, before the dock node has selected a
 tab, so take every baseline **after** the two settle ticks.
 
+### The route table (task F.2.3)
+
+| Selection | Made in | Panel in front | Proven by |
+|---|---|---|---|
+| one or more entities | the Viewport, the Hierarchy, the Create menu, a model dropped into the scene | Inspector | I152, I255, I494, RT13 |
+| a material (`.aeromat`) | the Assets panel (a click, a search hit, or the material New Material or a rename just made) | Material | I149, I491, RT31 |
+| a model that needs importing or converting (`Failed`, `NeedsConversion`, `Converting`, `ConversionFailed`) | the Assets panel | Import Details | I492(b), RT33 |
+| an imported model (`Imported`) | the Assets panel | Import Details | I150, I492(a), I155 |
+| a texture, an audio file, a script, a scene, a prefab, a text file, a folder, an unknown file | the Assets panel | none: the front tab stays; Import Details, raised by hand, names the kind | I151, I496, AV78, I500 |
+| nothing (an empty entity selection) | the Viewport, the Hierarchy | none, and a held route is cancelled | RT14 |
+| a press on the transform gizmo | the Viewport | none: an edit, not a selection | validation step 4 |
+| any of the above, with Focus Follows Selection off | none | none | I153, I497, RT24 |
+
+A GPU-tier case that reads Import Details' sentence turns Focus Follows Selection off first: a material act would
+otherwise raise Material over it, and a hidden tab does not draw. The sentence is drawn on the third tick after the
+selection act (the browser takes it in its own draw, the session retargets after the draw walk).
 
 ## A disclosure a seam must be able to drive (task E.3.4)
 

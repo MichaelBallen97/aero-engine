@@ -277,6 +277,12 @@ enum class EventType : std::uint8_t {
     WindowMaximized,          // the window was maximized
     WindowEnteredFullScreen,  // the window is full screen now
     WindowLeftFullScreen,     // the window left full screen
+    // ---- file drops (task F.3.1) ----
+    DropBegin,     // a drag entered a window -- Event::drop is (0, 0) and is NOT a position
+    DropPosition,  // the drag moved over the window -- Event::drop
+    DropFile,      // one file or folder was dropped -- Event::drop; the path is Context::droppedText()
+    DropText,      // one text item was dropped -- Event::drop; the text is Context::droppedText()
+    DropComplete,  // the drag ended (dropped, left or cancelled) -- Event::drop, the last position
 };
 
 // ---- event payloads (task 0.3.2) --------------------------------------------------------------
@@ -305,6 +311,13 @@ struct MouseMotionData {
 struct MouseWheelData {
     float x = 0.0f;  // horizontal scroll (normalized: positive right)
     float y = 0.0f;  // vertical scroll (normalized: positive away from the user)
+};
+
+// A drag's position, in window-relative points from the content area's top-left: the space of mouse motion on every
+// backend (task F.3.1). DropBegin carries (0, 0), which is no position.
+struct DropData {
+    float x = 0.0f;
+    float y = 0.0f;
 };
 
 // Gamepad payloads (task 4.4.3). The slot is the engine's 0..MAX_GAMEPADS-1 player slot. The axis value stays
@@ -342,6 +355,7 @@ struct Event {
         GamepadDeviceData gamepad;        // GamepadConnected | GamepadDisconnected
         GamepadButtonData gamepadButton;  // GamepadButtonDown | GamepadButtonUp
         GamepadAxisData gamepadAxis;      // GamepadAxisMoved
+        DropData drop;                    // DropBegin | DropPosition | DropFile | DropText | DropComplete
     };
 };
 

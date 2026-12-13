@@ -656,6 +656,30 @@ TEST_CASE("assets chrome: a recorded frame clears every per-frame count, list an
     CHECK(record.framesRecorded == 2U);  // one per frame, never reset
 }
 
+TEST_CASE("assets chrome: a recorded frame clears the file-drop target, outline and tooltip (task F.3.1, AH21)") {
+    // THE MISTAKE: a stale target or outline surviving into a frame with no drag. Every drop member is written, as a
+    // frame with a live drag leaves it.
+    ed::AssetChromeRecord record{};
+    record.folderDropSites.push_back(
+        ed::AssetDropSite{.folder = "models", .min = Vec2{1.0F, 2.0F}, .max = Vec2{3.0F, 4.0F}});
+    record.windowHovered = true;
+    record.fileDropHovered = true;
+    record.fileDropTarget = "models";
+    record.fileDropOnSite = true;
+    record.fileDropOutline = ed::AssetDrawnRect{.drawn = true, .min = Vec2{1.0F, 2.0F}, .max = Vec2{3.0F, 4.0F}};
+    record.fileDropTooltip = "Copy into assets/models";
+    ed::beginAssetChromeRecordFrame(record);
+    CHECK(record.folderDropSites.empty());
+    CHECK_FALSE(record.windowHovered);
+    CHECK_FALSE(record.fileDropHovered);
+    CHECK(record.fileDropTarget.empty());
+    CHECK_FALSE(record.fileDropOnSite);
+    CHECK_FALSE(record.fileDropOutline.drawn);
+    CHECK(record.fileDropOutline.min == Vec2{});
+    CHECK(record.fileDropOutline.max == Vec2{});
+    CHECK(record.fileDropTooltip.empty());
+}
+
 // task E.6.3's code-review round, rounds 2 and 3: THE FOLD. Where the pane the Issues list would leave open at its
 // one-row floor cannot hold the crumb row's chrome over one frame of contents, assetBrowserLayout answers
 // crumbRowShown false and the panel passes it on, so the child takes the WHOLE pane: no row, no rule, no spacing,

@@ -13,6 +13,7 @@
 #include <aero/rhi/handles.hpp>  // rhi::SwapchainHandle
 #include <aero/rhi/types.hpp>    // rhi::Color
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,6 +29,10 @@ class Context;
 }  // namespace engine::platform
 
 namespace engine::editor {
+
+// task F.3.1: where ImGui is told the pointer is while a file is dragged over the window. Off feeds nothing; Live feeds
+// the position on every frame; Leaving feeds "the mouse left" once and then goes Off.
+enum class DragPointer : std::uint8_t { Off = 0, Live, Leaving };
 
 class ImGuiLayer {
 public:
@@ -51,8 +56,16 @@ public:
     ImGuiLayer(const ImGuiLayer&) = delete;
     ImGuiLayer& operator=(const ImGuiLayer&) = delete;
 
-    // ImGui_ImplSDLGPU3_NewFrame + ImGui_ImplSDL3_NewFrame + ImGui::NewFrame, in that order.
+    // ImGui_ImplSDLGPU3_NewFrame + ImGui_ImplSDL3_NewFrame + the drag pointer's feed + ImGui::NewFrame, in that order.
     void beginFrame();
+
+    // task F.3.1 (D11): a file drag moves no SDL mouse, so the position of the drag is fed to ImGui by hand, AFTER the
+    // backend's own NewFrame (a focused window's host cursor is queued there, and the last position of a frame wins).
+    // setDragPointer: Live at (x, y), fed on EVERY beginFrame until released. releaseDragPointer: with feedLeave, one
+    // mouse-left position is fed and the pointer goes Off; without it, Off at once.
+    void setDragPointer(float x, float y) noexcept;
+    void releaseDragPointer(bool feedLeave) noexcept;
+    [[nodiscard]] DragPointer dragPointer() const noexcept { return dragPointerState; }
 
     // ImGui::Render (called first, unconditionally, to keep NewFrame/Render balanced even when the
     // frame is skipped); acquire a command buffer + swapchain texture; PrepareDrawData (before the
@@ -86,6 +99,9 @@ private:
     // std::string put (only the pointer moves), so io.IniFilename never dangles — SSO paths included.
     std::unique_ptr<std::string> ownedIniPath;
     bool defaultLayoutWanted = false;
+    DragPointer dragPointerState = DragPointer::Off;  // task F.3.1
+    float dragX = 0.0F;
+    float dragY = 0.0F;
     bool live = false;  // moved-from inert (Window/Renderer precedent)
 };
 

@@ -57,6 +57,12 @@ inline constexpr ProjectLanguage KIND_LANGUAGE_NEUTRAL = ProjectLanguage::Ts;
 [[nodiscard]] std::string_view assetKindLabel(AssetKind kind) noexcept;  // for the filter combo;
                                                                          // switch with NO default:
 
+// task F.2.3 (D7): Import Details' sentence for a NotImportable target. "'<path>' is a <noun>: it needs no import." for
+// a folder, a scene (isSceneFileName on the leaf, tested BEFORE the kind, since a scene is Text by kind), a texture, an
+// audio file, a script, a material, a prefab and a text file; "'<path>': no importer claims this file type." for
+// Unknown and for a Model-kind file (an extension in the model table that no importer claimed).
+[[nodiscard]] std::string importNotNeededText(std::string_view relativePath, bool isFolder, ProjectLanguage language);
+
 // EVERY AssetKind, in enum order -- the Asset Browser's kind-filter combo iterates exactly this and
 // owns no list of its own. It lives HERE, beside the enum, because a copy inside the panel's draw
 // function is unreachable from every test tier in this tree: dropping an entry from one leaves that

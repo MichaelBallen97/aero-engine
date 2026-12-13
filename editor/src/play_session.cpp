@@ -332,6 +332,11 @@ void PlaySession::feed(const platform::Event& event, const GameImageRect& image,
         case EventType::WindowLeftFullScreen:
         case EventType::GamepadConnected:
         case EventType::GamepadDisconnected:
+        case EventType::DropBegin:
+        case EventType::DropPosition:
+        case EventType::DropFile:
+        case EventType::DropText:
+        case EventType::DropComplete:
             break;  // a window event would clear held state with no edge (A5); the pads were handled above
     }
 }

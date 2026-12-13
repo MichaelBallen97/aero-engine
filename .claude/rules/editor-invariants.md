@@ -175,12 +175,11 @@ the cost of one extra tick. If that ever has to be one tick, the fix is a settle
 published before `ShellUiState` is built — never a predicate in the router.
 
 **A PREFERENCE THAT SUPPRESSES AN EFFECT MUST NOT SUPPRESS THE OBSERVATION THAT FEEDS IT (E.3.2).**
-`ContextRouter`'s three `observe*` functions gate the **LATCH**, never the early return: the baseline advances
-on every tick whatever the preference says, so an act performed while routing is off is SEEN AND FORGOTTEN
-rather than SKIPPED. Gating the early return leaves the baseline stale, and the first observation after the
-preference returns raises a panel for a minutes-old act — a focus steal triggered by ticking a menu item,
-which a whole green matrix was blind to. **`observeImportTarget` is the deliberate exception**: `!settled`
-stays in its early return, because D4's rule is the SESSION's and is independent of the preference. **General
+`ContextRouter::observe` gates the **LATCH**, never the baselines: both advance on every tick whatever the
+preference says, so an act performed while routing is off is SEEN AND FORGOTTEN rather than SKIPPED. Gating the early
+return leaves the baseline stale, and the first observation after the preference returns raises a panel for a
+minutes-old act — a focus steal triggered by ticking a menu item, which a whole green matrix was blind to. **An import
+verdict that has not arrived WAITS (it is not a Hold) and is independent of the preference.** **General
 shape: when a switch turns a REACTION off, the state deciding "is this new?" must keep advancing, or the
 switch becomes a delay line.** `.claude/rules/editor.md` carries this too.
 

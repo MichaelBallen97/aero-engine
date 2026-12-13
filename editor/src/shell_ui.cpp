@@ -1001,6 +1001,7 @@ void drawShellUi(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
             // NO default: -- a fifth enumerator is a clang-diagnostic-switch failure on the lint lane.
             // SelectTab is returned only when tabQueueable, so `tab`, `node` and `target` are non-null
             // there; DisplayFront only when windowExists.
+            bool queueRaisedTab = false;  // task F.2.3: both arms that select a tab end at the ONE queue line below
             switch (routeRaise(facts)) {
                 case RouteRaise::Nothing:
                     break;
@@ -1008,7 +1009,7 @@ void drawShellUi(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
                     // The ImGuiTabItem* overload ONLY -- the const char* one asserts on a dock node's bar
                     // (imgui_widgets.cpp:10386). The display step raises a FLOATING dock node's host and is
                     // a no-op inside the main dockspace (bringToDisplayFrontOnly's own comment).
-                    ImGui::TabBarQueueFocus(node->TabBar, tab);
+                    queueRaisedTab = true;
                     bringToDisplayFrontOnly(target);
                     break;
                 case RouteRaise::DisplayFront:
@@ -1016,7 +1017,15 @@ void drawShellUi(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
                     break;
                 case RouteRaise::FocusWindow:
                     ImGui::SetWindowFocus(routeTarget);  // the fall-back: I159(a)'s count stays three
+                    // SetWindowFocus only sets SelectedTabId (imgui.cpp:19611-19613), which TabBarLayout never
+                    // scrolls to; a queued tab is a scroll target (imgui_widgets.cpp:9997-10006). With no tab bar
+                    // yet there is nothing to scroll.
+                    queueRaisedTab = tab != nullptr;
                     break;
+            }
+            if (queueRaisedTab) {
+                // A non-null `tab` implies that `node` and its TabBar are non-null too.
+                ImGui::TabBarQueueFocus(node->TabBar, tab);
             }
         }
     }
@@ -1040,6 +1049,23 @@ void drawShellUi(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
     // this frame has run by now (I159(h) pins the ordering).
     const ImGuiWindow* const nav = ImGui::GetCurrentContext()->NavWindow;
     state.keyboardFocusWindow = (nav != nullptr) ? std::string(nav->RootWindow->Name) : std::string();
+    // task F.2.3: the probed panel's tab, read after every panel drew so this frame's tab bars are laid out.
+    state.tabProbe = DockTabSpan{};
+    if (!state.tabProbeId.empty()) {
+        const std::string probeName(state.tabProbeId);
+        ImGuiWindow* const probed = ImGui::FindWindowByName(probeName.c_str());
+        ImGuiDockNode* const probedNode = (probed != nullptr) ? probed->DockNode : nullptr;
+        ImGuiTabBar* const bar = (probedNode != nullptr) ? probedNode->TabBar : nullptr;
+        const ImGuiTabItem* const probedTab = (bar != nullptr) ? ImGui::TabBarFindTabByID(bar, probed->TabId) : nullptr;
+        if (probedTab != nullptr) {
+            const float tabMin = bar->BarRect.Min.x + ImTrunc(probedTab->Offset - bar->ScrollingAnim);
+            state.tabProbe = {.found = true,
+                              .tabMinX = tabMin,
+                              .tabMaxX = tabMin + probedTab->Width,
+                              .visibleMinX = bar->ScrollingRectMinX,
+                              .visibleMaxX = bar->ScrollingRectMaxX};
+        }
+    }
 }
 
 }  // namespace engine::editor

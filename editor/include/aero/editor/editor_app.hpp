@@ -35,6 +35,7 @@
 #include <aero/editor/editor_theme.hpp>    // task E.6.1 -- EditorAppConfig's clear reads the theme; PURE
 #include <aero/editor/editor_window.hpp>   // task F.2.1 -- EditorAppConfig::managedWindow, a WindowStateTracker; PURE
 #include <aero/editor/entity_ops.hpp>      // a VALUE member (rootOrder) needs RootOrder's definition
+#include <aero/editor/file_drop.hpp>       // task F.3.1 -- a VALUE member (fileDropSession); PURE
 #include <aero/editor/gizmo.hpp>           // task E.6.2 -- a VALUE member (transformTools); PURE and ImGui-free
 #include <aero/editor/imgui_layer.hpp>
 #include <aero/editor/material_session.hpp>      // task 3.4.2 -- a VALUE member (materialSession) needs
@@ -120,6 +121,8 @@ class ScriptTranspiler;    // task 4.3.1: src-private (editor/src/script_transpi
                            // unique_ptr, the thumbnails posture.
 class PlayScripts;         // task 4.7.4: src-private (editor/src/play_scripts.hpp), held through a unique_ptr,
                            // the ScriptTranspiler posture: no public editor header names a script type.
+class FileDropCopy;        // task F.3.1: src-private (editor/src/file_drop_copy.hpp), the editor's one worker thread,
+                           // held through a unique_ptr, the PlayScripts posture.
 class SceneAssetLoader;    // task 3.1.5: src-private (editor/src/scene_asset_loader.hpp). Held through
                            // a unique_ptr, which is legal with an INCOMPLETE type here because
                            // ~EditorApp is defined OUT OF LINE in editor_app.cpp, where the definition
@@ -580,6 +583,9 @@ public:
     [[nodiscard]] int modelImportState() const noexcept;  // static_cast<int>(SessionState) -- the enum
                                                           // itself stays out of this header's surface
     [[nodiscard]] std::string_view modelImportTarget() const noexcept;
+    // task F.2.3: the sentence Import Details drew for a NotImportable target on its last draw ("" if it drew none).
+    // A view into the panel's member: compare it, never store it.
+    [[nodiscard]] std::string_view importDetailsStatusText() const noexcept;
     // ---- task 3.2.1 request hooks: drive the form and Apply without a widget ----------------------
     void requestModelImportSettings(ImportSettings s) noexcept;
     void requestModelImportApply() noexcept;
@@ -788,6 +794,8 @@ public:
     void setFocusRoutingEnabled(bool on) noexcept;  // also marks the preference file dirty
     [[nodiscard]] bool focusRoutingEnabled() const noexcept;
     [[nodiscard]] int pendingFocusRoute() const noexcept;  // static_cast<int>(RouteSource)
+    // task F.2.3: the Assets panel's SelectEntry count, the router's asset-act counter. 0 with no panel.
+    [[nodiscard]] std::uint64_t assetSelectActCount() const noexcept;
     // "" until the first Apply. The id of the panel the LAST applied route raised -- a string_view
     // into a member, so a caller holding it across a tick is holding a live reference to a value that
     // can be reassigned; compare it, do not store it.
@@ -809,6 +817,25 @@ public:
     // contract). Exists because "the route raised the Inspector" and "the route took the keyboard" were
     // indistinguishable at every automated tier.
     [[nodiscard]] std::string_view keyboardFocusPanelId() const noexcept;
+    // task F.2.3: measure this panel's dock tab after every draw ("" stops, and it persists until changed), and read
+    // the last measurement as static_cast<int>(DockTabView) -- the pendingFocusRoute() posture. Exists because "the
+    // raised tab is in the bar" and "the raised tab is clipped out of it" read the same at every other seam.
+    void probeDockTab(std::string_view panelId);
+    [[nodiscard]] int dockTabProbeView() const noexcept;
+    // task F.3.1: the folder the last tick's live file drag was over (the Assets panel's drawn target), or nullopt; and
+    // the drop session's phase as static_cast<int>(FileDropPhase) -- the pendingFocusRoute() posture.
+    [[nodiscard]] const std::optional<std::string>& fileDropTarget() const noexcept { return lastFileDropTarget; }
+    [[nodiscard]] int fileDropPhase() const noexcept { return static_cast<int>(fileDropSession.phase()); }
+    // task F.3.1: a drop's copy is running or awaits its commit. Distinct names from the members behind them.
+    [[nodiscard]] bool fileDropBusy() const noexcept;
+    // The asset database's scan generation: one step per completed rescan, so "exactly one rescan ran" is a delta.
+    [[nodiscard]] std::uint64_t assetScanGeneration() const noexcept;
+    // Test seams for the copy: while held, a copy that starts waits to begin; releasing lets the running one begin.
+    void setFileDropHeldForTest(bool held) noexcept { fileDropHeldForTest = held; }
+    void releaseFileDropForTest() noexcept;
+    // Test seam: a value replaces the platform's answer to systemMouseButtonHeld() for the drop session; nullopt (the
+    // default) asks the platform.
+    void setSystemMouseButtonForTest(std::optional<bool> held) noexcept { systemMouseButtonForTest = held; }
 
     // ---- task E.4.1: the per-project editor state's ONE observable ---------------------------------
     // SUCCESSFUL writes of <projectRoot>/Library/editor-state.json, lifetime, never reset. It is the
@@ -963,6 +990,17 @@ private:
     // SEGMENT-WISE prefix, never a raw string prefix: "tex" must not contain "textures/a.aeromat".
     [[nodiscard]] bool assetOpBlockedByDirtyMaterial(std::string_view rel) const;
 
+    // task F.3.1 (D18): TRUE, with one WARN, when a copy into a folder is running and `rel` IS that folder or a folder
+    // above it. A sibling, a child and the assets root are not refused.
+    [[nodiscard]] bool assetOpBlockedByFileDrop(std::string_view verb, std::string_view rel) const;
+    // task F.3.1: the post-draw step of a Dropped session -- the verdict, the per-item checks, the copy's start.
+    void startFileDrop();
+    // task F.3.1: a finished copy lands (renames each staged entry to its final name, trashes what cannot land). TRUE
+    // when anything moved, so the same tick rescans once. Never selects and never navigates.
+    [[nodiscard]] bool commitFinishedFileDrop();
+    // task F.3.1: stops a running copy, trashes what it staged in the project it started in, and drops the job.
+    void cancelFileDrop();
+
     // task E.4.3 (D12): New Asset > Material records the SAME ActionKind::CreateMaterial the header's
     // New Material button records -- two affordances, ONE implementation, and createMaterialAsset is
     // byte-identical with a second caller.
@@ -986,6 +1024,7 @@ private:
     void applyCreate(CreateKind kind);
     // task 4.7.1: one polled (or injected) platform event -- the quit, the focus pair, then the game's feed.
     void handleEvent(const platform::Event& ev);
+    [[nodiscard]] bool systemMouseButtonHeld() const;
     // task 4.7.1: the ONE place a control reaches the session (PlaySession::apply), plus what a transition owes.
     void applyPlayControl(PlayControl control);
     // task 4.7.2: the ONE Stop path's body -- every Stop (the toolbar, a chord, a request, a Quit) reaches it through
@@ -1134,11 +1173,12 @@ private:
     std::string lastTitle;  // D16: setTitle() only when this string CHANGES
 
     // ---- task 3.2.1 -----------------------------------------------------------------------------
-    ModelImportSession importSession;                       // task 3.2.1 -- a VALUE member (INV-M13)
-    ImportDetailsPanel* importDetailsPanel = nullptr;       // non-owning; owned by `registry` (unique_ptr ->
-                                                            // address-stable, survives an EditorApp move).
-                                                            // Null when registerDefaultPanels == false --
-                                                            // ALWAYS null-check.
+    ModelImportSession importSession;                  // task 3.2.1 -- a VALUE member (INV-M13)
+    ImportDetailsPanel* importDetailsPanel = nullptr;  // non-owning; owned by `registry` (unique_ptr ->
+                                                       // address-stable, survives an EditorApp move).
+                                                       // Null when registerDefaultPanels == false --
+                                                       // ALWAYS null-check.
+    bool importTargetIsFolder = false;  // task F.2.3: set where importSession.setTarget runs, handed to the panel
     std::optional<ImportSettings> requestedImportSettings;  // one-shot, consumed by the next tick()
     bool requestedImportApply = false;                      // one-shot, ditto
 
@@ -1273,6 +1313,16 @@ private:
     // keyboardFocusPanelId()'s value, copied out of ShellUiState after every drawShellUi. A distinct name
     // from its accessor (the databasePtr/database() rule); a std::string, so the noexcept move survives it.
     std::string keyboardFocusPanel;
+    // task F.2.3: probeDockTab()'s panel id and the span its last measurement gave (found == false until one).
+    std::string tabProbePanel;
+    DockTabSpan tabProbeSpan{};
+    // task F.3.1: the drag in from the file manager, folded from the pump's drop events, and the target the Assets
+    // panel drew for it on the last tick (drained after every draw walk).
+    FileDropSession fileDropSession;
+    std::optional<std::string> lastFileDropTarget;
+    std::unique_ptr<FileDropCopy> fileDropJob;     // one drop at a time; joined on every path that drops it
+    bool fileDropHeldForTest = false;              // setFileDropHeldForTest(): later copies start held
+    std::optional<bool> systemMouseButtonForTest;  // setSystemMouseButtonForTest(): replaces the platform's answer
 
     // ---- task E.4.1 ------------------------------------------------------------------------------
     // The (project root, recorded scene) pair last known to be on disk. A project CHANGE adopts them

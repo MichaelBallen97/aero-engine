@@ -46,8 +46,9 @@
 #include "asset_picker.hpp"  // task E.3.3 -- AssetPickerState, held through a unique_ptr on a public header
 #include "console_panel.hpp"
 #include "editor_reflection.hpp"
-#include "file_dialog.hpp"  // task 2.5.1: DialogChannel's definition -- the shared_ptr's deleter needs
-                            // a complete type wherever it could run, including this TU's ~EditorApp
+#include "file_dialog.hpp"     // task 2.5.1: DialogChannel's definition -- the shared_ptr's deleter needs
+                               // a complete type wherever it could run, including this TU's ~EditorApp
+#include "file_drop_copy.hpp"  // task F.3.1 -- FileDropCopy's definition, for the same reason
 #include "hierarchy_panel.hpp"
 #include "import_details_panel.hpp"  // task 3.2.1 -- ImportDetailsPanel's definition, the src-private
                                      // shared_ptr/unique_ptr-completeness precedent above, applied to a
@@ -335,6 +336,9 @@ EditorApp::~EditorApp() {
         static_cast<void>(playScripts->stop());
         playScripts.reset();
     }
+    // task F.3.1: a copy still running is stopped and what it staged goes to the trash of the project it started in,
+    // first, before any panel or the database goes. A moved-from app holds a null job and takes no branch.
+    cancelFileDrop();
     if (sceneAssetLoader) {
         releaseSceneAssets();
     }
@@ -789,7 +793,15 @@ void EditorApp::restoreAfterPlay() {
     }
 }
 
+bool EditorApp::systemMouseButtonHeld() const {
+    return systemMouseButtonForTest.has_value() ? *systemMouseButtonForTest : ctx->systemMouseButtonHeld();
+}
+
 void EditorApp::handleEvent(const platform::Event& ev) {
+    // task F.3.1: the drag in from the file manager. Folded first, so the session already knows this event when the
+    // switch below reads it; the system's button is read only for a mouse event that meets a live drag.
+    const bool buttonHeld = fileDropSession.needsSystemButton(ev.type) && systemMouseButtonHeld();
+    fileDropSession.feed(ev, ctx->droppedText(), buttonHeld);
     if (windowTracker.has_value()) {
         // task F.2.1: polled and injected events both pass through here. Only windowPrefsWriteDue decides a write.
         windowTracker->observe(ev);
@@ -815,8 +827,25 @@ void EditorApp::handleEvent(const platform::Event& ev) {
         case platform::EventType::WindowFocusLost:
             windowFocused = false;
             break;
+        case platform::EventType::DropPosition:
+        case platform::EventType::DropFile:
+        case platform::EventType::DropText:
+        case platform::EventType::DropComplete:
+            // task F.3.1 (D11): ImGui sees no mouse during a drag, so the drag's own position is fed to it, on every
+            // frame until the drag ends. A finished session ignores the event, and a pointer already released stays so.
+            if (fileDropSession.phase() == FileDropPhase::Dragging ||
+                fileDropSession.phase() == FileDropPhase::Dropped) {
+                layer.setDragPointer(ev.drop.x, ev.drop.y);
+            }
+            break;
+        case platform::EventType::DropBegin:  // (0, 0) is not a position: nothing to feed
         default:
             break;  // resize is the swapchain's business
+    }
+    if (fileDropSession.phase() == FileDropPhase::Abandoned) {
+        // A leave or a cancel (COMPLETE with nothing) feeds ImGui "the mouse left" so no hover lingers; a mouse event
+        // with no button held ends it without one (the mouse is back and ImGui reads it itself).
+        layer.releaseDragPointer(fileDropSession.endedByComplete());
     }
     // task 4.7.1 (D5): the last statement. A focus change re-decides game focus first (a loss releases what the game
     // holds), then the event reaches the game's state iff the game has focus.
@@ -1067,15 +1096,19 @@ bool EditorApp::tick() {
             (void)deleteAssetEntry(deleteRel);
             fileOpPerformed = true;
         }
+        // task F.3.1: a finished copy lands here, after the four drains above (a rename racing a landing sees the
+        // lock, never a half-landed tree) and before `refresh` is read, so the landing's rescan is THIS tick's.
+        const bool dropCommitted = commitFinishedFileDrop();
         // task E.4.3: TRUE when any of the four operations above was ATTEMPTED -- performed OR
         // refused -- on orphanHandled's rule (a refusal means the tree changed under us, so the
         // listing is stale either way). materialCreated above is deliberately NOT this shape: it is
         // 3.4.2's return value and its refusal-does-not-rescan behaviour is that task's contract,
         // pinned by that task's cases.
         const bool refresh = assetRescanRequested || panelRefresh || orphanHandled || watchFired ||
-                             materialCreated      // task 3.1.4
-                             || prefabSaved       // task 4.4.4: a refusal does not rescan, materialCreated's rule
-                             || fileOpPerformed;  // task E.4.3
+                             materialCreated     // task 3.1.4
+                             || prefabSaved      // task 4.4.4: a refusal does not rescan, materialCreated's rule
+                             || fileOpPerformed  // task E.4.3
+                             || dropCommitted;   // task F.3.1
         const bool reimport = assetReimportRequested || panelReimport;
         assetRescanRequested = false;
         assetReimportRequested = false;
@@ -1088,6 +1121,7 @@ bool EditorApp::tick() {
             assetDatabase.invalidateCache();
         }
         if (assetsRootChanged) {
+            cancelFileDrop();  // task F.3.1: a copy into the OUTGOING project stops and is trashed THERE
             materialSession.resetForProjectSwap();  // task 3.4.2 -- see the capture above
             // task 3.1.5 (§0.26): the SAME swap point, and it runs while the viewport panel is alive --
             // the renderer that minted a MeshHandle is the only thing that can release it.
@@ -1190,6 +1224,9 @@ bool EditorApp::tick() {
             const std::uint64_t gen = assetDatabase.generation();
             if (importSession.target() != selected || importSession.generation() != gen) {
                 importSession.setTarget(selected, gen);
+                // task F.2.3: the one fact the session cannot know. One stat per retarget, never per frame.
+                importTargetIsFolder =
+                    !selected.empty() && !canonicalDirectory(joinRelative(project.assetsRoot(), selected)).empty();
             }
         }
         // F9, a FIFTH application: EVERY one-shot is drained as its OWN statement, unconditionally,
@@ -1439,20 +1476,23 @@ bool EditorApp::tick() {
         // 3.1.5's drop drain, and now the context router. EXTEND, NEVER TWIN: 3.1.4's seed S15
         // reddened TWELVE tier-0 cases by skipping ONE statement in here.
         //
-        // LAST, after every session it reads, so each observation sees THIS tick's settled answer --
-        // MaterialSession::reconcile above is synchronous, so targetPath() is current the moment it
-        // returns. The three calls are ORDER-INDEPENDENT by construction (RouteSource's numeric order
-        // is the priority, applied inside latch()); they are written in priority order for reading
-        // only, and RT22/RT23 drive both orders and assert the same winner.
-        //
-        // NOTHING HERE PREDICTS. The material arm asks MaterialSession's own sticky retarget; the
-        // import arm reads the SessionState the session itself wrote, and deliberately does nothing at
-        // all on the Idle tick that setTarget leaves behind (model_import_session.cpp:88) -- which is
-        // why a browser click takes two ticks to raise Import Details and zero duplicated predicates.
-        contextRouter.observeEntitySelection(sceneSelection.revision(), !sceneSelection.empty());
-        contextRouter.observeMaterialTarget(materialSession.targetPath());
-        contextRouter.observeImportTarget(importSession.target(), importSession.state() != SessionState::Idle,
-                                          importSession.state() != SessionState::NotImportable);
+        // task F.2.3: ONE observation, LAST, after every session it reads, so it sees THIS tick's settled
+        // answer -- MaterialSession::reconcile above is synchronous, so targetPath() is current. A route
+        // follows an ACT (the scene selection's revision, the Assets panel's SelectEntry counter), never a
+        // change of target: a click on what is already selected raises its panel again. The router reads
+        // the sessions' own verdicts and predicts nothing. A browser click on a model that retargets the
+        // import session waits one tick for the verdict (setTarget leaves Idle, service() classifies in
+        // the post-draw slot); a re-click finds the session already settled and routes in the act's tick.
+        contextRouter.observe({.selectionRevision = sceneSelection.revision(),
+                               .selectionNonEmpty = !sceneSelection.empty(),
+                               .assetActs = assetBrowserPanel != nullptr ? assetBrowserPanel->selectActCount() : 0U,
+                               .assetSelection = assetBrowserPanel != nullptr
+                                                     ? std::string_view(assetBrowserPanel->selection())
+                                                     : std::string_view(),
+                               .materialTarget = materialSession.targetPath(),
+                               .importTarget = importSession.target(),
+                               .importSettled = importSession.state() != SessionState::Idle,
+                               .importClaimed = importSession.state() != SessionState::NotImportable});
     }
     if (window != nullptr) {
         std::string title = session.windowTitle(!commandStack.isClean(), project.name());
@@ -1505,6 +1545,19 @@ bool EditorApp::tick() {
         ++playLockRefusals;
         pendingEditAction.reset();
     }
+    if (assetBrowserPanel != nullptr) {
+        // task F.3.1: the drag's view for the panel, reconciled before the draw and never owned. The hover asks the
+        // rules the pointer alone can decide (the files are unknown until the drop, on Cocoa).
+        const bool dragLive =
+            fileDropSession.phase() == FileDropPhase::Dragging || fileDropSession.phase() == FileDropPhase::Dropped;
+        assetBrowserPanel->setFileDrag({.live = dragLive,
+                                        .hoverRefusal = fileDropVerdict({.projectOpen = project.isOpen(),
+                                                                         .gameRunning = playSessionValue.active(),
+                                                                         .hasTarget = true,
+                                                                         .hasFile = true,
+                                                                         .copyBusy = fileDropJob != nullptr},
+                                                                        FileDropStage::Hover)});
+    }
     layer.beginFrame();
     if (windowTracker.has_value() && layer.uiScale() != windowMinimumScale) {
         applyWindowMinimum();  // the scale is re-resolved every frame; both sides come out of the same quantiser
@@ -1539,7 +1592,8 @@ bool EditorApp::tick() {
                     .fullScreenRequested = pendingFullScreenToggle,
                     .viewportOptionsAvailable = viewportPanel != nullptr,
                     .viewportOptions = viewportPanel != nullptr ? viewportPanel->viewportOptions() : ViewportOptions{},
-                    .viewportOptionsRequest = pendingViewportOptions};
+                    .viewportOptionsRequest = pendingViewportOptions,
+                    .tabProbeId = tabProbePanel};
     // Consumed: a request never survives the tick that carried it. Unlike applyDefaultLayout below,
     // these are NOT read back out of `ui` -- drawShellUi clears them as it applies them, and reading
     // them back would re-arm the request every frame (task 2.4.1).
@@ -1702,6 +1756,17 @@ bool EditorApp::tick() {
     // task E.3.2's keyboard fix: which window holds the keyboard after this tick's draw walk. A plain
     // string copied out of the shell state, so this file still names no ImGui symbol (I159(c)).
     keyboardFocusPanel = std::move(ui.keyboardFocusWindow);
+    tabProbeSpan = ui.tabProbe;  // task F.2.3: measured after the draw walk, copied out as plain floats
+    // task F.3.1: the target the Assets panel drew for the live drag, drained EVERY tick (a stale one must not
+    // outlive the drag). A finished drop ends the drag: ImGui is told the pointer left, and the session starts over.
+    lastFileDropTarget = assetBrowserPanel != nullptr ? assetBrowserPanel->takeFileDropTarget() : std::nullopt;
+    if (fileDropSession.phase() == FileDropPhase::Dropped) {
+        startFileDrop();
+        layer.releaseDragPointer(true);
+    }
+    if (fileDropSession.phase() == FileDropPhase::Dropped || fileDropSession.phase() == FileDropPhase::Abandoned) {
+        fileDropSession.reset();
+    }
     // task 4.7.1: the control the toolbar accepted (a click, a request or a chord), applied once; then game focus is
     // decided from the keyboard's new holder (the Viewport two ticks after Play, D5).
     if (ui.playControlPressed.has_value()) {
@@ -1755,6 +1820,7 @@ bool EditorApp::tick() {
     importSession.service(project.assetsRoot(), assetDatabase, frameClock.deltaSeconds());
     if (importDetailsPanel != nullptr) {
         importDetailsPanel->setSession(&importSession);
+        importDetailsPanel->setTargetIsFolder(importTargetIsFolder);
     }
     // task 3.4.2 (D6/INV-5): the FOURTH occupant of this slot -- renderScene, serviceThumbnails, the
     // import session, and now the material preview. OUTSIDE the ImGui draw walk and BEFORE endFrame,
@@ -2072,6 +2138,9 @@ void EditorApp::drainScriptLog() {
 // select -> reconcile -> service loop has no black-box signature at all.
 std::size_t EditorApp::modelImportCount() const noexcept { return importSession.importCount(); }
 int EditorApp::modelImportState() const noexcept { return static_cast<int>(importSession.state()); }
+std::string_view EditorApp::importDetailsStatusText() const noexcept {
+    return importDetailsPanel != nullptr ? std::string_view(importDetailsPanel->statusText()) : std::string_view();
+}
 std::string_view EditorApp::modelImportTarget() const noexcept { return importSession.target(); }
 
 // task 3.2.4: the same black-box shape a second time -- an int, so BlenderState itself never reaches
@@ -2229,9 +2298,20 @@ bool EditorApp::focusRoutingEnabled() const noexcept { return contextRouter.enab
 
 int EditorApp::pendingFocusRoute() const noexcept { return static_cast<int>(contextRouter.pending()); }
 
+std::uint64_t EditorApp::assetSelectActCount() const noexcept {
+    return assetBrowserPanel != nullptr ? assetBrowserPanel->selectActCount() : 0U;
+}
+
 std::string_view EditorApp::lastRoutedPanelId() const noexcept { return lastRoutedPanel; }
 
 std::string_view EditorApp::keyboardFocusPanelId() const noexcept { return keyboardFocusPanel; }
+
+void EditorApp::probeDockTab(std::string_view panelId) {
+    tabProbePanel = std::string(panelId);
+    tabProbeSpan = DockTabSpan{};  // a measurement of another panel's tab must not outlive the change
+}
+
+int EditorApp::dockTabProbeView() const noexcept { return static_cast<int>(dockTabView(tabProbeSpan)); }
 
 std::size_t EditorApp::focusRouteApplyCount() const noexcept { return focusRouteApplies; }
 std::size_t EditorApp::focusRouteHoldCount() const noexcept { return focusRouteHolds; }
@@ -3343,6 +3423,9 @@ bool EditorApp::renameAssetEntry(std::string_view rel, std::string_view newLeaf)
         AERO_LOG_WARN("assets: cannot rename '{}' -- no project is open", rel);
         return false;
     }
+    if (assetOpBlockedByFileDrop("rename", rel)) {
+        return false;  // task F.3.1 (D18): files are still being copied into it or below it
+    }
     if (assetOpBlockedByDirtyMaterial(rel)) {
         // THE ONE REFUSAL IN THIS TASK THAT DOES NOT RESCAN, because nothing changed: the tree is
         // exactly as the user is looking at it.
@@ -3380,6 +3463,9 @@ bool EditorApp::moveAssetEntry(std::string_view rel, std::string_view destinatio
         AERO_LOG_WARN("assets: cannot move '{}' -- no project is open", rel);
         return false;
     }
+    if (assetOpBlockedByFileDrop("move", rel)) {
+        return false;  // task F.3.1 (D18): files are still being copied into it or below it
+    }
     if (assetOpBlockedByDirtyMaterial(rel)) {
         AERO_LOG_WARN(
             "assets: refused to move '{}' -- the Material panel has unsaved changes to it. "
@@ -3416,6 +3502,9 @@ bool EditorApp::deleteAssetEntry(std::string_view rel) {
     if (!assetOpRoots(assetBrowserPanel, project, assetsRoot, projectRoot)) {
         AERO_LOG_WARN("assets: cannot delete '{}' -- no project is open", rel);
         return false;
+    }
+    if (assetOpBlockedByFileDrop("delete", rel)) {
+        return false;  // task F.3.1 (D18): files are still being copied into it or below it
     }
     if (assetOpBlockedByDirtyMaterial(rel)) {
         AERO_LOG_WARN(
@@ -3456,6 +3545,226 @@ bool EditorApp::deleteAssetEntry(std::string_view rel) {
     // Step j is SKIPPED for Delete: resultingPath is always "", and requestSelectEntry("") would
     // select the assets root, which is a surprising thing to do after a delete.
     return true;
+}
+
+// ---- task F.3.1: the drop lands ------------------------------------------------------------------------------------
+
+namespace {
+
+// "assets" for the root, "assets/models/props" below it: the label the Console and the tooltip share.
+[[nodiscard]] std::string dropDestinationLabel(std::string_view assetsRoot, std::string_view destinationRelative) {
+    std::string label(leafOf(assetsRoot));
+    if (!destinationRelative.empty()) {
+        label += '/';
+        label += destinationRelative;
+    }
+    return label;
+}
+
+// The staged entry's assets-relative path.
+[[nodiscard]] std::string stagedRelativePath(const FileDropJobSpec& spec, const FileDropItem& item) {
+    return joinRelative(spec.destinationRelative, item.stagingLeaf);
+}
+
+// Moves the item's staged entry, when one exists, into Library/Trash/<NNNN>/ of the project the copy started in, by the
+// Delete operation every other trash move uses. One WARN names the path when it cannot. TRUE when it moved.
+[[nodiscard]] bool trashStagedEntry(const FileDropJobSpec& spec, const FileDropItem& item) {
+    const std::string stagedRel = stagedRelativePath(spec, item);
+    if (!entryExists(joinRelative(spec.assetsRoot, stagedRel))) {
+        return false;  // nothing was staged: a cancelled copy that never reached this item, or a source the worker
+                       // failed before staging it (gone or changed since the drop)
+    }
+    const std::optional<std::uint32_t> sequence = allocateTrashSequence(spec.projectRoot);
+    if (!sequence.has_value()) {
+        AERO_LOG_WARN("drop: left '{}' in place: the project trash is full", stagedRel);
+        return false;
+    }
+    AssetOpInputs inputs;
+    inputs.sourceRelative = stagedRel;
+    inputs.sourceIsDirectory = item.isDirectory;
+    inputs.trashSequence = *sequence;
+    const AssetOpResult result = executeAssetOpPlan(planAssetOp(AssetOpKind::Delete, inputs, DirectoryListing{}),
+                                                    spec.projectRoot, spec.assetsRoot);
+    if (!result.performed) {
+        AERO_LOG_WARN("drop: left '{}' in place: {}", stagedRel, result.message);
+        return false;
+    }
+    return true;
+}
+
+// One INFO per landed item, with the final name when it changed and the skipped counts when any is not zero.
+void logDropLanded(const FileDropJobSpec& spec, const FileDropItem& item, const DropItemResult& result,
+                   std::string_view finalLeaf) {
+    std::string line = "drop: copied '" + item.leaf + "' into '" +
+                       dropDestinationLabel(spec.assetsRoot, spec.destinationRelative) + "'";
+    if (finalLeaf != item.leaf) {
+        line += " as '" + std::string(finalLeaf) + "'";
+    }
+    if (result.skippedLinks != 0U || result.skippedSidecars != 0U || result.skippedSpecial != 0U) {
+        line += " (skipped " + std::to_string(result.skippedLinks) + " link(s), " +
+                std::to_string(result.skippedSidecars) + " sidecar(s), " + std::to_string(result.skippedSpecial) +
+                " special file(s))";
+    }
+    AERO_LOG_INFO("{}", line);
+}
+
+// Renames a staged entry to its final name through the Rename operation, over a FRESH complete listing of the
+// destination (an earlier item of the same drop may have just taken a name). TRUE when it landed; otherwise the staged
+// entry is trashed and one WARN says why.
+[[nodiscard]] bool landStagedEntry(const FileDropJobSpec& spec, const FileDropItem& item,
+                                   const DropItemResult& result) {
+    const DirectoryListing destListing =
+        listDirectory(spec.assetsRoot, spec.destinationRelative, /*includeHidden=*/true);
+    std::string finalLeaf;
+    std::string why = "the folder could not be read in full";
+    if (listingIsComplete(destListing)) {
+        std::vector<std::string_view> names;
+        names.reserve(destListing.entries.size());
+        for (const FileEntry& entry : destListing.entries) {
+            names.emplace_back(entry.name);
+        }
+        finalLeaf = dropFinalLeaf(item.leaf, item.isDirectory, names);
+        why = "no free name for it";
+    }
+    if (!finalLeaf.empty()) {
+        AssetOpInputs inputs;
+        const std::string stagedRel = stagedRelativePath(spec, item);
+        inputs.sourceRelative = stagedRel;
+        inputs.sourceIsDirectory = item.isDirectory;
+        inputs.newLeaf = finalLeaf;
+        const AssetOpResult renamed = executeAssetOpPlan(planAssetOp(AssetOpKind::Rename, inputs, destListing),
+                                                         spec.projectRoot, spec.assetsRoot);
+        if (renamed.performed) {
+            logDropLanded(spec, item, result, finalLeaf);
+            return true;
+        }
+        why = renamed.message;
+    }
+    AERO_LOG_WARN("drop: could not place '{}': {}", item.leaf, why);
+    return trashStagedEntry(spec, item);
+}
+
+}  // namespace
+
+bool EditorApp::fileDropBusy() const noexcept { return fileDropJob != nullptr; }
+
+std::uint64_t EditorApp::assetScanGeneration() const noexcept { return assetDatabase.generation(); }
+
+void EditorApp::releaseFileDropForTest() noexcept {
+    if (fileDropJob != nullptr) {
+        fileDropJob->release();
+    }
+}
+
+bool EditorApp::assetOpBlockedByFileDrop(std::string_view verb, std::string_view rel) const {
+    if (fileDropJob == nullptr || !dropDestinationLocked(fileDropJob->spec().destinationRelative, rel)) {
+        return false;
+    }
+    AERO_LOG_WARN("assets: refused to {} '{}' -- files are still being copied into '{}'", verb, rel,
+                  fileDropJob->spec().destinationRelative);
+    return true;
+}
+
+void EditorApp::startFileDrop() {
+    const FileDropFacts facts{.projectOpen = !project.root().empty() && assetBrowserPanel != nullptr,
+                              .gameRunning = playSessionValue.active(),
+                              .hasTarget = lastFileDropTarget.has_value(),
+                              .hasFile = !fileDropSession.files().empty(),
+                              .copyBusy = fileDropJob != nullptr};
+    const FileDropRefusal refusal = fileDropVerdict(facts, FileDropStage::Commit);
+    if (refusal != FileDropRefusal::None) {
+        AERO_LOG_WARN("drop: refused, {}", fileDropRefusalReason(refusal));
+        return;
+    }
+    FileDropJobSpec spec;
+    spec.projectRoot = std::string(project.root());
+    spec.assetsRoot = assetBrowserPanel->root();
+    spec.destinationRelative = lastFileDropTarget.value_or(std::string());
+    for (const std::string& path : fileDropSession.files()) {
+        const DropItemCheck check = classifyDropItem(path, spec.projectRoot);
+        if (check.refusal != DropItemRefusal::None) {
+            AERO_LOG_WARN("drop: refused '{}', {}", path, dropItemRefusalReason(check.refusal));
+            continue;
+        }
+        spec.items.push_back(FileDropItem{
+            .sourceAbsolute = path, .leaf = check.leaf, .isDirectory = check.isDirectory, .stagingLeaf = {}});
+    }
+    if (spec.items.empty()) {
+        return;
+    }
+    // The staging names are chosen over a COMPLETE listing: a prefix cannot prove a hidden name free.
+    const DirectoryListing destListing =
+        listDirectory(spec.assetsRoot, spec.destinationRelative, /*includeHidden=*/true);
+    if (!listingIsComplete(destListing)) {
+        AERO_LOG_WARN("drop: refused, '{}' could not be read in full",
+                      dropDestinationLabel(spec.assetsRoot, spec.destinationRelative));
+        return;
+    }
+    std::vector<std::string_view> names;
+    names.reserve(destListing.entries.size());
+    for (const FileEntry& entry : destListing.entries) {
+        names.emplace_back(entry.name);
+    }
+    const std::vector<std::string> staging = dropStagingLeaves(spec.items.size(), names);
+    if (staging.size() != spec.items.size()) {
+        AERO_LOG_WARN("drop: refused, no free staging name in '{}'",
+                      dropDestinationLabel(spec.assetsRoot, spec.destinationRelative));
+        return;
+    }
+    for (std::size_t i = 0; i < staging.size(); ++i) {
+        spec.items[i].stagingLeaf = staging[i];
+    }
+    fileDropJob = FileDropCopy::start(std::move(spec), fileDropHeldForTest);
+    if (fileDropJob == nullptr) {
+        AERO_LOG_WARN("drop: refused, the copy could not be started");
+    }
+}
+
+bool EditorApp::commitFinishedFileDrop() {
+    if (fileDropJob == nullptr || !fileDropJob->finished()) {
+        return false;
+    }
+    if (fileDropJob->spec().assetsRoot != project.assetsRoot()) {
+        return false;  // the project changed under the copy: this tick's swap block cancels it, in ITS project
+    }
+    fileDropJob->join();
+    const FileDropJobSpec& spec = fileDropJob->spec();
+    const std::vector<DropItemResult>& results = fileDropJob->results();
+    bool changed = false;
+    for (std::size_t i = 0; i < spec.items.size(); ++i) {
+        const FileDropItem& item = spec.items[i];
+        const DropCopyStatus status = i < results.size() ? results[i].status : DropCopyStatus::Stopped;
+        switch (status) {
+            case DropCopyStatus::Copied:
+                changed = landStagedEntry(spec, item, results[i]) || changed;
+                break;
+            case DropCopyStatus::Failed:
+                AERO_LOG_WARN("drop: could not copy '{}': {}", item.leaf, results[i].error);
+                changed = trashStagedEntry(spec, item) || changed;
+                break;
+            case DropCopyStatus::Stopped:
+                changed = trashStagedEntry(spec, item) || changed;
+                break;
+        }
+    }
+    fileDropJob.reset();
+    return changed;
+}
+
+void EditorApp::cancelFileDrop() {
+    if (fileDropJob == nullptr) {
+        return;
+    }
+    fileDropJob->requestStop();
+    fileDropJob->release();
+    fileDropJob->join();
+    const FileDropJobSpec& spec = fileDropJob->spec();
+    for (const FileDropItem& item : spec.items) {
+        static_cast<void>(trashStagedEntry(spec, item));
+    }
+    AERO_LOG_WARN("drop: cancelled; the copy into '{}' was discarded",
+                  dropDestinationLabel(spec.assetsRoot, spec.destinationRelative));
+    fileDropJob.reset();
 }
 
 // code-review BLOCKING-1 test seam: stores the id for tick()'s ShellUiState construction to carry --

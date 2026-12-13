@@ -809,3 +809,40 @@ TEST_CASE("play feed: the full-screen chord is the window's and never the game's
         CHECK(plain.input().keyDown(Key::F));
     }
 }
+
+TEST_CASE("play feed: a file drop over the window leaves the game's input alone (task F.3.1, GI16)") {
+    const GameImageRect image = imageRect();
+    constexpr HostOs OS = HostOs::Windows;
+    PlaySession session = focusedSession();
+    session.feed(keyEvent(EventType::KeyDown, Key::Space), image, OS);
+    session.feed(buttonEvent(EventType::MouseButtonDown, MouseButton::Left, 200.0F, 100.0F), image, OS);
+    session.feed(padEvent(EventType::GamepadConnected, 0), image, OS);
+    session.feed(padButtonEvent(EventType::GamepadButtonDown, GamepadButton::South, 0), image, OS);
+    REQUIRE(session.input().keyDown(Key::Space));
+    REQUIRE(session.input().mouseButtonDown(MouseButton::Left));
+    REQUIRE(session.input().gamepadButtonDown(GamepadButton::South, 0));
+    session.endGameFrame();
+
+    for (const EventType type : {EventType::DropBegin, EventType::DropPosition, EventType::DropFile,
+                                 EventType::DropText, EventType::DropComplete}) {
+        CAPTURE(static_cast<int>(type));
+        Event ev;
+        ev.type = type;
+        ev.drop.x = 250.0F;  // inside the image: a drop that fell into the mouse arm would move the pointer
+        ev.drop.y = 120.0F;
+        session.feed(ev, image, OS);
+    }
+    CHECK(session.input().keyDown(Key::Space));
+    CHECK_FALSE(session.input().keyReleased(Key::Space));
+    CHECK_FALSE(session.input().keyPressed(Key::Space));
+    CHECK(session.input().mouseButtonDown(MouseButton::Left));
+    CHECK_FALSE(session.input().mouseButtonReleased(MouseButton::Left));
+    CHECK_FALSE(session.input().mouseButtonPressed(MouseButton::Left));
+    CHECK(session.input().gamepadButtonDown(GamepadButton::South, 0));
+    CHECK_FALSE(session.input().gamepadButtonReleased(GamepadButton::South, 0));
+    CHECK(session.input().mousePosition().x == doctest::Approx(100.0F));  // the click's, image-relative
+    CHECK(session.input().mousePosition().y == doctest::Approx(60.0F));
+
+    session.feed(keyEvent(EventType::KeyDown, Key::W), image, OS);  // anti-vacuity: the feed still delivers
+    CHECK(session.input().keyPressed(Key::W));
+}

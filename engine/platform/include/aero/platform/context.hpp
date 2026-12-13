@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -82,6 +83,13 @@ public:
     // The connected displays, in the backend's order; empty on an inert Context. Main thread, asserted in debug.
     [[nodiscard]] std::vector<DisplayInfo> displays() const;
 
+    // Whether the OS reports any mouse button held right now, wherever the press began: a drag held in another app
+    // counts (task F.3.1). It asks the backend, unlike input().mouseButtonDown(), which folds only the events this app
+    // received. Cocoa, Windows and X11 report the device's buttons (SDL caches X11's answer until a raw mouse event);
+    // Wayland reports only presses on this app's own windows. False on an inert Context. Main thread, asserted in
+    // debug.
+    [[nodiscard]] bool systemMouseButtonHeld() const noexcept;
+
     // Pull the next translated event, draining and DISCARDING any backend event still unmodeled (e.g.
     // text input, sensors; gamepad events are modeled when `gamepads` is not Off). Also folds keyboard,
     // mouse and gamepad events into input() as it translates them (tasks 0.3.2 and 4.4.3): a pad's connect,
@@ -92,6 +100,11 @@ public:
     //     platform::Event ev;
     //     while (ctx.pollEvent(ev)) { /* handle ev */ }
     bool pollEvent(Event& out);
+
+    // The UTF-8 path or text of the DropFile or DropText the last pollEvent returned; "" after any other event or after
+    // a false return. It is a copy owned by the Context: valid until the next pollEvent, and not the backend's string,
+    // which the backend frees at its next poll (task F.3.1).
+    [[nodiscard]] std::string_view droppedText() const noexcept { return dropTextValue; }
 
     // Advance input to a new frame: clears this-frame key/button edges, every gamepad slot's button
     // edges and the per-frame mouse motion/wheel deltas; held state (keyDown, held pad buttons, axes)
@@ -115,6 +128,7 @@ private:
     // pollEvent, before translate/discard. Cleared to {nullptr,nullptr} by default.
     void (*rawEventSink)(void* user, const void* sdlEvent) = nullptr;
     void* rawEventSinkUser = nullptr;
+    std::string dropTextValue;  // the last DropFile / DropText's string, copied in pollEvent
 };
 
 // The folder a game reads its shipped data from: UTF-8, ending in a separator, empty when the OS cannot say. It is the

@@ -119,6 +119,7 @@
 #include <format>  // task 3.2.2, I65: truncatedFbxText()'s programmatic 257-node fixture
 #include <fstream>
 #include <initializer_list>  // task E.6.1 (I289): std::max over the three axis letters
+#include <iterator>          // task F.3.1 (I506): std::istreambuf_iterator over a dropped file's bytes
 #include <limits>            // task 3.6.3 regression, I107: a NaN press must be owned by nothing
 #include <memory>            // task 2.4.1: std::make_unique<TransformCommand>
 #include <mutex>             // task 4.3.1 (I361-I365): the log capture's lock
@@ -132,6 +133,7 @@
 #include <string>
 #include <string_view>   // I30: AERO_EDITOR_SRC_DIR's literal-concatenation target
 #include <system_error>  // std::error_code -- the non-throwing filesystem::remove overload
+#include <thread>        // task F.3.1 (I506): the settle loop's pause while the copy runs
 #include <type_traits>   // task 2.4.2, I11: std::is_nothrow_move_constructible_v/assignable_v
 #include <utility>       // task E.3.2, I159(d): std::pair over the header/literal roster
 #include <variant>       // task E.5.2: SeedComponent
@@ -31706,7 +31708,9 @@ TEST_CASE("editor: the pads, the chords and the feed are wired once, as source t
     CHECK(countLinesContaining(shell, "ImGui::SetWindowFocus(") == 3U);  // I159(a)'s count still holds
 
     const std::vector<std::string> app = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/editor_app.cpp");
-    CHECK(countLinesContaining(app, ".feed(") == 1U);
+    // task F.3.1: the drop session has a feed of its own, so the count names the play session's.
+    CHECK(countLinesContaining(app, "playSessionValue.feed(") == 1U);
+    CHECK(countLinesContaining(app, "fileDropSession.feed(") == 1U);
     const std::size_t handlerAt = soleLineContaining(app, "void EditorApp::handleEvent(const platform::Event& ev) {");
     const std::size_t feedAt = soleLineContaining(app, "playSessionValue.feed(ev,");
     CHECK(handlerAt < feedAt);
@@ -38788,4 +38792,2229 @@ TEST_CASE(
 
     app->requestQuit();
     CHECK(app->tick() == false);
+}
+
+// ---- task F.2.3: a route follows a selection ACT (I491-I498) -------------------------------------------------------
+
+namespace {
+
+struct RoutingFile {
+    std::string_view name;
+    std::string_view text;
+};
+
+// A project with the given files in its assets folder; a name ending in '/' is a folder.
+[[nodiscard]] std::string makeRoutingProject(std::initializer_list<RoutingFile> files) {
+    const std::string location = uniqueProjectLocation();
+    const engine::editor::ProjectCreateOutcome created = engine::editor::createProject(location, "MyGame", "0.1.0", TS);
+    REQUIRE(created.problem == engine::editor::CreateProblem::Ok);
+    for (const RoutingFile& file : files) {
+        const std::string path = created.root + "/assets/" + std::string(file.name);
+        if (file.name.ends_with('/')) {
+            REQUIRE(engine::editor::ensureDirectory(path).empty());
+        } else {
+            REQUIRE(engine::editor::writeTextFileAtomic(path, file.text).empty());
+        }
+    }
+    return created.root;
+}
+
+// The app on that project with the Console hidden (so Assets draws and drains its requests) and the two settle ticks
+// taken: every baseline a case reads is taken after them (E.3.2's fourth rule).
+[[nodiscard]] std::optional<engine::editor::EditorApp> makeRoutingApp(engine::rhi::Device& device,
+                                                                      engine::platform::Window& window,
+                                                                      engine::platform::Context& ctx,
+                                                                      const std::string& root) {
+    std::optional<engine::editor::EditorApp> app =
+        engine::editor::EditorApp::create(device, window, ctx,
+                                          {.persistLayout = false,
+                                           .unfocusedFrameCapHz = 0.0F,
+                                           .projectPath = root,
+                                           .restoreLastProject = false,
+                                           .recentProjectsPath = uniqueRecentsFile()});
+    REQUIRE(app.has_value());
+    app->panels().setVisible("Console", false);
+    REQUIRE(app->tick());
+    REQUIRE(app->tick());
+    return app;
+}
+
+void routingTicks(engine::editor::EditorApp& app, int count) {
+    for (int i = 0; i < count; ++i) {
+        REQUIRE(app.tick());
+    }
+}
+
+// The longest a dock tab bar's scroll is waited on. The scroll reaches its target within 0.3 s of io.DeltaTime
+// (imgui_widgets.cpp:10186-10200), which is the real time between two NewFrames (imgui_impl_sdl3.cpp:1011-1018).
+constexpr std::chrono::milliseconds TAB_SCROLL_LIMIT{2000};
+
+// Ticks until the probed tab reads `want` or TAB_SCROLL_LIMIT of real time has passed; returns the ticks taken.
+[[nodiscard]] int ticksUntilTabView(engine::editor::EditorApp& app, engine::editor::DockTabView want) {
+    const auto start = std::chrono::steady_clock::now();
+    int ticks = 0;
+    while (app.dockTabProbeView() != static_cast<int>(want) &&
+           std::chrono::steady_clock::now() - start < TAB_SCROLL_LIMIT) {
+        REQUIRE(app.tick());
+        ++ticks;
+    }
+    return ticks;
+}
+
+// Puts the Inspector in front through an entity act, and checks that it came.
+void routeInspector(engine::editor::EditorApp& app, engine::Entity entity) {
+    const std::size_t appliesBefore = app.focusRouteApplyCount();
+    app.selection().set(entity);
+    REQUIRE(app.tick());
+    REQUIRE(app.focusRouteApplyCount() == appliesBefore + 1U);
+    REQUIRE(app.lastRoutedPanelId() == "Inspector");
+}
+
+}  // namespace
+
+TEST_CASE(
+    "editor: re-selecting the material the browser already shows raises Material again "
+    "(task F.2.3, I491)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i491", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"brick.aeromat", MINIMAL_AEROMAT_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    REQUIRE(app->lastRoutedPanelId() == "Material");
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+    routeInspector(*app, probe);
+
+    const std::size_t appliesBefore = app->focusRouteApplyCount();
+    const std::uint64_t materialBefore = app->panelDrawnCount("Material");
+    const std::uint64_t actsBefore = app->assetSelectActCount();
+    app->requestAssetBrowserSelectEntry("brick.aeromat");  // the very path already selected: no target change
+    routingTicks(*app, 3);
+    CHECK(app->assetSelectActCount() == actsBefore + 1U);
+    CHECK(app->focusRouteApplyCount() == appliesBefore + 1U);
+    CHECK(app->lastRoutedPanelId() == "Material");
+    CHECK(app->panelDrawnCount("Material") > materialBefore);
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: re-selecting a model that is imported, or needs importing, raises Import Details at once "
+    "(task F.2.3, I492)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i492", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"a.gltf", MINIMAL_GLTF_TEXT}, {"broken.gltf", DAMAGED_GLTF_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+
+    SUBCASE("(a) an importable model, Imported") {
+        app->requestAssetBrowserSelectEntry("a.gltf");
+        routingTicks(*app, 3);
+        REQUIRE(app->modelImportState() == static_cast<int>(engine::editor::SessionState::Imported));
+        REQUIRE(app->lastRoutedPanelId() == "Import Details");
+        routeInspector(*app, probe);
+
+        const std::size_t appliesBefore = app->focusRouteApplyCount();
+        const std::uint64_t detailsBefore = app->panelDrawnCount("Import Details");
+        app->requestAssetBrowserSelectEntry("a.gltf");
+        routingTicks(*app, 2);  // the drain, then the observation: a re-click has no Idle tick
+        CHECK(app->focusRouteApplyCount() == appliesBefore + 1U);
+        CHECK(app->lastRoutedPanelId() == "Import Details");
+        CHECK(app->panelDrawnCount("Import Details") > detailsBefore);
+    }
+    SUBCASE("(b) a damaged model, Failed: the needs-importing row") {
+        app->requestAssetBrowserSelectEntry("broken.gltf");
+        routingTicks(*app, 3);
+        REQUIRE(app->modelImportState() == static_cast<int>(engine::editor::SessionState::Failed));
+        REQUIRE(app->lastRoutedPanelId() == "Import Details");
+        routeInspector(*app, probe);
+
+        const std::size_t appliesBefore = app->focusRouteApplyCount();
+        const std::uint64_t detailsBefore = app->panelDrawnCount("Import Details");
+        app->requestAssetBrowserSelectEntry("broken.gltf");
+        routingTicks(*app, 2);
+        CHECK(app->focusRouteApplyCount() == appliesBefore + 1U);
+        CHECK(app->lastRoutedPanelId() == "Import Details");
+        CHECK(app->panelDrawnCount("Import Details") > detailsBefore);
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: an asset act made while an entity route is held raises its own panel when the hold ends "
+    "(task F.2.3, I493)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i493", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const PickerFixture fixture = makePickerProject(true);
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, fixture.root);
+    REQUIRE(app.has_value());
+
+    const engine::ComponentTypeId meshRendererId = app->world().findComponentType("engine::MeshRenderer");
+    REQUIRE(meshRendererId.valid());
+    const engine::Entity other = engine::editor::createEntity(app->world(), engine::Entity{}, "Other");
+    REQUIRE(other.valid());
+    CHECK(engine::editor::addComponent(app->world(), other, meshRendererId));
+    (void)focusInspectorOnCube(*app);
+    app->requestInspectorAssetPicker("engine::MeshRenderer", "mesh");
+    REQUIRE(app->tick());
+// BOTH ARMS ASSERT, as I168's do: with -DAERO_REFLECT_TOOLS=OFF the Inspector draws no Guid row, no popup opens,
+// and nothing holds the route, so it applies straight away.
+#if AERO_REFLECT_TOOLS_ENABLED
+    REQUIRE(app->assetPickerOpen());
+    const std::size_t appliesBefore = app->focusRouteApplyCount();
+    const std::size_t holdsBefore = app->focusRouteHoldCount();
+    app->selection().set(other);  // an entity act, HELD by the open popup
+    REQUIRE(app->tick());
+    CHECK(app->focusRouteHoldCount() > holdsBefore);
+    CHECK(app->pendingFocusRoute() == static_cast<int>(engine::editor::RouteSource::EntitySelection));
+
+    app->requestAssetBrowserSelectEntry("m.aeromat");  // a LATER act, a lower route: it replaces the held one
+    routingTicks(*app, 3);
+    CHECK(app->pendingFocusRoute() == static_cast<int>(engine::editor::RouteSource::MaterialAsset));
+    CHECK(app->focusRouteApplyCount() == appliesBefore);
+
+    app->requestAssetPickerClose();
+    for (int i = 0; i < 8 && app->focusRouteApplyCount() == appliesBefore; ++i) {
+        REQUIRE(app->tick());
+    }
+    routingTicks(*app, 3);
+    CHECK(app->focusRouteApplyCount() == appliesBefore + 1U);  // exactly one apply
+    CHECK(app->lastRoutedPanelId() == "Material");             // and it is the later act's panel, not the Inspector
+    CHECK(app->pendingFocusRoute() == 0);
+#else
+    CHECK_FALSE(app->assetPickerOpen());
+    const std::size_t appliesBefore = app->focusRouteApplyCount();
+    app->selection().set(other);
+    routingTicks(*app, 2);
+    CHECK(app->focusRouteApplyCount() > appliesBefore);  // nothing held it
+#endif
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: an entity act and an asset act in one tick route to the Inspector, never to the asset's panel "
+    "(task F.2.3, I494)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i494", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"brick.aeromat", MINIMAL_AEROMAT_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    REQUIRE(app->tick());  // the drain: the browser's selection and its act counter move here
+    CHECK(app->assetSelectActCount() == 1U);
+    app->selection().set(probe);  // before the next tick's observation
+    REQUIRE(app->tick());
+    CHECK(app->focusRouteApplyCount() == 1U);
+    CHECK(app->lastRoutedPanelId() == "Inspector");
+    CHECK(app->materialTargetPath() == "brick.aeromat");  // the session DID retarget: the Material route existed
+    const std::uint64_t materialBefore = app->panelDrawnCount("Material");
+    routingTicks(*app, 3);
+    CHECK(app->focusRouteApplyCount() == 1U);
+    CHECK(app->lastRoutedPanelId() == "Inspector");
+    CHECK(app->panelDrawnCount("Material") == materialBefore);  // no Material raise followed
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: an entity act made before a model's verdict routes to the Inspector and no Import Details raise follows "
+    "(task F.2.3, I495)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i495", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"a.gltf", MINIMAL_GLTF_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+
+    app->requestAssetBrowserSelectEntry("a.gltf");
+    REQUIRE(app->tick());  // the drain
+    REQUIRE(app->tick());  // the act is observed; the import session is retargeted and still Idle: the act WAITS
+    CHECK(app->focusRouteApplyCount() == 0U);
+    app->selection().set(probe);  // before the tick that sees the (one tick late) verdict
+    REQUIRE(app->tick());
+    CHECK(app->focusRouteApplyCount() == 1U);
+    CHECK(app->lastRoutedPanelId() == "Inspector");
+    const std::uint64_t detailsBefore = app->panelDrawnCount("Import Details");
+    routingTicks(*app, 4);
+    CHECK(app->modelImportState() == static_cast<int>(engine::editor::SessionState::Imported));  // the verdict landed
+    CHECK(app->focusRouteApplyCount() == 1U);
+    CHECK(app->lastRoutedPanelId() == "Inspector");
+    CHECK(app->panelDrawnCount("Import Details") == detailsBefore);
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: an act on a texture, script, scene, audio file, prefab, text file or folder raises nothing and cancels "
+    "a held route (task F.2.3, I496)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i496", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"t.png", "png?"},
+                                                 {"s.ts", "export {};\n"},
+                                                 {"s.scene.json", "{}"},
+                                                 {"a.wav", "RIFFplaceholder"},
+                                                 {"p.aeroprefab", "{}"},
+                                                 {"n.txt", "notes\n"},
+                                                 {"dir/", ""}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+
+    const std::vector<std::string_view> paths = {"t.png",        "s.ts",  "s.scene.json", "a.wav",
+                                                 "p.aeroprefab", "n.txt", "dir"};
+    for (const std::string_view path : paths) {
+        CAPTURE(path);
+        // (a) after an entity raised the Inspector, the act raises nothing.
+        routeInspector(*app, probe);
+        const std::size_t appliesBefore = app->focusRouteApplyCount();
+        const std::uint64_t actsBefore = app->assetSelectActCount();
+        const std::uint64_t materialBefore = app->panelDrawnCount("Material");
+        const std::uint64_t detailsBefore = app->panelDrawnCount("Import Details");
+        app->requestAssetBrowserSelectEntry(path);
+        for (int i = 0; i < 4; ++i) {
+            REQUIRE(app->tick());
+            CHECK(app->pendingFocusRoute() == 0);
+        }
+        CHECK(app->assetSelectActCount() == actsBefore + 1U);  // the act happened: the silence is about its kind
+        CHECK(app->focusRouteApplyCount() == appliesBefore);
+        CHECK(app->panelDrawnCount("Material") == materialBefore);
+        CHECK(app->panelDrawnCount("Import Details") == detailsBefore);
+    }
+
+// (b) an entity route HELD by an open popup is cancelled by the act, so closing the popup applies nothing. BOTH ARMS
+// ASSERT, as I168's do.
+#if AERO_REFLECT_TOOLS_ENABLED
+    const engine::ComponentTypeId meshRendererId = app->world().findComponentType("engine::MeshRenderer");
+    REQUIRE(meshRendererId.valid());
+    const engine::Entity other = engine::editor::createEntity(app->world(), engine::Entity{}, "Other");
+    REQUIRE(other.valid());
+    CHECK(engine::editor::addComponent(app->world(), other, meshRendererId));
+    const engine::Entity cube = focusInspectorOnCube(*app);
+    for (const std::string_view path : paths) {
+        CAPTURE(path);
+        app->selection().set(cube);
+        app->requestPanelFocus("Inspector");
+        routingTicks(*app, 3);
+        app->requestInspectorAssetPicker("engine::MeshRenderer", "mesh");
+        REQUIRE(app->tick());
+        REQUIRE(app->assetPickerOpen());
+        const std::size_t appliesBefore = app->focusRouteApplyCount();
+        app->selection().set(other);  // held by the popup
+        REQUIRE(app->tick());
+        REQUIRE(app->pendingFocusRoute() == static_cast<int>(engine::editor::RouteSource::EntitySelection));
+        app->requestAssetBrowserSelectEntry(path);
+        routingTicks(*app, 2);
+        CHECK(app->pendingFocusRoute() == 0);  // the act routes nowhere and has already cancelled the held route
+        app->requestAssetPickerClose();
+        routingTicks(*app, 5);
+        CHECK(app->focusRouteApplyCount() == appliesBefore);
+    }
+#else
+    CHECK_FALSE(app->assetPickerOpen());
+#endif
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: with Focus Follows Selection off, no act raises a panel and none made while off fires on re-enable "
+    "(task F.2.3, I497)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i497", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root =
+        makeRoutingProject({{"brick.aeromat", MINIMAL_AEROMAT_TEXT}, {"a.gltf", MINIMAL_GLTF_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+    app->setFocusRoutingEnabled(false);
+
+    // I491's sequence: the material, an entity, the material again.
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    app->selection().set(probe);
+    routingTicks(*app, 2);
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    CHECK(app->materialTargetPath() == "brick.aeromat");  // the sessions still ran: the preference gates ROUTING
+    CHECK(app->focusRouteApplyCount() == 0U);
+    CHECK(app->pendingFocusRoute() == 0);
+
+    // A model act made while off, the preference turned on BEFORE its verdict tick: the act drains in the first tick,
+    // is observed (and forgotten) in the second, and the verdict lands in the third.
+    app->requestAssetBrowserSelectEntry("a.gltf");
+    routingTicks(*app, 2);
+    app->setFocusRoutingEnabled(true);
+    routingTicks(*app, 4);
+    CHECK(app->modelImportState() == static_cast<int>(engine::editor::SessionState::Imported));
+    CHECK(app->focusRouteApplyCount() == 0U);
+    CHECK(app->pendingFocusRoute() == 0);
+
+    // ANTI-VACUITY: a fresh act, with the preference on, does raise.
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    CHECK(app->focusRouteApplyCount() == 1U);
+    CHECK(app->lastRoutedPanelId() == "Material");
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE("editor: the act counter moves once per SelectEntry and by nothing else (task F.2.3, I498)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i498", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"brick.aeromat", MINIMAL_AEROMAT_TEXT}, {"dir/", ""}});
+    const std::string other = makeRoutingProject({{"x.txt", "x\n"}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+
+    CHECK(app->assetSelectActCount() == 0U);
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    CHECK(app->assetSelectActCount() == 1U);
+    app->requestAssetBrowserSelectEntry("brick.aeromat");  // the path already selected still counts
+    routingTicks(*app, 3);
+    CHECK(app->assetSelectActCount() == 2U);
+
+    app->requestAssetBrowserNavigate("dir");
+    routingTicks(*app, 3);
+    CHECK(app->assetSelectActCount() == 2U);  // navigation is not an act
+    app->requestAssetRescan();
+    routingTicks(*app, 3);
+    CHECK(app->assetSelectActCount() == 2U);
+    app->requestOpenProject(other);  // a project swap re-roots the panel and is not an act either
+    routingTicks(*app, 4);
+    REQUIRE(app->projectRoot() != root);
+    CHECK(app->assetSelectActCount() == 2U);
+
+    // A rename's follow-up selection is an act (G1): renameAssetEntry selects the new path through requestSelectEntry.
+    // Opening the modal is not an act; the commit renames on disk in its tick, and the follow-up drains in the next.
+    app->requestAssetBrowserRename("x.txt");
+    routingTicks(*app, 2);
+    REQUIRE(app->assetBrowserRenameModalPending());
+    CHECK(app->assetSelectActCount() == 2U);
+    app->requestAssetBrowserRenameCommit("y.txt");
+    routingTicks(*app, 3);
+    REQUIRE(engine::editor::fileExists(other + "/assets/y.txt"));
+    REQUIRE_FALSE(engine::editor::fileExists(other + "/assets/x.txt"));
+    CHECK(app->assetSelectActCount() == 3U);
+    CHECK(app->assetBrowserSelection() == "y.txt");
+
+    // A creation's follow-up selection is one too.
+    app->requestAssetBrowserCreateMaterial();
+    routingTicks(*app, 4);
+    CHECK(app->assetSelectActCount() == 4U);
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+// ---- task F.2.3: a fallback raise shows its tab (I499) ----------------------------------------------------------
+
+TEST_CASE("editor: a fallback raise into an overflowing tab row leaves the raised tab un-clipped (task F.2.3, I499)") {
+    // WHY: a keyboard in a sibling tab makes routeRaise choose SetWindowFocus, which only sets SelectedTabId
+    // (imgui.cpp:19611-19613). That is no scroll target, so in a node whose tab row overflows the raised tab stayed
+    // clipped out of the bar. The FocusWindow arm now queues the tab too (TabBarQueueFocus sets NextSelectedTabId, a
+    // scroll target, imgui_widgets.cpp:9997-10006). The probe reads ImGui's own clip rule on the tab after layout.
+    // 640 wide: the narrowest width whose span (84 px) holds the Inspector's 80-px tab, with a row that still
+    // overflows.
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i499", .width = 640, .height = 360});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"brick.aeromat", MINIMAL_AEROMAT_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    REQUIRE(app->focusRoutingEnabled());
+    using engine::editor::DockTabView;
+
+    // THE FIT PRECONDITION: the Inspector's tab lies wholly inside the span, so a later Clipped is a scroll's doing and
+    // InView can be reached. A narrower window, or a UI scale above 1, fails here with the cause named.
+    app->probeDockTab("Inspector");
+    static_cast<void>(ticksUntilTabView(*app, DockTabView::InView));
+    REQUIRE(app->dockTabProbeView() == static_cast<int>(DockTabView::InView));
+
+    // A SelectTab raise queues Material's tab, a scroll target: the Inspector slides left out of the span.
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    REQUIRE(app->lastRoutedPanelId() == "Material");
+    app->requestPanelFocus("Material");  // the keyboard into the sibling tab; scrolls nothing
+    routingTicks(*app, 2);
+    static_cast<void>(ticksUntilTabView(*app, DockTabView::Clipped));
+    REQUIRE(app->dockTabProbeView() == static_cast<int>(DockTabView::Clipped));
+    REQUIRE(app->keyboardFocusPanelId() == "Material");
+
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+    const std::size_t appliesBefore = app->focusRouteApplyCount();
+    app->selection().set(probe);
+    for (int i = 0; i < 4 && app->focusRouteApplyCount() == appliesBefore; ++i) {
+        REQUIRE(app->tick());
+    }
+    REQUIRE(app->focusRouteApplyCount() == appliesBefore + 1U);
+
+    const int scrollTicks = ticksUntilTabView(*app, DockTabView::InView);
+    INFO("ticks until the raised tab was in view: ", scrollTicks);
+    CHECK(app->dockTabProbeView() == static_cast<int>(DockTabView::InView));
+    CHECK(app->lastRoutedPanelId() == "Inspector");
+    CHECK(app->keyboardFocusPanelId() == "Inspector");
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+// ---- task F.2.3: Import Details names what needs no import (I500) -------------------------------------------------
+
+TEST_CASE("editor: Import Details names a material and a folder as needing no import (task F.2.3, I500)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i500", .width = 640, .height = 360});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"materials/", ""}, {"models/", ""}});
+    REQUIRE(engine::editor::writeTextFileAtomic(root + "/assets/materials/red.aeromat", MINIMAL_AEROMAT_TEXT).empty());
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    // Routing off: a material act would otherwise raise Material over Import Details and the panel would not draw.
+    app->setFocusRoutingEnabled(false);
+    CHECK(app->importDetailsStatusText().empty());  // nothing drawn yet: the control for the two checks below
+
+    // The browser takes the selection in its own draw and the session retargets after the draw walk, so the sentence
+    // is drawn on the third tick.
+    app->requestAssetBrowserSelectEntry("materials/red.aeromat");
+    app->requestPanelFocus("Import Details");
+    routingTicks(*app, 3);
+    CHECK(app->importDetailsStatusText() == "'materials/red.aeromat' is a material: it needs no import.");
+
+    app->requestAssetBrowserSelectEntry("models");
+    app->requestPanelFocus("Import Details");
+    routingTicks(*app, 3);
+    CHECK(app->importDetailsStatusText() == "'models' is a folder: it needs no import.");
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE("editor: Import Details tells a .ts by the project's language, text in a C++ project (task F.2.3, I516)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i516", .width = 640, .height = 360});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    // The manifest of a C++ project is rewritten after createProject, exactly as I363 does.
+    const engine::editor::ProjectCreateOutcome created =
+        engine::editor::createProject(uniqueProjectLocation(), "MyGame", "0.1.0", TS);
+    REQUIRE(created.problem == engine::editor::CreateProblem::Ok);
+    engine::editor::ProjectManifest manifest = created.manifest;
+    manifest.language = engine::editor::ProjectLanguage::Cpp;
+    REQUIRE(
+        engine::editor::writeTextFileAtomic(created.root + "/project.json", engine::editor::writeProjectText(manifest))
+            .empty());
+    REQUIRE(engine::editor::ensureDirectory(created.root + "/assets/scripts").empty());
+    REQUIRE(
+        engine::editor::writeTextFileAtomic(created.root + "/assets/scripts/a.ts", "export const x = 1;\n").empty());
+
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, created.root);
+    REQUIRE(app.has_value());
+    app->setFocusRoutingEnabled(false);  // a routed raise would put another panel over Import Details
+
+    app->requestAssetBrowserSelectEntry("scripts/a.ts");
+    app->requestPanelFocus("Import Details");
+    routingTicks(*app, 3);
+    CHECK(app->importDetailsStatusText() == "'scripts/a.ts' is a text file: it needs no import.");
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+// ---- task F.3.1: the drag reaches ImGui and the Assets panel (I501-I505) ------------------------------------------
+//
+// A drag from the file manager moves no SDL mouse, so these cases push the five SDL drop events on the editor's only
+// window (I409's SDL_GetWindows pattern) and read what the Assets panel drew for them. Do not move the mouse while
+// they run: a real motion over the window ends a live drop session as abandoned (G6).
+
+namespace {
+
+[[nodiscard]] SDL_WindowID soleWindowId() {
+    int windowCount = 0;
+    SDL_Window** const windows = SDL_GetWindows(&windowCount);
+    REQUIRE(windows != nullptr);
+    CAPTURE(windowCount);
+    const SDL_WindowID windowId = windowCount == 1 ? SDL_GetWindowID(windows[0]) : 0U;
+    SDL_free(std::bit_cast<void*>(windows));  // SDL owns the list; the bit_cast spells the pointer-to-pointer step
+    REQUIRE(windowId != 0U);
+    return windowId;
+}
+
+void pushDropEvent(SDL_EventType type, SDL_WindowID windowId, float x, float y, const char* data = nullptr) {
+    SDL_Event e{};
+    e.type = type;
+    e.drop.windowID = windowId;
+    e.drop.x = x;
+    e.drop.y = y;
+    e.drop.data = data;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+[[nodiscard]] engine::Vec2 rectCentre(engine::Vec2 min, engine::Vec2 max) {
+    return engine::Vec2{(min.x + max.x) * 0.5F, (min.y + max.y) * 0.5F};
+}
+
+// A site belongs to a pane when its rect overlaps it: the Assets panel is short, so a tile's rect runs past the pane's
+// clip (and its half-spacing margin past the pane's edge), and only the part inside the pane can be pointed at.
+[[nodiscard]] bool overlaps(engine::Vec2 min, engine::Vec2 max, engine::Vec2 outerMin, engine::Vec2 outerMax) {
+    return min.x < outerMax.x && max.x > outerMin.x && min.y < outerMax.y && max.y > outerMin.y;
+}
+
+// The centre of the part of [min, max] that lies inside [outerMin, outerMax].
+[[nodiscard]] engine::Vec2 clippedCentre(engine::Vec2 min, engine::Vec2 max, engine::Vec2 outerMin,
+                                         engine::Vec2 outerMax) {
+    return rectCentre(engine::Vec2{std::max(min.x, outerMin.x), std::max(min.y, outerMin.y)},
+                      engine::Vec2{std::min(max.x, outerMax.x), std::min(max.y, outerMax.y)});
+}
+
+// The drop site naming `folder` whose rect overlaps [outerMin, outerMax]; null when none.
+[[nodiscard]] const engine::editor::AssetDropSite* siteIn(const engine::editor::AssetChromeRecord& chrome,
+                                                          std::string_view folder, engine::Vec2 outerMin,
+                                                          engine::Vec2 outerMax) {
+    for (const engine::editor::AssetDropSite& site : chrome.folderDropSites) {
+        if (site.folder == folder && overlaps(site.min, site.max, outerMin, outerMax)) {
+            return &site;
+        }
+    }
+    return nullptr;
+}
+
+// Every "drop: " log line, from any thread. Installed AFTER the app is created: the Console's own sink is installed
+// by create(), and this one replaces it for the case's duration.
+class DropLogCapture {
+public:
+    DropLogCapture() {
+        engine::setLogCallback([this](const engine::LogRecord& record) {
+            if (record.message.starts_with("drop: ")) {
+                const std::lock_guard<std::mutex> lock{mutex};
+                ++count;
+            }
+        });
+    }
+    DropLogCapture(const DropLogCapture&) = delete;
+    DropLogCapture& operator=(const DropLogCapture&) = delete;
+    DropLogCapture(DropLogCapture&&) = delete;
+    DropLogCapture& operator=(DropLogCapture&&) = delete;
+    ~DropLogCapture() { engine::setLogCallback({}); }
+
+    [[nodiscard]] std::size_t lines() const {
+        const std::lock_guard<std::mutex> lock{mutex};
+        return count;
+    }
+
+private:
+    mutable std::mutex mutex;
+    std::size_t count = 0;
+};
+
+// The app on a project with `models/props/` and `notes.txt`, a 1280 x 720 window, and the drop's window id.
+struct DropRig {
+    engine::platform::Context ctx;
+    std::optional<engine::platform::Window> window;
+    std::optional<engine::rhi::Device> device;
+    std::optional<engine::editor::EditorApp> app;
+    engine::editor::AssetBrowserPanel* browser = nullptr;
+    SDL_WindowID windowId = 0;
+    std::string root;
+};
+
+// False when the platform or the GPU is absent (the caller skips); the rig is otherwise ready, settled and measured.
+[[nodiscard]] bool openDropRig(DropRig& rig, const char* title) {
+    if (!rig.ctx.valid()) {
+        return false;
+    }
+    rig.window = rig.ctx.createWindow({.title = title, .width = 1280, .height = 720});
+    REQUIRE(rig.window.has_value());
+    rig.device = engine::rhi::Device::create();
+    if (!rig.device) {
+        return false;
+    }
+    rig.root = makeRoutingProject({{"models/props/", ""}, {"notes.txt", "notes\n"}});
+    rig.app = makeRoutingApp(*rig.device, *rig.window, rig.ctx, rig.root);
+    REQUIRE(rig.app.has_value());
+    rig.browser = dynamic_cast<engine::editor::AssetBrowserPanel*>(rig.app->panels().find("Assets"));
+    REQUIRE(rig.browser != nullptr);
+    rig.windowId = soleWindowId();
+    routingTicks(*rig.app, 2);
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("editor: a drag over a folder tile, a tree row and a crumb makes that folder the target (task F.3.1, I501)") {
+    // THE MISTAKE: IsItemHovered read before the item it belongs to.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i501")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    REQUIRE(chrome.contentsChildMax.x > chrome.contentsChildMin.x);
+
+    const engine::Vec2 contents = rectCentre(chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    REQUIRE(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Dragging));
+
+    const engine::editor::AssetDropSite* const tile =
+        siteIn(chrome, "models", chrome.contentsChildMin, chrome.contentsChildMax);
+    const engine::editor::AssetDropSite* const row = siteIn(chrome, "models", chrome.treeChildMin, chrome.treeChildMax);
+    REQUIRE(tile != nullptr);
+    REQUIRE(row != nullptr);
+    const engine::Vec2 treeMin = chrome.treeChildMin;
+    const engine::Vec2 treeMax = chrome.treeChildMax;
+    const engine::Vec2 contentsMin = chrome.contentsChildMin;
+    const engine::Vec2 contentsMax = chrome.contentsChildMax;
+    for (const engine::editor::AssetDropSite* const site : {tile, row}) {
+        const engine::editor::AssetDropSite found = *site;  // the record is rewritten by the next tick
+        const bool inTree = site == row;
+        const engine::Vec2 at =
+            clippedCentre(found.min, found.max, inTree ? treeMin : contentsMin, inTree ? treeMax : contentsMax);
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+        REQUIRE(app.tick());
+        REQUIRE(app.fileDropTarget().has_value());
+        CHECK(*app.fileDropTarget() == "models");
+        CHECK(chrome.fileDropOnSite);
+        CHECK(chrome.fileDropOutline.drawn);
+        CHECK(chrome.fileDropOutline.min == found.min);
+        CHECK(chrome.fileDropOutline.max == found.max);
+    }
+
+    // A crumb: inside models/, the root crumb names "".
+    app.requestAssetBrowserNavigate("models");
+    routingTicks(app, 3);  // the drag stays live: its pointer is fed every frame
+    const engine::editor::AssetDropSite* const crumb = [&]() -> const engine::editor::AssetDropSite* {
+        for (const engine::editor::AssetDropSite& site : chrome.folderDropSites) {
+            if (site.folder.empty() && site.min.x >= chrome.treeChildMax.x) {
+                return &site;
+            }
+        }
+        return nullptr;
+    }();
+    REQUIRE(crumb != nullptr);
+    const engine::editor::AssetDropSite crumbSite = *crumb;
+    const engine::Vec2 crumbAt = rectCentre(crumbSite.min, crumbSite.max);  // the row is above the pane: unclipped
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, crumbAt.x, crumbAt.y);
+    REQUIRE(app.tick());
+    REQUIRE(app.fileDropTarget().has_value());
+    CHECK(app.fileDropTarget()->empty());
+    CHECK(chrome.fileDropOnSite);
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, crumbAt.x, crumbAt.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a drag over a file tile or empty contents targets the folder shown (task F.3.1, I502)") {
+    // THE MISTAKE: a file tile treated as a site; a folder shown that is not the target.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i502")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 contentsMin = chrome.contentsChildMin;
+    const engine::Vec2 contentsMax = chrome.contentsChildMax;
+    const engine::Vec2 contents = rectCentre(contentsMin, contentsMax);
+
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    const engine::editor::AssetDropSite* const tile = siteIn(chrome, "models", contentsMin, contentsMax);
+    REQUIRE(tile != nullptr);
+    // Folders sort first, so notes.txt is the tile after models: one tile width and a gap to its right.
+    const engine::Vec2 tileCentre = clippedCentre(tile->min, tile->max, contentsMin, contentsMax);
+    const float tileWidth = tile->max.x - tile->min.x;
+    const engine::Vec2 fileAt{tile->min.x + tileWidth * 1.5F + 6.0F, tileCentre.y};
+    REQUIRE(fileAt.x < contentsMax.x);
+
+    for (const engine::Vec2 at : {fileAt, contents}) {
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+        REQUIRE(app.tick());
+        REQUIRE(app.fileDropTarget().has_value());
+        CHECK(app.fileDropTarget()->empty());  // the root is the folder shown
+        CHECK_FALSE(chrome.fileDropOnSite);
+        CHECK(chrome.fileDropOutline.drawn);
+        CHECK(chrome.fileDropOutline.min == contentsMin);
+        CHECK(chrome.fileDropOutline.max == contentsMax);
+    }
+
+    // Inside models/, the folder shown is "models" and empty contents target it.
+    app.requestAssetBrowserNavigate("models");
+    routingTicks(app, 3);
+    const engine::Vec2 inside = rectCentre(chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, inside.x, inside.y + 40.0F);
+    REQUIRE(app.tick());
+    REQUIRE(app.fileDropTarget().has_value());
+    CHECK(*app.fileDropTarget() == "models");
+    CHECK_FALSE(chrome.fileDropOnSite);
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, inside.x, inside.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a drag outside the panel, or over a hidden tab, has no target (task F.3.1, I503)") {
+    // THE MISTAKE: a target from a panel that did not draw this frame.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i503")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 panelAt = rectCentre(chrome.contentsChildMin, chrome.contentsChildMax);
+
+    // Over the Viewport, above the panel: the drag is live but the panel is not under it.
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, 640.0F, 60.0F);
+    REQUIRE(app.tick());
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK(chrome.fileDropTooltip.empty());
+    CHECK_FALSE(chrome.fileDropHovered);
+
+    // The Console in front of the Assets tab: the panel does not draw, so nothing in it can be the target.
+    app.panels().setVisible("Console", true);
+    app.requestPanelFocus("Console");
+    routingTicks(app, 3);
+    const std::uint64_t assetsBefore = app.panelDrawnCount("Assets");
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, panelAt.x, panelAt.y);
+    routingTicks(app, 2);
+    CHECK(app.panelDrawnCount("Assets") == assetsBefore);
+    CHECK_FALSE(app.fileDropTarget().has_value());
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, panelAt.x, panelAt.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: the tooltip names the copy and the outline is drawn only for an accepted drag (task F.3.1, I504)") {
+    // THE MISTAKE: the peek rule broken -- an outline promised for a drop that is refused.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i504")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const std::string assetsLeaf{engine::editor::leafOf(rig.browser->root())};
+    REQUIRE_FALSE(assetsLeaf.empty());
+
+    const engine::Vec2 contents = rectCentre(chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    const engine::editor::AssetDropSite* const tile =
+        siteIn(chrome, "models", chrome.contentsChildMin, chrome.contentsChildMax);
+    REQUIRE(tile != nullptr);
+    const engine::Vec2 at = clippedCentre(tile->min, tile->max, chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    CHECK(chrome.fileDropTooltip == "Copy into " + assetsLeaf + "/models");
+    CHECK(chrome.fileDropOutline.drawn);
+
+    // The game running refuses the drop, so the panel promises nothing: the sentence, and no outline.
+    app.requestPlayControl(engine::editor::PlayControl::Play);
+    for (int i = 0; i < 8 && !app.playSession().active(); ++i) {
+        REQUIRE(app.tick());
+    }
+    REQUIRE(app.playSession().active());
+    routingTicks(app, 2);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    CHECK(chrome.fileDropTooltip == "Cannot drop here: the game is running; stop it to add files");
+    CHECK_FALSE(chrome.fileDropOutline.drawn);
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a drag that leaves leaves no target and no hover behind (task F.3.1, I505)") {
+    // THE MISTAKE: the leave fed only on a later frame, or ImGui keeping the last drag position as a hover.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i505")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const DropLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+
+    const engine::Vec2 contents = rectCentre(chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    const engine::editor::AssetDropSite* const tile =
+        siteIn(chrome, "models", chrome.contentsChildMin, chrome.contentsChildMax);
+    REQUIRE(tile != nullptr);
+    const engine::Vec2 at = clippedCentre(tile->min, tile->max, chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    REQUIRE(app.fileDropTarget().has_value());
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);  // nothing was dropped: the drag left
+    REQUIRE(app.tick());
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK_FALSE(chrome.windowHovered);
+    CHECK_FALSE(app.fileDropBusy());
+    CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
+    CHECK(log.lines() == 0U);
+    REQUIRE(app.tick());
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK_FALSE(chrome.windowHovered);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+// ---- task F.3.1: the drop lands (I506-I514) ------------------------------------------------------------------------
+//
+// Each case pushes a whole drop as SDL events on the editor's only window -- POSITION over a site, then the FILEs, then
+// COMPLETE -- and ticks until no copy is pending. The scan database's generation is read before every tick, so "exactly
+// one rescan, in the commit tick" is a delta. The asset watcher is off: a rescan the watcher requested would move the
+// count the case reads. Do not move the mouse while they run (G6).
+
+namespace {
+
+// Every "drop: " and "assets: " record with its level, from any thread. Installed AFTER the app is created.
+class LandLogCapture {
+public:
+    LandLogCapture() {
+        engine::setLogCallback([this](const engine::LogRecord& record) {
+            if (!record.message.starts_with("drop: ") && !record.message.starts_with("assets: ")) {
+                return;
+            }
+            const std::lock_guard<std::mutex> lock{mutex};
+            lines.push_back(CapturedScriptLine{record.level, std::string{record.message}});
+        });
+    }
+    LandLogCapture(const LandLogCapture&) = delete;
+    LandLogCapture& operator=(const LandLogCapture&) = delete;
+    LandLogCapture(LandLogCapture&&) = delete;
+    LandLogCapture& operator=(LandLogCapture&&) = delete;
+    ~LandLogCapture() { engine::setLogCallback({}); }
+
+    // The texts at `level` that start with `prefix`.
+    [[nodiscard]] std::vector<std::string> at(engine::LogLevel level, std::string_view prefix) const {
+        const std::lock_guard<std::mutex> lock{mutex};
+        std::vector<std::string> out;
+        for (const CapturedScriptLine& line : lines) {
+            if (line.level == level && line.text.starts_with(prefix)) {
+                out.push_back(line.text);
+            }
+        }
+        return out;
+    }
+    // How many records start with `prefix`, at any level.
+    [[nodiscard]] std::size_t count(std::string_view prefix) const {
+        const std::lock_guard<std::mutex> lock{mutex};
+        return static_cast<std::size_t>(std::ranges::count_if(
+            lines, [prefix](const CapturedScriptLine& line) { return line.text.starts_with(prefix); }));
+    }
+
+private:
+    mutable std::mutex mutex;
+    std::vector<CapturedScriptLine> lines;
+};
+
+[[nodiscard]] std::string dropUtf8(const std::filesystem::path& path) {
+    const std::u8string bytes = path.u8string();
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
+void dropWriteBytes(const std::string& path, std::string_view bytes) {
+    const std::filesystem::path fsPath = scriptFsPath(path);
+    std::error_code ec;
+    std::filesystem::create_directories(fsPath.parent_path(), ec);
+    std::ofstream out(fsPath, std::ios::binary);
+    REQUIRE(out.is_open());
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+[[nodiscard]] std::string dropReadBytes(const std::string& path) {
+    std::ifstream in(scriptFsPath(path), std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+[[nodiscard]] bool dropPathExists(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::symlink_status(scriptFsPath(path), ec));
+}
+
+// The committed drag-in folder of the gate project, reached from the editor's source directory.
+[[nodiscard]] std::string dragInSamples() {
+    return dropUtf8(scriptFsPath(AERO_EDITOR_SRC_DIR).parent_path().parent_path() / "samples" / "phase-F-workflow" /
+                    "drag-in");
+}
+
+// The app on rig.root (no project when it is empty), the watcher off, the Console hidden, settled. False when the
+// platform or the GPU is absent.
+[[nodiscard]] bool openLandApp(DropRig& rig, const char* title) {
+    if (!rig.ctx.valid()) {
+        return false;
+    }
+    rig.window = rig.ctx.createWindow({.title = title, .width = 1280, .height = 720});
+    REQUIRE(rig.window.has_value());
+    rig.device = engine::rhi::Device::create();
+    if (!rig.device) {
+        return false;
+    }
+    rig.app = engine::editor::EditorApp::create(*rig.device, *rig.window, rig.ctx,
+                                                {.persistLayout = false,
+                                                 .unfocusedFrameCapHz = 0.0F,
+                                                 .projectPath = rig.root,
+                                                 .restoreLastProject = false,
+                                                 .recentProjectsPath = uniqueRecentsFile(),
+                                                 .assetWatch = {.enabled = false}});
+    REQUIRE(rig.app.has_value());
+    rig.app->panels().setVisible("Console", false);
+    rig.browser = dynamic_cast<engine::editor::AssetBrowserPanel*>(rig.app->panels().find("Assets"));
+    REQUIRE(rig.browser != nullptr);
+    rig.windowId = soleWindowId();
+    routingTicks(*rig.app, 2);
+    return true;
+}
+
+// POSITION over the site naming `folder` -- "" for empty contents, which is the folder shown -- ticked twice so the
+// panel records its sites and then hovers one. The window is still settling for a few frames after it opens (its size
+// and the host cursor's first events), so a try that finds the target elsewhere is made again, bounded. Returns the
+// point.
+[[nodiscard]] engine::Vec2 hoverFolder(DropRig& rig, std::string_view folder) {
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const engine::Vec2 contentsMin = chrome.contentsChildMin;
+        const engine::Vec2 contentsMax = chrome.contentsChildMax;
+        const engine::Vec2 contents = rectCentre(contentsMin, contentsMax);
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+        REQUIRE(app.tick());
+        engine::Vec2 at = contents;
+        if (!folder.empty()) {
+            const engine::editor::AssetDropSite* const site = siteIn(chrome, folder, contentsMin, contentsMax);
+            if (site == nullptr) {
+                continue;
+            }
+            at = clippedCentre(site->min, site->max, contentsMin, contentsMax);
+        }
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+        REQUIRE(app.tick());
+        if (app.fileDropTarget().has_value() && *app.fileDropTarget() == folder) {
+            return at;
+        }
+    }
+    FAIL("the drag never hovered '" << folder << "'");
+    return {};
+}
+
+// The FILEs, then COMPLETE, at `at`, and the one tick that handles them. `paths` must outlive the call.
+void dropPaths(DropRig& rig, engine::Vec2 at, const std::vector<std::string>& paths) {
+    for (const std::string& path : paths) {
+        pushDropEvent(SDL_EVENT_DROP_FILE, rig.windowId, at.x, at.y, path.c_str());
+    }
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+    REQUIRE(rig.app->tick());
+}
+
+// Hover `folder`, then drop `paths` on it.
+void dropOnFolder(DropRig& rig, std::string_view folder, const std::vector<std::string>& paths) {
+    dropPaths(rig, hoverFolder(rig, folder), paths);
+}
+
+struct LandSettle {
+    bool idle = false;
+    std::uint64_t movedInLastTick = 0;  // the scan generation's step in the tick the copy stopped being pending
+    std::uint64_t movedBefore = 0;      // its steps in every tick before that one
+};
+
+// Ticks until no copy is pending, bounded at 600 ticks; a short real pause per pending tick lets the worker run.
+[[nodiscard]] LandSettle settleDrop(engine::editor::EditorApp& app) {
+    LandSettle out;
+    for (int i = 0; i < 600; ++i) {
+        const std::uint64_t before = app.assetScanGeneration();
+        REQUIRE(app.tick());
+        const std::uint64_t moved = app.assetScanGeneration() - before;
+        if (!app.fileDropBusy()) {
+            out.idle = true;
+            out.movedInLastTick = moved;
+            return out;
+        }
+        out.movedBefore += moved;
+        std::this_thread::sleep_for(std::chrono::milliseconds{2});
+    }
+    return out;
+}
+
+[[nodiscard]] std::string landAssets(const DropRig& rig, std::string_view relative = {}) {
+    return relative.empty() ? rig.root + "/assets" : rig.root + "/assets/" + std::string(relative);
+}
+
+// Does any entry directly in `directory` start with the staging stem?
+[[nodiscard]] bool hasStagingEntry(const std::string& directory) {
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(scriptFsPath(directory), ec)) {
+        const std::string name = dropUtf8(entry.path().filename());
+        if (name.starts_with(engine::editor::DROP_STAGING_STEM)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("editor: a model dropped on a folder tile lands there, imports, and selects nothing (task F.3.1, I506)") {
+    // THE MISTAKE: a commit outside the reconcile block (no rescan that tick, or two); a drop that selects or
+    // navigates.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}, {"models/Textures/", ""}});
+    const std::string samples = dragInSamples();
+    const std::string boatBytes = dropReadBytes(samples + "/boat-sail-a.glb");
+    REQUIRE(boatBytes.size() > 1000U);
+    dropWriteBytes(landAssets(rig, "models/Textures/colormap.png"), dropReadBytes(samples + "/Textures/colormap.png"));
+    if (!openLandApp(rig, "drop i506")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    const std::string selectionBefore{app.assetBrowserSelection()};
+    const std::string directoryBefore = rig.browser->currentDirectory();
+    const std::string assetsLeaf{engine::editor::leafOf(rig.browser->root())};
+
+    const std::vector<std::string> paths{samples + "/boat-sail-a.glb"};
+    dropOnFolder(rig, "models", paths);
+    const LandSettle settled = settleDrop(app);
+    REQUIRE(settled.idle);
+    CHECK(settled.movedInLastTick == 1U);
+    CHECK(settled.movedBefore == 0U);
+
+    CHECK(dropReadBytes(landAssets(rig, "models/boat-sail-a.glb")) == boatBytes);
+    CHECK(dropPathExists(landAssets(rig, "models/boat-sail-a.glb.meta")));
+    CHECK_FALSE(hasStagingEntry(landAssets(rig, "models")));
+    const std::vector<std::string> infos = log.at(engine::LogLevel::Info, "drop: ");
+    REQUIRE(infos.size() == 1U);
+    CHECK(infos[0] == "drop: copied 'boat-sail-a.glb' into '" + assetsLeaf + "/models'");
+    CHECK(log.count("drop: ") == 1U);  // nothing else said a word
+    CHECK(std::string(app.assetBrowserSelection()) == selectionBefore);
+    CHECK(rig.browser->currentDirectory() == directoryBefore);
+
+    // It imports as if it had been placed there: selecting it reaches Imported.
+    app.requestAssetBrowserSelectEntry("models/boat-sail-a.glb");
+    for (int i = 0; i < 12 && app.modelImportState() != static_cast<int>(engine::editor::SessionState::Imported); ++i) {
+        REQUIRE(app.tick());
+    }
+    CHECK(app.modelImportState() == static_cast<int>(engine::editor::SessionState::Imported));
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a dropped folder lands whole, minus links, sidecars and special files (task F.3.1, I507)") {
+    // THE MISTAKE: a folder walk that follows links or copies sidecars, or a count dropped from the line.
+    DropRig rig;
+    rig.root = makeRoutingProject({});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/kit/a.png", "a-bytes");
+    dropWriteBytes(source + "/kit/.hidden", "h");
+    dropWriteBytes(source + "/kit/sub/b.txt", "b-bytes");
+    dropWriteBytes(source + "/kit/sub/c.meta", "sidecar");
+    std::error_code ec;
+    std::filesystem::create_symlink("a.png", scriptFsPath(source + "/kit/link"), ec);
+    const bool linked = !ec;
+    if (!linked) {
+        MESSAGE("symbolic link skipped: this platform refuses create_symlink");
+    }
+    if (!openLandApp(rig, "drop i507")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    const std::vector<std::string> paths{source + "/kit"};
+    dropOnFolder(rig, "", paths);
+    const LandSettle settled = settleDrop(app);
+    REQUIRE(settled.idle);
+    CHECK(settled.movedInLastTick == 1U);
+
+    CHECK(dropReadBytes(landAssets(rig, "kit/a.png")) == "a-bytes");
+    CHECK(dropReadBytes(landAssets(rig, "kit/.hidden")) == "h");
+    CHECK(dropReadBytes(landAssets(rig, "kit/sub/b.txt")) == "b-bytes");
+    CHECK_FALSE(dropPathExists(landAssets(rig, "kit/sub/c.meta")));
+    CHECK_FALSE(dropPathExists(landAssets(rig, "kit/link")));
+    const std::vector<std::string> infos = log.at(engine::LogLevel::Info, "drop: ");
+    REQUIRE(infos.size() == 1U);
+    const std::string counts =
+        std::string("(skipped ") + (linked ? "1" : "0") + " link(s), 1 sidecar(s), 0 special file(s))";
+    CHECK(infos[0].ends_with(counts));
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a taken name becomes the next free one and nothing is overwritten (task F.3.1, I508)") {
+    // THE MISTAKE: an overwrite; a byte-wise compare; an orphan sidecar adopted.
+    DropRig rig;
+    rig.root = makeRoutingProject(
+        {{"models/", ""}, {"models/boat.glb", "the old boat"}, {"models/boat-2.glb.meta", "orphan"}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/BOAT.glb", "the new boat");
+    if (!openLandApp(rig, "drop i508")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    const std::vector<std::string> paths{source + "/BOAT.glb"};
+    dropOnFolder(rig, "models", paths);
+    REQUIRE(settleDrop(app).idle);
+
+    CHECK(dropReadBytes(landAssets(rig, "models/BOAT-3.glb")) == "the new boat");
+    CHECK(dropReadBytes(landAssets(rig, "models/boat.glb")) == "the old boat");
+    const std::vector<std::string> infos = log.at(engine::LogLevel::Info, "drop: ");
+    REQUIRE(infos.size() == 1U);
+    CHECK(infos[0].find(" as 'BOAT-3.glb'") != std::string::npos);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a source inside the project, or holding it, is refused alone (task F.3.1, I509)") {
+    // THE MISTAKE: per-item refusal failing the whole drop, or a source that contains the project copied into itself.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"inside.png", "in"}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/ok.png", "ok-bytes");
+    if (!openLandApp(rig, "drop i509")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    const std::vector<std::string> first{landAssets(rig, "inside.png"), source + "/ok.png"};
+    dropOnFolder(rig, "", first);
+    REQUIRE(settleDrop(app).idle);
+    CHECK(dropReadBytes(landAssets(rig, "ok.png")) == "ok-bytes");
+    const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+    REQUIRE(warns.size() == 1U);
+    CHECK(warns[0].find("inside.png") != std::string::npos);
+    CHECK(warns[0].find("move it in the Assets panel instead") != std::string::npos);
+
+    // The folder that holds the whole project: nothing is copied and no copy starts.
+    const std::vector<std::string> second{dropUtf8(scriptFsPath(rig.root).parent_path())};
+    dropOnFolder(rig, "", second);
+    CHECK_FALSE(app.fileDropBusy());
+    REQUIRE(log.at(engine::LogLevel::Warn, "drop: ").size() == 2U);
+    CHECK_FALSE(hasStagingEntry(landAssets(rig)));
+    CHECK(log.at(engine::LogLevel::Info, "drop: ").size() == 1U);  // still only ok.png's line
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: each of the five refusals logs one line, copies nothing and starts no worker (task F.3.1, I510)") {
+    // THE MISTAKE: a rule order that reports the wrong reason, a refusal that logs twice, or a worker started anyway.
+    DropRig rig;
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    dropWriteBytes(source + "/b.png", "b-bytes");
+    const std::vector<std::string> one{source + "/a.png"};
+    const std::vector<std::string> other{source + "/b.png"};
+
+    SUBCASE("(a) no project is open") {
+        if (!openLandApp(rig, "drop i510a")) {
+            AERO_SKIP_OR_FAIL("no platform context or GPU device");
+        }
+        const LandLogCapture log;
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, 640.0F, 360.0F);
+        REQUIRE(rig.app->tick());
+        dropPaths(rig, engine::Vec2{640.0F, 360.0F}, one);
+        const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+        REQUIRE(warns.size() == 1U);
+        CHECK(warns[0] == "drop: refused, no project is open");
+        CHECK_FALSE(rig.app->fileDropBusy());
+        CHECK(log.count("drop: ") == 1U);
+    }
+    SUBCASE("(b) the game is running") {
+        rig.root = makeRoutingProject({});
+        if (!openLandApp(rig, "drop i510b")) {
+            AERO_SKIP_OR_FAIL("no platform context or GPU device");
+        }
+        engine::editor::EditorApp& app = *rig.app;
+        app.requestPlayControl(engine::editor::PlayControl::Play);
+        for (int i = 0; i < 8 && !app.playSession().active(); ++i) {
+            REQUIRE(app.tick());
+        }
+        REQUIRE(app.playSession().active());
+        routingTicks(app, 2);
+        const LandLogCapture log;
+        dropOnFolder(rig, "", one);
+        const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+        REQUIRE(warns.size() == 1U);
+        CHECK(warns[0] == "drop: refused, the game is running; stop it to add files");
+        CHECK_FALSE(app.fileDropBusy());
+        CHECK_FALSE(hasStagingEntry(landAssets(rig)));
+    }
+    SUBCASE("(c) the drop is over the Viewport") {
+        rig.root = makeRoutingProject({});
+        if (!openLandApp(rig, "drop i510c")) {
+            AERO_SKIP_OR_FAIL("no platform context or GPU device");
+        }
+        const LandLogCapture log;
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, 640.0F, 60.0F);
+        REQUIRE(rig.app->tick());
+        dropPaths(rig, engine::Vec2{640.0F, 60.0F}, one);
+        const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+        REQUIRE(warns.size() == 1U);
+        CHECK(warns[0] == "drop: refused, drop files onto the Assets panel");
+        CHECK_FALSE(rig.app->fileDropBusy());
+        CHECK_FALSE(hasStagingEntry(landAssets(rig)));
+    }
+    SUBCASE("(d) the drop holds text only") {
+        rig.root = makeRoutingProject({});
+        if (!openLandApp(rig, "drop i510d")) {
+            AERO_SKIP_OR_FAIL("no platform context or GPU device");
+        }
+        const LandLogCapture log;
+        const engine::Vec2 at = hoverFolder(rig, "");
+        const std::string text = "https://example.invalid/a.png";
+        pushDropEvent(SDL_EVENT_DROP_TEXT, rig.windowId, at.x, at.y, text.c_str());
+        pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+        REQUIRE(rig.app->tick());
+        const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+        REQUIRE(warns.size() == 1U);
+        CHECK(warns[0] == "drop: refused, the drop holds no file");
+        CHECK_FALSE(rig.app->fileDropBusy());
+        CHECK_FALSE(hasStagingEntry(landAssets(rig)));
+    }
+    SUBCASE("(e) a second drop while the first still copies") {
+        rig.root = makeRoutingProject({});
+        if (!openLandApp(rig, "drop i510e")) {
+            AERO_SKIP_OR_FAIL("no platform context or GPU device");
+        }
+        engine::editor::EditorApp& app = *rig.app;
+        const LandLogCapture log;
+        app.setFileDropHeldForTest(true);
+        dropOnFolder(rig, "", one);
+        REQUIRE(app.fileDropBusy());
+        dropOnFolder(rig, "", other);
+        const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+        REQUIRE(warns.size() == 1U);
+        CHECK(warns[0] == "drop: refused, a previous drop is still copying");
+        CHECK(app.fileDropBusy());
+
+        app.releaseFileDropForTest();
+        REQUIRE(settleDrop(app).idle);
+        CHECK(dropReadBytes(landAssets(rig, "a.png")) == "a-bytes");
+        CHECK_FALSE(dropPathExists(landAssets(rig, "b.png")));
+        CHECK(log.at(engine::LogLevel::Info, "drop: ").size() == 1U);
+    }
+    if (rig.app.has_value()) {
+        rig.app->requestQuit();
+        CHECK(rig.app->tick() == false);
+        rig.app.reset();
+    }
+}
+
+TEST_CASE("editor: a failed item leaves nothing in the folder and fails no other (task F.3.1, I511)") {
+    // THE MISTAKE: a failed item left in the folder under its hidden name, or one failure failing both.
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/good.png", "good-bytes");
+    dropWriteBytes(source + "/kit/ok.txt", "ok");
+    dropWriteBytes(source + "/kit/bad.txt", "locked");
+    std::error_code ec;
+    std::filesystem::permissions(scriptFsPath(source + "/kit/bad.txt"), std::filesystem::perms::none,
+                                 std::filesystem::perm_options::replace, ec);
+    REQUIRE_FALSE(ec);
+    {
+        const std::ifstream probe(scriptFsPath(source + "/kit/bad.txt"));
+        if (probe.is_open()) {
+            MESSAGE("skipped: the mode bits do not stop this process reading (root, or a platform without them)");
+            return;
+        }
+    }
+    DropRig rig;
+    rig.root = makeRoutingProject({});
+    if (!openLandApp(rig, "drop i511")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    const std::vector<std::string> paths{source + "/good.png", source + "/kit"};
+    dropOnFolder(rig, "", paths);
+    REQUIRE(settleDrop(app).idle);
+
+    CHECK(dropReadBytes(landAssets(rig, "good.png")) == "good-bytes");
+    CHECK_FALSE(dropPathExists(landAssets(rig, "kit")));
+    CHECK_FALSE(hasStagingEntry(landAssets(rig)));
+    CHECK(dropPathExists(rig.root + "/Library/Trash/0001/.aero-drop-2"));
+    const std::vector<std::string> warns = log.at(engine::LogLevel::Warn, "drop: ");
+    REQUIRE(warns.size() == 1U);
+    CHECK(warns[0].find("'kit'") != std::string::npos);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+    std::filesystem::permissions(scriptFsPath(source + "/kit/bad.txt"), std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace, ec);
+}
+
+TEST_CASE("editor: while files copy into a folder, it and its ancestors cannot be changed (task F.3.1, I512)") {
+    // THE MISTAKE: a lock that is a raw prefix, or that blocks a sibling.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/props/", ""}, {"models/other.txt", "other"}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i512")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    app.requestAssetBrowserNavigate("models");
+    routingTicks(app, 3);
+
+    app.setFileDropHeldForTest(true);
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "models/props", paths);
+    REQUIRE(app.fileDropBusy());
+
+    const std::string lockText = "files are still being copied into 'models/props'";
+    app.requestAssetBrowserRename("models");
+    routingTicks(app, 2);
+    app.requestAssetBrowserRenameCommit("models2");
+    routingTicks(app, 2);
+    app.requestAssetBrowserMove("models/props", "");
+    routingTicks(app, 2);
+    app.requestAssetBrowserDelete("models/props");
+    routingTicks(app, 2);
+    app.requestAssetBrowserDeleteConfirm();
+    routingTicks(app, 2);
+    std::size_t refusals = 0;
+    for (const std::string& line : log.at(engine::LogLevel::Warn, "assets: ")) {
+        refusals += line.find(lockText) != std::string::npos ? 1U : 0U;
+    }
+    CHECK(refusals == 3U);
+    CHECK(dropPathExists(landAssets(rig, "models/props")));
+    CHECK_FALSE(dropPathExists(landAssets(rig, "models2")));
+
+    // A sibling of the destination is not locked.
+    app.requestAssetBrowserRename("models/other.txt");
+    routingTicks(app, 2);
+    app.requestAssetBrowserRenameCommit("renamed.txt");
+    routingTicks(app, 2);
+    CHECK(dropPathExists(landAssets(rig, "models/renamed.txt")));
+    CHECK_FALSE(dropPathExists(landAssets(rig, "models/other.txt")));
+
+    app.releaseFileDropForTest();
+    REQUIRE(settleDrop(app).idle);
+    CHECK(dropReadBytes(landAssets(rig, "models/props/a.png")) == "a-bytes");
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a project change or the app's end stops a copy and trashes it where it started (task F.3.1, I513)") {
+    // THE MISTAKE: a cancel that trashes into the NEW project, or a destructor that leaks a joinable thread.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    const std::string otherLocation = uniqueProjectLocation();
+    const engine::editor::ProjectCreateOutcome other =
+        engine::editor::createProject(otherLocation, "Other", "0.1.0", TS);
+    REQUIRE(other.problem == engine::editor::CreateProblem::Ok);
+    if (!openLandApp(rig, "drop i513")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    // A held copy into models/, dropped. Each arm then lets it begin and waits for its staged entry on the disk -- with
+    // no tick in between, so no commit has run -- and ends the copy its own way.
+    app.setFileDropHeldForTest(true);
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "models", paths);
+    REQUIRE(app.fileDropBusy());
+    const auto beginAndStage = [&]() {
+        app.releaseFileDropForTest();
+        const auto start = std::chrono::steady_clock::now();
+        while (!dropPathExists(landAssets(rig, "models/.aero-drop")) &&
+               std::chrono::steady_clock::now() - start < std::chrono::seconds{10}) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        REQUIRE(dropPathExists(landAssets(rig, "models/.aero-drop")));
+    };
+
+    SUBCASE("a project change") {
+        // The swap lands at the end of a tick, so the copy is held until the new project is open and then begun: the
+        // next tick finds a finished copy of the OLD project, which the commit leaves to the swap's cancel.
+        app.requestOpenProject(other.root);
+        for (int i = 0; i < 12 && app.projectRoot() != other.root; ++i) {
+            REQUIRE(app.tick());
+        }
+        REQUIRE(app.projectRoot() == other.root);
+        REQUIRE(app.fileDropBusy());
+        beginAndStage();
+        for (int i = 0; i < 12 && log.at(engine::LogLevel::Warn, "drop: cancelled").empty(); ++i) {
+            REQUIRE(app.tick());
+        }
+        CHECK(log.at(engine::LogLevel::Warn, "drop: cancelled").size() == 1U);
+        CHECK_FALSE(app.fileDropBusy());
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/.aero-drop")));
+        CHECK(dropPathExists(rig.root + "/Library/Trash/0001/models/.aero-drop"));
+        CHECK_FALSE(dropPathExists(other.root + "/assets/models"));
+        CHECK_FALSE(dropPathExists(other.root + "/Library/Trash"));
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/a.png")));
+    }
+    SUBCASE("the app's destruction") {
+        beginAndStage();
+        rig.app.reset();
+        CHECK(log.at(engine::LogLevel::Warn, "drop: cancelled").size() == 1U);
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/.aero-drop")));
+        CHECK(dropPathExists(rig.root + "/Library/Trash/0001/models/.aero-drop"));
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/a.png")));
+    }
+    if (rig.app.has_value()) {
+        rig.app->requestQuit();
+        CHECK(rig.app->tick() == false);
+        rig.app.reset();
+    }
+}
+
+TEST_CASE("editor: a copy that finishes while the game plays lands, and Stop leaves it (task F.3.1, I514)") {
+    // THE MISTAKE: a commit gated on Edit mode, so a copy that finishes in Play is lost.
+    DropRig rig;
+    rig.root = makeRoutingProject({});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i514")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+
+    app.setFileDropHeldForTest(true);
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "", paths);
+    REQUIRE(app.fileDropBusy());
+
+    app.requestPlayControl(engine::editor::PlayControl::Play);
+    for (int i = 0; i < 8 && !app.playSession().active(); ++i) {
+        REQUIRE(app.tick());
+    }
+    REQUIRE(app.playSession().active());
+    routingTicks(app, 2);
+    REQUIRE(app.fileDropBusy());
+
+    app.releaseFileDropForTest();
+    const LandSettle settled = settleDrop(app);
+    REQUIRE(settled.idle);
+    CHECK(app.playSession().active());
+    CHECK(settled.movedInLastTick == 1U);
+    CHECK(dropReadBytes(landAssets(rig, "a.png")) == "a-bytes");
+
+    app.requestPlayControl(engine::editor::PlayControl::Stop);
+    for (int i = 0; i < 8 && app.playSession().active(); ++i) {
+        REQUIRE(app.tick());
+    }
+    CHECK_FALSE(app.playSession().active());
+    CHECK(dropReadBytes(landAssets(rig, "a.png")) == "a-bytes");
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a file drag still hovers and lands while the search field holds the keyboard (task F.3.1, I515)") {
+    // THE MISTAKE: a hover verdict an active text field blocks. A file drag sends no click to end the field's edit, so
+    // a blocked verdict would leave the drag with no target. ImGui's InputText sets ActiveIdAllowOverlap while the
+    // button is up (imgui_widgets.cpp:5004), so IsWindowHovered and IsItemHovered stay true with no flag; this pins it.
+    // Seeded red by adding `&& ImGui::GetActiveID() == 0` to drawFileDropTarget's windowHovered.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}, {"notes.txt", "notes\n"}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i515")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+
+    // A click in the Assets panel's search field: the field is active and stays so (no later click ends it). The
+    // motion and the press go in one tick, as ImGui's input trickling wants them.
+    const engine::editor::AssetDrawnRect search =
+        chrome.headerRects[static_cast<std::size_t>(engine::editor::AssetHeaderControl::Search)];
+    REQUIRE(search.drawn);
+    const engine::Vec2 fieldAt = rectCentre(search.min, search.max);
+    const auto mouse = [&](SDL_EventType type) {
+        SDL_Event e{};
+        e.type = type;
+        if (type == SDL_EVENT_MOUSE_MOTION) {
+            e.motion.windowID = rig.windowId;
+            e.motion.which = 1;
+            e.motion.x = fieldAt.x;
+            e.motion.y = fieldAt.y;
+        } else {
+            e.button.windowID = rig.windowId;
+            e.button.which = 1;
+            e.button.button = SDL_BUTTON_LEFT;
+            e.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            e.button.clicks = 1;
+            e.button.x = fieldAt.x;
+            e.button.y = fieldAt.y;
+        }
+        REQUIRE(SDL_PushEvent(&e));
+    };
+    mouse(SDL_EVENT_MOUSE_MOTION);
+    mouse(SDL_EVENT_MOUSE_BUTTON_DOWN);
+    REQUIRE(app.tick());
+    mouse(SDL_EVENT_MOUSE_BUTTON_UP);
+    routingTicks(app, 2);
+
+    // ANTI-VACUITY: text reaches the field, so it is the active item; one Backspace empties it again.
+    SDL_Event text{};
+    text.type = SDL_EVENT_TEXT_INPUT;
+    text.text.windowID = rig.windowId;
+    text.text.text = "n";
+    REQUIRE(SDL_PushEvent(&text));
+    routingTicks(app, 3);
+    REQUIRE(app.assetBrowserSearchHitCount() > 0U);
+    f13Press(app, rig.windowId, F13_BACKSPACE, 0);
+    routingTicks(app, 3);
+    REQUIRE(app.assetBrowserSearchHitCount() == 0U);
+
+    const std::vector<std::string> paths{source + "/a.png"};
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(app.fileDropTarget().has_value());
+    CHECK(*app.fileDropTarget() == "models");
+    CHECK(chrome.fileDropOnSite);
+    CHECK(chrome.fileDropOutline.drawn);
+
+    dropPaths(rig, at, paths);
+    REQUIRE(settleDrop(app).idle);
+    CHECK(log.at(engine::LogLevel::Warn, "drop: ").empty());
+    CHECK(dropReadBytes(landAssets(rig, "models/a.png")) == "a-bytes");
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+// ---- task F.3.1: the hole-closing cases (I517-I523) -----------------------------------------------------------------
+//
+// Each one drives the same SDL drop events as I501-I515 and reads what the Assets panel drew or what the folder holds.
+
+TEST_CASE(
+    "editor: a drag that moves off a folder tile onto a file tile or empty contents loses the tile's target "
+    "(task F.3.1, I517)") {
+    // THE MISTAKE: the hovered site kept from an earlier frame, so a drag that left a folder tile still drops into it.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i517")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 contentsMin = chrome.contentsChildMin;
+    const engine::Vec2 contentsMax = chrome.contentsChildMax;
+    const engine::Vec2 contents = rectCentre(contentsMin, contentsMax);
+
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    const engine::editor::AssetDropSite* const found = siteIn(chrome, "models", contentsMin, contentsMax);
+    REQUIRE(found != nullptr);
+    const engine::editor::AssetDropSite tile = *found;  // the record is rewritten by the next tick
+    const engine::Vec2 tileAt = clippedCentre(tile.min, tile.max, contentsMin, contentsMax);
+    const float tileWidth = tile.max.x - tile.min.x;
+    const engine::Vec2 fileAt{tile.min.x + tileWidth * 1.5F + 6.0F, tileAt.y};  // notes.txt, the tile after models
+    REQUIRE(fileAt.x < contentsMax.x);
+
+    for (const engine::Vec2 off : {fileAt, contents}) {
+        // ANTI-VACUITY: the drag is over the tile first, so a site is held when it moves off.
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, tileAt.x, tileAt.y);
+        REQUIRE(app.tick());
+        REQUIRE(app.fileDropTarget().has_value());
+        REQUIRE(*app.fileDropTarget() == "models");
+        REQUIRE(chrome.fileDropOnSite);
+
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, off.x, off.y);
+        REQUIRE(app.tick());
+        REQUIRE(app.fileDropTarget().has_value());
+        CHECK(app.fileDropTarget()->empty());  // the root is the folder shown
+        CHECK_FALSE(chrome.fileDropOnSite);
+        CHECK(chrome.fileDropOutline.drawn);
+        CHECK(chrome.fileDropOutline.min == contentsMin);
+        CHECK(chrome.fileDropOutline.max == contentsMax);
+    }
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a target the panel drew once is not reported again while the panel is hidden (task F.3.1, I518)") {
+    // THE MISTAKE: a taken target left engaged (a moved-from empty string), so a hidden panel reports the root as the
+    // drop's target.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i518")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(app.fileDropTarget().has_value());
+    REQUIRE(*app.fileDropTarget() == "models");  // ANTI-VACUITY: a target was drawn, taken and reported
+
+    // The Console in front of the Assets tab: the panel stops drawing, with the drag still live over its old place.
+    app.panels().setVisible("Console", true);
+    app.requestPanelFocus("Console");
+    routingTicks(app, 3);
+    const std::uint64_t assetsBefore = app.panelDrawnCount("Assets");
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    routingTicks(app, 2);
+    REQUIRE(app.panelDrawnCount("Assets") == assetsBefore);  // hidden: nothing drew a target these ticks
+    CHECK_FALSE(app.fileDropTarget().has_value());
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a landed drop's pointer leaves ImGui, so no hover lingers in the panel (task F.3.1, I520)") {
+    // THE MISTAKE: the pointer left Live after a drop that landed, so ImGui keeps hovering the panel (and ignores the
+    // real mouse) from the drop point on.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i520")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+
+    const std::vector<std::string> paths{source + "/a.png"};
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(chrome.windowHovered);  // ANTI-VACUITY: the drag's pointer is what hovers the panel
+    dropPaths(rig, at, paths);
+    REQUIRE(settleDrop(app).idle);
+    routingTicks(app, 3);
+    REQUIRE(dropReadBytes(landAssets(rig, "models/a.png")) == "a-bytes");
+
+    CHECK_FALSE(chrome.windowHovered);
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK_FALSE(chrome.fileDropHovered);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE(
+    "editor: the INFO line counts skipped links, sidecars and special files each under its own name "
+    "(task F.3.1, I519)") {
+    // THE MISTAKE: two counters swapped in the line. The sample holds ONE link and TWO sidecars, so no swap reads the
+    // same (I507's one-and-one does).
+    DropRig rig;
+    rig.root = makeRoutingProject({});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/kit/a.png", "a-bytes");
+    dropWriteBytes(source + "/kit/one.meta", "sidecar-1");
+    dropWriteBytes(source + "/kit/sub/two.meta", "sidecar-2");
+    std::error_code ec;
+    std::filesystem::create_symlink("a.png", scriptFsPath(source + "/kit/link"), ec);
+    const bool linked = !ec;
+    if (!linked) {
+        MESSAGE("symbolic link skipped: this platform refuses create_symlink");
+    }
+    if (!openLandApp(rig, "drop i519")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    const std::vector<std::string> paths{source + "/kit"};
+    dropOnFolder(rig, "", paths);
+    REQUIRE(settleDrop(app).idle);
+
+    CHECK(dropReadBytes(landAssets(rig, "kit/a.png")) == "a-bytes");
+    const std::vector<std::string> infos = log.at(engine::LogLevel::Info, "drop: ");
+    REQUIRE(infos.size() == 1U);
+    const std::string counts =
+        std::string("(skipped ") + (linked ? "1" : "0") + " link(s), 2 sidecar(s), 0 special file(s))";
+    CHECK(infos[0].ends_with(counts));
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE(
+    "editor: a staging name is chosen over the hidden names too, so a leftover one is never touched "
+    "(task F.3.1, I521)") {
+    // THE MISTAKE: the staging name picked over a listing without hidden entries, so a leftover `.aero-drop` collides
+    // with it: the copy fails, and the cleanup then trashes the leftover.
+    DropRig rig;
+    rig.root = makeRoutingProject({{".aero-drop", "leftover"}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i521")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    REQUIRE(dropReadBytes(landAssets(rig, ".aero-drop")) == "leftover");
+
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "", paths);
+    REQUIRE(settleDrop(app).idle);
+
+    CHECK(dropReadBytes(landAssets(rig, "a.png")) == "a-bytes");
+    CHECK(dropReadBytes(landAssets(rig, ".aero-drop")) == "leftover");
+    CHECK(log.at(engine::LogLevel::Warn, "drop: ").empty());
+    CHECK(log.at(engine::LogLevel::Info, "drop: ").size() == 1U);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: an item with nothing staged is not sent to the trash (task F.3.1, I522)") {
+    // THE MISTAKE: the cleanup of a failed or stopped item moves whatever its staging name points at, staged or not,
+    // and says it "left" an entry that was never there.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i522")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+
+    // A held copy into models/, dropped: the worker has not begun, so nothing is staged.
+    app.setFileDropHeldForTest(true);
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "models", paths);
+    REQUIRE(app.fileDropBusy());
+    REQUIRE_FALSE(dropPathExists(landAssets(rig, "models/.aero-drop")));
+
+    SUBCASE("the app ends before the worker reaches the item") {
+        rig.app.reset();
+        CHECK(log.at(engine::LogLevel::Warn, "drop: cancelled").size() == 1U);
+        CHECK(log.at(engine::LogLevel::Warn, "drop: left").empty());
+        CHECK_FALSE(dropPathExists(rig.root + "/Library/Trash/0001"));
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/a.png")));
+    }
+    SUBCASE("the source is gone by the time the worker reaches it") {
+        std::error_code ec;
+        std::filesystem::remove(scriptFsPath(source + "/a.png"), ec);
+        REQUIRE_FALSE(ec);
+        app.releaseFileDropForTest();
+        REQUIRE(settleDrop(app).idle);
+        CHECK(log.at(engine::LogLevel::Warn, "drop: could not copy 'a.png'").size() == 1U);
+        CHECK(log.at(engine::LogLevel::Warn, "drop: left").empty());
+        CHECK_FALSE(dropPathExists(rig.root + "/Library/Trash/0001"));
+        CHECK_FALSE(dropPathExists(landAssets(rig, "models/a.png")));
+    }
+    if (rig.app.has_value()) {
+        rig.app->requestQuit();
+        CHECK(rig.app->tick() == false);
+        rig.app.reset();
+    }
+}
+
+TEST_CASE(
+    "editor: a second drag over the panel while a copy runs is told so, and no outline promises it "
+    "(task F.3.1, I523)") {
+    // THE MISTAKE: the hover verdict ignoring a running copy, so the tooltip promises a copy the commit then refuses.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i523")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+
+    app.setFileDropHeldForTest(true);
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "models", paths);
+    REQUIRE(app.fileDropBusy());
+
+    const engine::Vec2 at = hoverFolder(rig, "");  // a second drag, over the folder shown
+    CHECK(chrome.fileDropTooltip == "Cannot drop here: a previous drop is still copying");
+    CHECK_FALSE(chrome.fileDropOutline.drawn);
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);  // the second drag leaves
+    REQUIRE(app.tick());
+
+    app.releaseFileDropForTest();
+    REQUIRE(settleDrop(app).idle);
+    CHECK(dropReadBytes(landAssets(rig, "models/a.png")) == "a-bytes");
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE(
+    "editor: a drag over a folder tile hovers it while the window holds the keyboard and the host cursor is "
+    "elsewhere (task F.3.1, I524)") {
+    // THE MISTAKE: the drag's position fed to ImGui BEFORE the backend's NewFrame. A window with the keyboard and no
+    // mouse focus gets the host cursor queued by the backend (imgui_impl_sdl3.cpp:778), which then wins over the fed
+    // position, so the drag hovers whatever the real cursor is over. Only a focused window shows it, so the case
+    // raises the window and reads the focus it got; where the platform gives none, or the real cursor is over the
+    // window, the state this guards cannot be made and the case says so.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i524")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    SDL_Window* const window = SDL_GetWindowFromID(rig.windowId);
+    REQUIRE(window != nullptr);
+    SDL_RaiseWindow(window);
+    for (int i = 0; i < 100 && SDL_GetKeyboardFocus() != window; ++i) {
+        REQUIRE(app.tick());
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    routingTicks(app, 2);
+    if (SDL_GetKeyboardFocus() != window || SDL_GetMouseFocus() == window) {
+        MESSAGE("skipped: the window cannot be given the keyboard without the mouse here");
+        app.requestQuit();
+        CHECK(app.tick() == false);
+        rig.app.reset();
+        return;
+    }
+
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    static_cast<void>(hoverFolder(rig, "models"));  // FAILs when the drag never hovers the tile
+    REQUIRE(app.fileDropTarget().has_value());
+    CHECK(*app.fileDropTarget() == "models");
+    CHECK(chrome.fileDropOnSite);
+    CHECK(chrome.fileDropOutline.drawn);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+// ---- task F.3.1, addendum 3: a drag survives the window's activation (I525-I528) ------------------------------------
+//
+// macOS brings a background window forward under a held drag and SDL reports it as WINDOW_MOUSE_ENTER and
+// MOUSE_MOTION events from SDL's global mouse (`which == 0`), with the button still held.
+
+namespace {
+
+void pushMouseMotion(SDL_WindowID windowId, float x, float y, float xrel) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = windowId;
+    e.motion.which = 0;
+    e.motion.state = 0;
+    e.motion.x = x;
+    e.motion.y = y;
+    e.motion.xrel = xrel;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+void pushMouseButton(SDL_WindowID windowId, bool down, float x, float y) {
+    SDL_Event e{};
+    e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    e.button.windowID = windowId;
+    e.button.which = 1;
+    e.button.button = SDL_BUTTON_LEFT;
+    e.button.down = down;
+    e.button.clicks = 1;
+    e.button.x = x;
+    e.button.y = y;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+void pushWindowEvent(SDL_EventType type, SDL_WindowID windowId) {
+    SDL_Event e{};
+    e.type = type;
+    e.window.windowID = windowId;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+// The four reads that say a drag still hovers `folder`: the phase, the target, the outline and the tooltip.
+void checkDragStillHovers(DropRig& rig, std::string_view folder) {
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const std::string assetsLeaf{engine::editor::leafOf(rig.browser->root())};
+    CHECK(rig.app->fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Dragging));
+    REQUIRE(rig.app->fileDropTarget().has_value());
+    CHECK(*rig.app->fileDropTarget() == folder);
+    CHECK(chrome.fileDropOutline.drawn);
+    CHECK(chrome.fileDropTooltip == "Copy into " + assetsLeaf + "/" + std::string(folder));
+}
+
+}  // namespace
+
+TEST_CASE(
+    "editor: the measured activation batch, with the button held, leaves the drag hovering its folder "
+    "(task F.3.1, I525)") {
+    // THE MISTAKE: a mouse event ending the drag while the system holds the button. Today the outline is gone in the
+    // tick, and stays gone while the drag is held still. It also catches a drag pointer not fed again after the
+    // motion.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i525")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    app.setSystemMouseButtonForTest(true);
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(chrome.fileDropOutline.drawn);
+
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    pushWindowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED, rig.windowId);
+    pushMouseMotion(rig.windowId, at.x + 1.0F, at.y, 1.0F);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x + 1.0F, at.y);
+    REQUIRE(app.tick());
+    checkDragStillHovers(rig, "models");
+    REQUIRE(app.tick());  // a held drag repeats nothing: the tick with no events keeps it
+    checkDragStillHovers(rig, "models");
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x + 1.0F, at.y);
+    REQUIRE(app.tick());
+    CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
+    CHECK_FALSE(app.fileDropTarget().has_value());
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE(
+    "editor: the first activation motion alone, with the button held, leaves the drag hovering its folder "
+    "(task F.3.1, I526)") {
+    // THE MISTAKE: the fix made by the resume alone. It keeps I525 green but not this case: after activation Cocoa
+    // repeats nothing while the drag is held still, so no POSITION follows the motion to resume the session.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i526")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    app.setSystemMouseButtonForTest(true);
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(chrome.fileDropOutline.drawn);
+
+    pushWindowEvent(SDL_EVENT_WINDOW_MOUSE_ENTER, rig.windowId);
+    pushMouseMotion(rig.windowId, at.x, at.y, 0.0F);
+    REQUIRE(app.tick());
+    checkDragStillHovers(rig, "models");
+    routingTicks(app, 2);
+    checkDragStillHovers(rig, "models");
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a mouse event with no button held ends the drag and leaves nothing drawn (task F.3.1, I528)") {
+    // THE MISTAKE: a fix that ignores mouse events during a drag, or an inverted answer: X11's refused drop sends no
+    // COMPLETE, and it would stay live with its outline. No seam here: the platform's live answer reaches the session.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i528")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    REQUIRE_FALSE(rig.ctx.systemMouseButtonHeld());  // the precondition: no button is held on this machine
+    const DropLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(chrome.fileDropOutline.drawn);
+
+    pushMouseMotion(rig.windowId, at.x, at.y, 0.0F);
+    REQUIRE(app.tick());
+    CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK_FALSE(chrome.fileDropOutline.drawn);
+    CHECK(chrome.fileDropTooltip.empty());
+    CHECK_FALSE(app.fileDropBusy());
+    CHECK(log.lines() == 0U);
+    REQUIRE(app.tick());
+    CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK_FALSE(chrome.fileDropOutline.drawn);
+    CHECK(chrome.fileDropTooltip.empty());
+    CHECK(log.lines() == 0U);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a button-up that precedes the drop's events in one tick still lands the drop (task F.3.1, I527)") {
+    // THE MISTAKE: a session a mouse event ended ignoring the drop events behind it in the same tick: nothing is
+    // copied and nothing is logged. This is the Windows OLE order if a button-up precedes the drop, and X11's
+    // accepted drop if its ungrab shares the batch.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i527")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    app.setSystemMouseButtonForTest(false);
+    const LandLogCapture log;
+    const engine::Vec2 at = hoverFolder(rig, "models");
+
+    const std::string path = source + "/a.png";
+    pushMouseButton(rig.windowId, false, at.x, at.y);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    pushDropEvent(SDL_EVENT_DROP_FILE, rig.windowId, at.x, at.y, path.c_str());
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    REQUIRE(settleDrop(app).idle);
+
+    CHECK(dropReadBytes(landAssets(rig, "models/a.png")) == "a-bytes");
+    CHECK(log.at(engine::LogLevel::Info, "drop: ").size() == 1U);
+    CHECK(log.at(engine::LogLevel::Warn, "drop: ").empty());
+    CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
 }

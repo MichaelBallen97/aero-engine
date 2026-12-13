@@ -20,6 +20,7 @@
 #include <SDL3/SDL_gpu.h>
 #include <SDL3/SDL_video.h>
 
+#include <cfloat>
 #include <filesystem>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
@@ -171,8 +172,12 @@ ImGuiLayer::ImGuiLayer(ImGuiLayer&& other) noexcept
       swapchain(other.swapchain),
       ownedIniPath(std::move(other.ownedIniPath)),
       defaultLayoutWanted(other.defaultLayoutWanted),
+      dragPointerState(other.dragPointerState),
+      dragX(other.dragX),
+      dragY(other.dragY),
       live(other.live) {
     other.live = false;
+    other.dragPointerState = DragPointer::Off;
 }
 
 ImGuiLayer& ImGuiLayer::operator=(ImGuiLayer&& other) noexcept {
@@ -194,8 +199,12 @@ ImGuiLayer& ImGuiLayer::operator=(ImGuiLayer&& other) noexcept {
     swapchain = other.swapchain;
     ownedIniPath = std::move(other.ownedIniPath);
     defaultLayoutWanted = other.defaultLayoutWanted;
+    dragPointerState = other.dragPointerState;
+    dragX = other.dragX;
+    dragY = other.dragY;
     live = other.live;
     other.live = false;
+    other.dragPointerState = DragPointer::Off;
     return *this;
 }
 
@@ -214,8 +223,25 @@ void ImGuiLayer::beginFrame() {
         AERO_LOG_INFO("editor: UI scale {:.2f} -> {:.2f}", applied, next);
     }
     ImGui_ImplSDLGPU3_NewFrame();
-    ImGui_ImplSDL3_NewFrame();
+    ImGui_ImplSDL3_NewFrame();  // a FOCUSED window queues the host cursor here (imgui_impl_sdl3.cpp:755-791)
+    // task F.3.1 (D11): after the backend, so the last position of the frame wins (imgui.cpp:11139-11148).
+    if (dragPointerState == DragPointer::Live) {
+        ImGui::GetIO().AddMousePosEvent(dragX, dragY);
+    } else if (dragPointerState == DragPointer::Leaving) {
+        ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        dragPointerState = DragPointer::Off;
+    }
     ImGui::NewFrame();
+}
+
+void ImGuiLayer::setDragPointer(float x, float y) noexcept {
+    dragPointerState = DragPointer::Live;
+    dragX = x;
+    dragY = y;
+}
+
+void ImGuiLayer::releaseDragPointer(bool feedLeave) noexcept {
+    dragPointerState = feedLeave ? DragPointer::Leaving : DragPointer::Off;
 }
 
 bool ImGuiLayer::endFrame(const rhi::Color& clearColor) {

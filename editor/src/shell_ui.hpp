@@ -142,6 +142,12 @@ struct ShellUiState {
     std::optional<ViewportOptions> viewportOptionsRequest;  // IN: requestViewportOptions()'s copy
     bool viewportOptionsEdited = false;                     // OUT: the seam or the menu changed viewportOptions
     bool viewportSliderActive = false;                      // OUT: a View-menu slider is held this frame
+    // ---- task F.2.3 (appended LAST: a designated initialiser follows declaration order) -------------------------
+    // IN: the panel id whose dock tab drawShellUi measures after the draw walk; "" measures nothing. A view into
+    // EditorApp's own string, valid for the call.
+    std::string_view tabProbeId;
+    // OUT: the probed tab as ImGui laid it out this frame (found == false when it has no tab bar entry).
+    DockTabSpan tabProbe{};
 };
 
 // task 2.5.1 (plan A14): everything the File menu needs that PanelContext deliberately does NOT
