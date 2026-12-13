@@ -38789,3 +38789,487 @@ TEST_CASE(
     app->requestQuit();
     CHECK(app->tick() == false);
 }
+
+// ---- task F.2.3: a route follows a selection ACT (I491-I498) -------------------------------------------------------
+
+namespace {
+
+struct RoutingFile {
+    std::string_view name;
+    std::string_view text;
+};
+
+// A project with the given files in its assets folder; a name ending in '/' is a folder.
+[[nodiscard]] std::string makeRoutingProject(std::initializer_list<RoutingFile> files) {
+    const std::string location = uniqueProjectLocation();
+    const engine::editor::ProjectCreateOutcome created = engine::editor::createProject(location, "MyGame", "0.1.0", TS);
+    REQUIRE(created.problem == engine::editor::CreateProblem::Ok);
+    for (const RoutingFile& file : files) {
+        const std::string path = created.root + "/assets/" + std::string(file.name);
+        if (file.name.ends_with('/')) {
+            REQUIRE(engine::editor::ensureDirectory(path).empty());
+        } else {
+            REQUIRE(engine::editor::writeTextFileAtomic(path, file.text).empty());
+        }
+    }
+    return created.root;
+}
+
+// The app on that project with the Console hidden (so Assets draws and drains its requests) and the two settle ticks
+// taken: every baseline a case reads is taken after them (E.3.2's fourth rule).
+[[nodiscard]] std::optional<engine::editor::EditorApp> makeRoutingApp(engine::rhi::Device& device,
+                                                                      engine::platform::Window& window,
+                                                                      engine::platform::Context& ctx,
+                                                                      const std::string& root) {
+    std::optional<engine::editor::EditorApp> app =
+        engine::editor::EditorApp::create(device, window, ctx,
+                                          {.persistLayout = false,
+                                           .unfocusedFrameCapHz = 0.0F,
+                                           .projectPath = root,
+                                           .restoreLastProject = false,
+                                           .recentProjectsPath = uniqueRecentsFile()});
+    REQUIRE(app.has_value());
+    app->panels().setVisible("Console", false);
+    REQUIRE(app->tick());
+    REQUIRE(app->tick());
+    return app;
+}
+
+void routingTicks(engine::editor::EditorApp& app, int count) {
+    for (int i = 0; i < count; ++i) {
+        REQUIRE(app.tick());
+    }
+}
+
+// Puts the Inspector in front through an entity act, and checks that it came.
+void routeInspector(engine::editor::EditorApp& app, engine::Entity entity) {
+    const std::size_t appliesBefore = app.focusRouteApplyCount();
+    app.selection().set(entity);
+    REQUIRE(app.tick());
+    REQUIRE(app.focusRouteApplyCount() == appliesBefore + 1U);
+    REQUIRE(app.lastRoutedPanelId() == "Inspector");
+}
+
+}  // namespace
+
+TEST_CASE(
+    "editor: re-selecting the material the browser already shows raises Material again "
+    "(task F.2.3, I491)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i491", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"brick.aeromat", MINIMAL_AEROMAT_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    REQUIRE(app->lastRoutedPanelId() == "Material");
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+    routeInspector(*app, probe);
+
+    const std::size_t appliesBefore = app->focusRouteApplyCount();
+    const std::uint64_t materialBefore = app->panelDrawnCount("Material");
+    const std::uint64_t actsBefore = app->assetSelectActCount();
+    app->requestAssetBrowserSelectEntry("brick.aeromat");  // the very path already selected: no target change
+    routingTicks(*app, 3);
+    CHECK(app->assetSelectActCount() == actsBefore + 1U);
+    CHECK(app->focusRouteApplyCount() == appliesBefore + 1U);
+    CHECK(app->lastRoutedPanelId() == "Material");
+    CHECK(app->panelDrawnCount("Material") > materialBefore);
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: re-selecting a model that is imported, or needs importing, raises Import Details at once "
+    "(task F.2.3, I492)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i492", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"a.gltf", MINIMAL_GLTF_TEXT}, {"broken.gltf", DAMAGED_GLTF_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+
+    SUBCASE("(a) an importable model, Imported") {
+        app->requestAssetBrowserSelectEntry("a.gltf");
+        routingTicks(*app, 3);
+        REQUIRE(app->modelImportState() == static_cast<int>(engine::editor::SessionState::Imported));
+        REQUIRE(app->lastRoutedPanelId() == "Import Details");
+        routeInspector(*app, probe);
+
+        const std::size_t appliesBefore = app->focusRouteApplyCount();
+        const std::uint64_t detailsBefore = app->panelDrawnCount("Import Details");
+        app->requestAssetBrowserSelectEntry("a.gltf");
+        routingTicks(*app, 2);  // the drain, then the observation: a re-click has no Idle tick
+        CHECK(app->focusRouteApplyCount() == appliesBefore + 1U);
+        CHECK(app->lastRoutedPanelId() == "Import Details");
+        CHECK(app->panelDrawnCount("Import Details") > detailsBefore);
+    }
+    SUBCASE("(b) a damaged model, Failed: the needs-importing row") {
+        app->requestAssetBrowserSelectEntry("broken.gltf");
+        routingTicks(*app, 3);
+        REQUIRE(app->modelImportState() == static_cast<int>(engine::editor::SessionState::Failed));
+        REQUIRE(app->lastRoutedPanelId() == "Import Details");
+        routeInspector(*app, probe);
+
+        const std::size_t appliesBefore = app->focusRouteApplyCount();
+        const std::uint64_t detailsBefore = app->panelDrawnCount("Import Details");
+        app->requestAssetBrowserSelectEntry("broken.gltf");
+        routingTicks(*app, 2);
+        CHECK(app->focusRouteApplyCount() == appliesBefore + 1U);
+        CHECK(app->lastRoutedPanelId() == "Import Details");
+        CHECK(app->panelDrawnCount("Import Details") > detailsBefore);
+    }
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: an asset act made while an entity route is held raises its own panel when the hold ends "
+    "(task F.2.3, I493)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i493", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const PickerFixture fixture = makePickerProject(true);
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, fixture.root);
+    REQUIRE(app.has_value());
+
+    const engine::ComponentTypeId meshRendererId = app->world().findComponentType("engine::MeshRenderer");
+    REQUIRE(meshRendererId.valid());
+    const engine::Entity other = engine::editor::createEntity(app->world(), engine::Entity{}, "Other");
+    REQUIRE(other.valid());
+    CHECK(engine::editor::addComponent(app->world(), other, meshRendererId));
+    (void)focusInspectorOnCube(*app);
+    app->requestInspectorAssetPicker("engine::MeshRenderer", "mesh");
+    REQUIRE(app->tick());
+// BOTH ARMS ASSERT, as I168's do: with -DAERO_REFLECT_TOOLS=OFF the Inspector draws no Guid row, no popup opens,
+// and nothing holds the route, so it applies straight away.
+#if AERO_REFLECT_TOOLS_ENABLED
+    REQUIRE(app->assetPickerOpen());
+    const std::size_t appliesBefore = app->focusRouteApplyCount();
+    const std::size_t holdsBefore = app->focusRouteHoldCount();
+    app->selection().set(other);  // an entity act, HELD by the open popup
+    REQUIRE(app->tick());
+    CHECK(app->focusRouteHoldCount() > holdsBefore);
+    CHECK(app->pendingFocusRoute() == static_cast<int>(engine::editor::RouteSource::EntitySelection));
+
+    app->requestAssetBrowserSelectEntry("m.aeromat");  // a LATER act, a lower route: it replaces the held one
+    routingTicks(*app, 3);
+    CHECK(app->pendingFocusRoute() == static_cast<int>(engine::editor::RouteSource::MaterialAsset));
+    CHECK(app->focusRouteApplyCount() == appliesBefore);
+
+    app->requestAssetPickerClose();
+    for (int i = 0; i < 8 && app->focusRouteApplyCount() == appliesBefore; ++i) {
+        REQUIRE(app->tick());
+    }
+    routingTicks(*app, 3);
+    CHECK(app->focusRouteApplyCount() == appliesBefore + 1U);  // exactly one apply
+    CHECK(app->lastRoutedPanelId() == "Material");             // and it is the later act's panel, not the Inspector
+    CHECK(app->pendingFocusRoute() == 0);
+#else
+    CHECK_FALSE(app->assetPickerOpen());
+    const std::size_t appliesBefore = app->focusRouteApplyCount();
+    app->selection().set(other);
+    routingTicks(*app, 2);
+    CHECK(app->focusRouteApplyCount() > appliesBefore);  // nothing held it
+#endif
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: an entity act and an asset act in one tick route to the Inspector, never to the asset's panel "
+    "(task F.2.3, I494)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i494", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"brick.aeromat", MINIMAL_AEROMAT_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    REQUIRE(app->tick());  // the drain: the browser's selection and its act counter move here
+    CHECK(app->assetSelectActCount() == 1U);
+    app->selection().set(probe);  // before the next tick's observation
+    REQUIRE(app->tick());
+    CHECK(app->focusRouteApplyCount() == 1U);
+    CHECK(app->lastRoutedPanelId() == "Inspector");
+    CHECK(app->materialTargetPath() == "brick.aeromat");  // the session DID retarget: the Material route existed
+    const std::uint64_t materialBefore = app->panelDrawnCount("Material");
+    routingTicks(*app, 3);
+    CHECK(app->focusRouteApplyCount() == 1U);
+    CHECK(app->lastRoutedPanelId() == "Inspector");
+    CHECK(app->panelDrawnCount("Material") == materialBefore);  // no Material raise followed
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: an entity act made before a model's verdict routes to the Inspector and no Import Details raise follows "
+    "(task F.2.3, I495)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i495", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"a.gltf", MINIMAL_GLTF_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+
+    app->requestAssetBrowserSelectEntry("a.gltf");
+    REQUIRE(app->tick());  // the drain
+    REQUIRE(app->tick());  // the act is observed; the import session is retargeted and still Idle: the act WAITS
+    CHECK(app->focusRouteApplyCount() == 0U);
+    app->selection().set(probe);  // before the tick that sees the (one tick late) verdict
+    REQUIRE(app->tick());
+    CHECK(app->focusRouteApplyCount() == 1U);
+    CHECK(app->lastRoutedPanelId() == "Inspector");
+    const std::uint64_t detailsBefore = app->panelDrawnCount("Import Details");
+    routingTicks(*app, 4);
+    CHECK(app->modelImportState() == static_cast<int>(engine::editor::SessionState::Imported));  // the verdict landed
+    CHECK(app->focusRouteApplyCount() == 1U);
+    CHECK(app->lastRoutedPanelId() == "Inspector");
+    CHECK(app->panelDrawnCount("Import Details") == detailsBefore);
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: an act on a texture, script, scene, audio file, prefab, text file or folder raises nothing and cancels "
+    "a held route (task F.2.3, I496)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i496", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"t.png", "png?"},
+                                                 {"s.ts", "export {};\n"},
+                                                 {"s.scene.json", "{}"},
+                                                 {"a.wav", "RIFFplaceholder"},
+                                                 {"p.aeroprefab", "{}"},
+                                                 {"n.txt", "notes\n"},
+                                                 {"dir/", ""}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+
+    const std::vector<std::string_view> paths = {"t.png",        "s.ts",  "s.scene.json", "a.wav",
+                                                 "p.aeroprefab", "n.txt", "dir"};
+    for (const std::string_view path : paths) {
+        CAPTURE(path);
+        // (a) after an entity raised the Inspector, the act raises nothing.
+        routeInspector(*app, probe);
+        const std::size_t appliesBefore = app->focusRouteApplyCount();
+        const std::uint64_t actsBefore = app->assetSelectActCount();
+        const std::uint64_t materialBefore = app->panelDrawnCount("Material");
+        const std::uint64_t detailsBefore = app->panelDrawnCount("Import Details");
+        app->requestAssetBrowserSelectEntry(path);
+        for (int i = 0; i < 4; ++i) {
+            REQUIRE(app->tick());
+            CHECK(app->pendingFocusRoute() == 0);
+        }
+        CHECK(app->assetSelectActCount() == actsBefore + 1U);  // the act happened: the silence is about its kind
+        CHECK(app->focusRouteApplyCount() == appliesBefore);
+        CHECK(app->panelDrawnCount("Material") == materialBefore);
+        CHECK(app->panelDrawnCount("Import Details") == detailsBefore);
+    }
+
+// (b) an entity route HELD by an open popup is cancelled by the act, so closing the popup applies nothing. BOTH ARMS
+// ASSERT, as I168's do.
+#if AERO_REFLECT_TOOLS_ENABLED
+    const engine::ComponentTypeId meshRendererId = app->world().findComponentType("engine::MeshRenderer");
+    REQUIRE(meshRendererId.valid());
+    const engine::Entity other = engine::editor::createEntity(app->world(), engine::Entity{}, "Other");
+    REQUIRE(other.valid());
+    CHECK(engine::editor::addComponent(app->world(), other, meshRendererId));
+    const engine::Entity cube = focusInspectorOnCube(*app);
+    for (const std::string_view path : paths) {
+        CAPTURE(path);
+        app->selection().set(cube);
+        app->requestPanelFocus("Inspector");
+        routingTicks(*app, 3);
+        app->requestInspectorAssetPicker("engine::MeshRenderer", "mesh");
+        REQUIRE(app->tick());
+        REQUIRE(app->assetPickerOpen());
+        const std::size_t appliesBefore = app->focusRouteApplyCount();
+        app->selection().set(other);  // held by the popup
+        REQUIRE(app->tick());
+        REQUIRE(app->pendingFocusRoute() == static_cast<int>(engine::editor::RouteSource::EntitySelection));
+        app->requestAssetBrowserSelectEntry(path);
+        routingTicks(*app, 2);
+        CHECK(app->pendingFocusRoute() == 0);  // the act routes nowhere and has already cancelled the held route
+        app->requestAssetPickerClose();
+        routingTicks(*app, 5);
+        CHECK(app->focusRouteApplyCount() == appliesBefore);
+    }
+#else
+    CHECK_FALSE(app->assetPickerOpen());
+#endif
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE(
+    "editor: with Focus Follows Selection off, no act raises a panel and none made while off fires on re-enable "
+    "(task F.2.3, I497)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i497", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root =
+        makeRoutingProject({{"brick.aeromat", MINIMAL_AEROMAT_TEXT}, {"a.gltf", MINIMAL_GLTF_TEXT}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+    const engine::Entity probe = app->world().create();
+    REQUIRE(probe.valid());
+    app->setFocusRoutingEnabled(false);
+
+    // I491's sequence: the material, an entity, the material again.
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    app->selection().set(probe);
+    routingTicks(*app, 2);
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    CHECK(app->materialTargetPath() == "brick.aeromat");  // the sessions still ran: the preference gates ROUTING
+    CHECK(app->focusRouteApplyCount() == 0U);
+    CHECK(app->pendingFocusRoute() == 0);
+
+    // A model act made while off, the preference turned on BEFORE its verdict tick: the act drains in the first tick,
+    // is observed (and forgotten) in the second, and the verdict lands in the third.
+    app->requestAssetBrowserSelectEntry("a.gltf");
+    routingTicks(*app, 2);
+    app->setFocusRoutingEnabled(true);
+    routingTicks(*app, 4);
+    CHECK(app->modelImportState() == static_cast<int>(engine::editor::SessionState::Imported));
+    CHECK(app->focusRouteApplyCount() == 0U);
+    CHECK(app->pendingFocusRoute() == 0);
+
+    // ANTI-VACUITY: a fresh act, with the preference on, does raise.
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    CHECK(app->focusRouteApplyCount() == 1U);
+    CHECK(app->lastRoutedPanelId() == "Material");
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
+TEST_CASE("editor: the act counter moves once per SelectEntry and by nothing else (task F.2.3, I498)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i498", .width = 320, .height = 180});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    const std::string root = makeRoutingProject({{"brick.aeromat", MINIMAL_AEROMAT_TEXT}, {"dir/", ""}});
+    const std::string other = makeRoutingProject({{"x.txt", "x\n"}});
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, root);
+    REQUIRE(app.has_value());
+
+    CHECK(app->assetSelectActCount() == 0U);
+    app->requestAssetBrowserSelectEntry("brick.aeromat");
+    routingTicks(*app, 3);
+    CHECK(app->assetSelectActCount() == 1U);
+    app->requestAssetBrowserSelectEntry("brick.aeromat");  // the path already selected still counts
+    routingTicks(*app, 3);
+    CHECK(app->assetSelectActCount() == 2U);
+
+    app->requestAssetBrowserNavigate("dir");
+    routingTicks(*app, 3);
+    CHECK(app->assetSelectActCount() == 2U);  // navigation is not an act
+    app->requestAssetRescan();
+    routingTicks(*app, 3);
+    CHECK(app->assetSelectActCount() == 2U);
+    app->requestOpenProject(other);  // a project swap re-roots the panel and is not an act either
+    routingTicks(*app, 4);
+    REQUIRE(app->projectRoot() != root);
+    CHECK(app->assetSelectActCount() == 2U);
+
+    // A rename's, a move's or a creation's follow-up selection is an act (it goes through requestSelectEntry).
+    app->requestAssetBrowserCreateMaterial();
+    routingTicks(*app, 4);
+    CHECK(app->assetSelectActCount() == 3U);
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}

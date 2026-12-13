@@ -1,6 +1,6 @@
-// Aero Engine — the context router's pure decision and its latch (task E.3.2, RT1-RT30). Tier 0:
-// aero_editor_shell_test, no ImGui, no GPU, no window, no World. Every case here is a statement about
-// context_router.hpp alone.
+// Aero Engine — the context router's pure decision and its latch (task E.3.2, RT1-RT30; task F.2.3,
+// RT31-RT43). Tier 0: aero_editor_shell_test, no ImGui, no GPU, no window, no World. Every case here is
+// a statement about context_router.hpp alone.
 #include <aero/editor/context_router.hpp>
 
 #include <doctest/doctest.h>
@@ -15,6 +15,7 @@
 using engine::editor::ContextRouter;
 using engine::editor::routedPanelId;
 using engine::editor::RouteGuards;
+using engine::editor::RouteObservation;
 using engine::editor::RouteOutcome;
 using engine::editor::routeOutcome;
 using engine::editor::RouteRaise;
@@ -207,188 +208,45 @@ TEST_CASE("editor: a fresh ContextRouter is enabled, pending nothing, having lat
 
 TEST_CASE("editor: the entity baseline starts where Selection::revision starts, so tick 1 is silent (RT12)") {
     ContextRouter router;
-    router.observeEntitySelection(0, true);  // revision 0 == the baseline: NOT a change
+    router.observe(RouteObservation{.selectionRevision = 0, .selectionNonEmpty = true});  // == the baseline
     CHECK((router.pending() == RouteSource::None));
     CHECK(router.latchCount() == 0U);
     // ANTI-VACUITY: the very next revision DOES latch, so the silence above is about the baseline.
-    router.observeEntitySelection(1, true);
+    router.observe(RouteObservation{.selectionRevision = 1, .selectionNonEmpty = true});
     CHECK((router.pending() == RouteSource::EntitySelection));
 }
 
 TEST_CASE("editor: a revision bump with a non-empty selection latches EntitySelection (RT13)") {
     ContextRouter router;
-    router.observeEntitySelection(1, true);
+    router.observe(RouteObservation{.selectionRevision = 1, .selectionNonEmpty = true});
     CHECK((router.pending() == RouteSource::EntitySelection));
     CHECK(router.latchCount() == 1U);
     CHECK(std::string_view(routedPanelId(router.pending())) == INSPECTOR_ID);
 }
 
-TEST_CASE("editor: a bump with an EMPTY selection advances the baseline and latches nothing (RT14)") {
+TEST_CASE("editor: a bump with an EMPTY selection advances the baseline and cancels an earlier route (RT14)") {
     ContextRouter router;
-    router.observeEntitySelection(1, false);  // e.g. clear(), or a pick on empty space
-    CHECK((router.pending() == RouteSource::None));
+    router.observe(RouteObservation{.selectionRevision = 1, .selectionNonEmpty = false});  // clear(), or a pick
+    CHECK((router.pending() == RouteSource::None));                                        // on empty space
     CHECK(router.latchCount() == 0U);
-    // The BASELINE moved, which is the half a `nonEmpty`-less implementation gets wrong in the other
-    // direction: re-observing revision 1 must still be silent...
-    router.observeEntitySelection(1, true);
+    // The BASELINE moved: re-observing revision 1 is not an act, even with a selection now...
+    router.observe(RouteObservation{.selectionRevision = 1, .selectionNonEmpty = true});
     CHECK((router.pending() == RouteSource::None));
-    // ...and the NEXT revision must latch.
-    router.observeEntitySelection(2, true);
+    // ...and the NEXT revision latches.
+    router.observe(RouteObservation{.selectionRevision = 2, .selectionNonEmpty = true});
     CHECK((router.pending() == RouteSource::EntitySelection));
     CHECK(router.latchCount() == 1U);
-}
-
-TEST_CASE("editor: two observations of the SAME source in one tick latch ONCE (RT15)") {
-    ContextRouter router;
-    router.observeEntitySelection(2, true);
-    CHECK(router.latchCount() == 1U);
-    router.observeEntitySelection(2, true);  // the same revision: not a change at all
-    CHECK(router.latchCount() == 1U);
-    // ...and the harder arm: a DIFFERENT revision, same source, with the latch still pending.
-    router.observeEntitySelection(3, true);
-    CHECK((router.pending() == RouteSource::EntitySelection));
-    CHECK(router.latchCount() == 1U);  // latch()'s <= -- a re-latch of the same source is not a latch
-}
-
-TEST_CASE("editor: the material arm latches on a change to a non-empty target (RT16)") {
-    ContextRouter router;
-    router.observeMaterialTarget("");  // the untargeted baseline: not a change
+    // An EMPTY act made after a route was latched in an earlier tick REPLACES it: the thing to show is gone.
+    router.observe(RouteObservation{.selectionRevision = 3, .selectionNonEmpty = false});
     CHECK((router.pending() == RouteSource::None));
-    CHECK(router.latchCount() == 0U);
-
-    router.observeMaterialTarget("materials/brick.aeromat");
-    CHECK((router.pending() == RouteSource::MaterialAsset));
     CHECK(router.latchCount() == 1U);
-    CHECK(std::string_view(routedPanelId(router.pending())) == MATERIAL_ID);
-
-    router.observeMaterialTarget("materials/brick.aeromat");  // the SAME value, next tick
-    CHECK(router.latchCount() == 1U);
-}
-
-TEST_CASE("editor: a material target clearing to \"\" advances the baseline and latches nothing (RT17)") {
-    ContextRouter router;
-    router.observeMaterialTarget("materials/brick.aeromat");
-    router.clearPending();
-    const std::size_t afterFirst = router.latchCount();
-    REQUIRE(afterFirst == 1U);
-
-    router.observeMaterialTarget("");  // the session cleared -- a vanished record (AC-14)
-    CHECK((router.pending() == RouteSource::None));
-    CHECK(router.latchCount() == afterFirst);
-    // ...and the baseline really moved: the SAME path again is a change again, and latches again.
-    router.observeMaterialTarget("materials/brick.aeromat");
-    CHECK((router.pending() == RouteSource::MaterialAsset));
-    CHECK(router.latchCount() == afterFirst + 1U);
-}
-
-TEST_CASE("editor: an UNSETTLED import observation does nothing AT ALL -- the baseline stays (RT18)") {
-    // THE D4 GATE, and the case seed S5 reddens alone. setTarget() sets Idle synchronously on a path
-    // change while service() classifies in the post-draw slot, so the honest answer is one tick away.
-    // An implementation that advanced the baseline on the Idle tick would consume the change and
-    // never see it again -- the panel would simply not come forward, with nothing to observe.
-    ContextRouter router;
-    router.observeImportTarget("models/a.gltf", /*settled=*/false, /*claimed=*/true);
-    CHECK((router.pending() == RouteSource::None));
-    CHECK(router.latchCount() == 0U);
-
-    router.observeImportTarget("models/a.gltf", /*settled=*/true, /*claimed=*/true);
-    CHECK((router.pending() == RouteSource::ImportableAsset));
-    CHECK(router.latchCount() == 1U);
-    CHECK(std::string_view(routedPanelId(router.pending())) == IMPORT_DETAILS_ID);
-}
-
-TEST_CASE("editor: a settled-but-UNCLAIMED import advances the baseline and latches nothing (RT19)") {
-    ContextRouter router;
-    router.observeImportTarget("textures/a.png", /*settled=*/true, /*claimed=*/false);
-    CHECK((router.pending() == RouteSource::None));
-    CHECK(router.latchCount() == 0U);
-    // The baseline MOVED: re-observing the same unclaimed path stays silent...
-    router.observeImportTarget("textures/a.png", true, false);
-    CHECK(router.latchCount() == 0U);
-    // ...and a DIFFERENT, claimed path latches, so the silence is about `claimed`.
-    router.observeImportTarget("models/a.gltf", true, true);
-    CHECK((router.pending() == RouteSource::ImportableAsset));
-    CHECK(router.latchCount() == 1U);
-}
-
-TEST_CASE("editor: a settled, claimed, non-empty import target latches ImportableAsset (RT20)") {
-    ContextRouter router;
-    router.observeImportTarget("models/a.gltf", true, true);
-    CHECK((router.pending() == RouteSource::ImportableAsset));
-    CHECK(router.latchCount() == 1U);
-
-    SUBCASE("an EMPTY target never latches, settled and claimed or not") {
-        ContextRouter empty;
-        empty.observeImportTarget("", true, true);
-        CHECK((empty.pending() == RouteSource::None));
-        CHECK(empty.latchCount() == 0U);
-    }
-}
-
-TEST_CASE("editor: unsettled-then-settled on ONE path latches exactly once (RT21)") {
-    // The real tick sequence: N+1 Idle, N+2 Imported, N+3.. the same target and the same state. A
-    // .blend adds Converting ticks in the middle, and every one of them is the SAME path.
-    ContextRouter router;
-    router.observeImportTarget("models/a.blend", false, true);  // setTarget's Idle frame
-    router.observeImportTarget("models/a.blend", true, true);   // Converting -- settled AND claimed
-    router.observeImportTarget("models/a.blend", true, true);   // still Converting
-    router.observeImportTarget("models/a.blend", true, true);   // Imported
-    CHECK(router.latchCount() == 1U);
-    CHECK((router.pending() == RouteSource::ImportableAsset));
-}
-
-TEST_CASE("editor: three sources in one tick resolve to EntitySelection, in EITHER order (RT22)") {
-    // D17: priority is a property of the enum, not of the call order. RT22 and RT23 are the pair that
-    // makes a reordering of EditorApp's three observe* calls a non-event.
-    SUBCASE("priority order") {
-        ContextRouter router;
-        router.observeImportTarget("models/a.gltf", true, true);
-        router.observeMaterialTarget("materials/brick.aeromat");
-        router.observeEntitySelection(1, true);
-        CHECK((router.pending() == RouteSource::EntitySelection));
-    }
-    SUBCASE("the REVERSE order gives the same winner") {
-        ContextRouter router;
-        router.observeEntitySelection(1, true);
-        router.observeMaterialTarget("materials/brick.aeromat");
-        router.observeImportTarget("models/a.gltf", true, true);
-        CHECK((router.pending() == RouteSource::EntitySelection));
-    }
-    SUBCASE("and so does an interleaved one") {
-        ContextRouter router;
-        router.observeMaterialTarget("materials/brick.aeromat");
-        router.observeEntitySelection(1, true);
-        router.observeImportTarget("models/a.gltf", true, true);
-        CHECK((router.pending() == RouteSource::EntitySelection));
-    }
-}
-
-TEST_CASE("editor: material beats importable in one tick, in either order (RT23)") {
-    SUBCASE("import first") {
-        ContextRouter router;
-        router.observeImportTarget("models/a.gltf", true, true);
-        CHECK((router.pending() == RouteSource::ImportableAsset));
-        router.observeMaterialTarget("materials/brick.aeromat");
-        CHECK((router.pending() == RouteSource::MaterialAsset));
-    }
-    SUBCASE("material first -- the import must NOT overwrite it") {
-        ContextRouter router;
-        router.observeMaterialTarget("materials/brick.aeromat");
-        CHECK((router.pending() == RouteSource::MaterialAsset));
-        router.observeImportTarget("models/a.gltf", true, true);
-        CHECK((router.pending() == RouteSource::MaterialAsset));  // latch()'s <= refuses the demotion
-    }
 }
 
 TEST_CASE("editor: OFF latches nothing, and re-enabling resurrects NOTHING the user did while off (RT24)") {
-    // THE CASE THE CODE-REVIEW ROUND REWROTE, because the version before it pinned a real defect while
-    // calling it correct. Gating the observe* EARLY RETURN on `enabled` leaves a STALE baseline behind,
-    // so the first observation after the preference comes back on compares against a value from before
-    // it went off, sees a "change", and raises a panel for an act minutes old -- a focus steal
-    // triggered by ticking a menu item. The contract is: while off, an observation is SEEN and
-    // FORGOTTEN. The BASELINE advances; only the LATCH is gated.
+    // While off, an observation is SEEN and FORGOTTEN: both baselines advance, only the latch is gated.
+    // A baseline left stale would make the first observation after re-enabling see an act minutes old.
     ContextRouter router;
-    router.observeEntitySelection(1, true);
+    router.observe(RouteObservation{.selectionRevision = 1, .selectionNonEmpty = true});
     REQUIRE((router.pending() == RouteSource::EntitySelection));
 
     router.setEnabled(false);
@@ -396,11 +254,21 @@ TEST_CASE("editor: OFF latches nothing, and re-enabling resurrects NOTHING the u
     CHECK((router.pending() == RouteSource::None));  // OFF DROPS a pending route immediately
     const std::size_t latchesWhenDisabled = router.latchCount();
 
-    // Three real acts, performed while the preference is off. None may latch...
-    router.observeEntitySelection(2, true);
-    router.observeMaterialTarget("materials/brick.aeromat");
-    router.observeImportTarget("models/a.gltf", true, true);
+    // Real acts, performed while the preference is off: an entity act, a material act, an import act.
+    router.observe(RouteObservation{.selectionRevision = 2, .selectionNonEmpty = true});
+    router.observe(RouteObservation{.selectionRevision = 2,
+                                    .selectionNonEmpty = true,
+                                    .assetActs = 1,
+                                    .assetSelection = "materials/brick.aeromat",
+                                    .materialTarget = "materials/brick.aeromat"});
+    router.observe(RouteObservation{.selectionRevision = 2,
+                                    .selectionNonEmpty = true,
+                                    .assetActs = 2,
+                                    .assetSelection = "models/a.gltf",
+                                    .importTarget = "models/a.gltf",
+                                    .importSettled = false});
     CHECK((router.pending() == RouteSource::None));
+    CHECK_FALSE(router.awaitingVerdict());  // no wait is created while off
     CHECK(router.latchCount() == latchesWhenDisabled);
 
     router.setEnabled(true);
@@ -408,75 +276,337 @@ TEST_CASE("editor: OFF latches nothing, and re-enabling resurrects NOTHING the u
     CHECK((router.pending() == RouteSource::None));  // nothing is resurrected by the switch itself
     CHECK(router.latchCount() == latchesWhenDisabled);
 
-    // ...AND THE HALF THE OLD CASE HAD BACKWARDS. Re-observing the SAME three values -- which is
-    // exactly what the reconcile block does on the very next tick, because nothing else changed -- is
-    // not a change against a baseline that ADVANCED while off, so it latches NOTHING. This is the
-    // assertion that goes red if the gate moves back into the early return.
-    router.observeEntitySelection(2, true);
-    router.observeMaterialTarget("materials/brick.aeromat");
-    router.observeImportTarget("models/a.gltf", true, true);
+    // The model's verdict lands AFTER the re-enable, with both counters unchanged since: no act, no wait.
+    const RouteObservation unchanged{.selectionRevision = 2,
+                                     .selectionNonEmpty = true,
+                                     .assetActs = 2,
+                                     .assetSelection = "models/a.gltf",
+                                     .importTarget = "models/a.gltf",
+                                     .importSettled = true,
+                                     .importClaimed = true};
+    router.observe(unchanged);
+    router.observe(unchanged);
     CHECK((router.pending() == RouteSource::None));
     CHECK(router.latchCount() == latchesWhenDisabled);
 
     SUBCASE("ANTI-VACUITY: a genuinely FRESH act after re-enabling does latch, on every arm") {
-        router.observeEntitySelection(3, true);  // revision 3 -- 2 was performed while off
+        router.observe(RouteObservation{.selectionRevision = 3, .selectionNonEmpty = true, .assetActs = 2});
         CHECK((router.pending() == RouteSource::EntitySelection));
         CHECK(router.latchCount() == latchesWhenDisabled + 1U);
         router.clearPending();
 
-        router.observeMaterialTarget("materials/stone.aeromat");  // a DIFFERENT material
+        router.observe(RouteObservation{.selectionRevision = 3,
+                                        .selectionNonEmpty = true,
+                                        .assetActs = 3,
+                                        .assetSelection = "materials/stone.aeromat",
+                                        .materialTarget = "materials/stone.aeromat"});
         CHECK((router.pending() == RouteSource::MaterialAsset));
         CHECK(router.latchCount() == latchesWhenDisabled + 2U);
         router.clearPending();
 
-        router.observeImportTarget("models/b.gltf", true, true);  // a DIFFERENT model
+        router.observe(RouteObservation{.selectionRevision = 3,
+                                        .selectionNonEmpty = true,
+                                        .assetActs = 4,
+                                        .assetSelection = "models/b.gltf",
+                                        .importTarget = "models/b.gltf",
+                                        .importSettled = true,
+                                        .importClaimed = true});
         CHECK((router.pending() == RouteSource::ImportableAsset));
         CHECK(router.latchCount() == latchesWhenDisabled + 3U);
-    }
-
-    SUBCASE("the import arm's UNSETTLED rule is independent of the preference and survives it") {
-        // D4 is about the SESSION's state machine, so `!settled` stays in the early return while
-        // `enabled` moved out of it. An unsettled observation made while OFF must still leave the
-        // baseline alone, or the settled tick that follows has nothing left to see.
-        ContextRouter fresh;
-        fresh.setEnabled(false);
-        fresh.observeImportTarget("models/c.gltf", /*settled=*/false, /*claimed=*/true);
-        fresh.setEnabled(true);
-        fresh.observeImportTarget("models/c.gltf", /*settled=*/true, /*claimed=*/true);
-        CHECK((fresh.pending() == RouteSource::ImportableAsset));
-        CHECK(fresh.latchCount() == 1U);
     }
 }
 
 TEST_CASE("editor: clearPending returns to None and leaves every baseline intact (RT25)") {
     ContextRouter router;
-    router.observeMaterialTarget("materials/brick.aeromat");
+    const RouteObservation brick{
+        .assetActs = 1, .assetSelection = "materials/brick.aeromat", .materialTarget = "materials/brick.aeromat"};
+    router.observe(brick);
     REQUIRE((router.pending() == RouteSource::MaterialAsset));
 
     router.clearPending();
     CHECK((router.pending() == RouteSource::None));
     CHECK(router.enabled());  // clearing a latch is not turning the feature off
 
-    // The BASELINE survived: the same value is not a change, so nothing re-latches next tick. This is
+    // The BASELINES survived: the same counters are not an act, so nothing re-latches next tick. This is
     // what keeps a raised panel from being raised again on every subsequent frame.
-    router.observeMaterialTarget("materials/brick.aeromat");
+    router.observe(brick);
     CHECK((router.pending() == RouteSource::None));
-    // ...and a real change still latches.
-    router.observeMaterialTarget("materials/stone.aeromat");
+    // ...and a real act still latches.
+    router.observe(RouteObservation{
+        .assetActs = 2, .assetSelection = "materials/stone.aeromat", .materialTarget = "materials/stone.aeromat"});
     CHECK((router.pending() == RouteSource::MaterialAsset));
 }
 
-TEST_CASE("editor: latchCount is a LIFETIME counter across clearPending (RT26)") {
+TEST_CASE("editor: latchCount is a LIFETIME counter across clearPending and setEnabled (RT26)") {
     ContextRouter router;
-    router.observeMaterialTarget("a.aeromat");
+    router.observe(RouteObservation{.assetActs = 1, .assetSelection = "a.aeromat", .materialTarget = "a.aeromat"});
     router.clearPending();
-    router.observeMaterialTarget("b.aeromat");
+    router.observe(RouteObservation{.assetActs = 2, .assetSelection = "b.aeromat", .materialTarget = "b.aeromat"});
     router.clearPending();
-    router.observeEntitySelection(1, true);
+    router.observe(RouteObservation{.selectionRevision = 1,
+                                    .selectionNonEmpty = true,
+                                    .assetActs = 2,
+                                    .assetSelection = "b.aeromat",
+                                    .materialTarget = "b.aeromat"});
     CHECK(router.latchCount() == 3U);
     CHECK((router.pending() == RouteSource::EntitySelection));
     router.clearPending();
     CHECK(router.latchCount() == 3U);  // clearing the slot never rewinds the count
+    router.setEnabled(false);
+    router.setEnabled(true);
+    CHECK(router.latchCount() == 3U);  // nor does the switch
+}
+
+TEST_CASE("editor: a re-click on the material already targeted latches MaterialAsset (task F.2.3, RT31)") {
+    // The selection and the target are unchanged from the previous tick: only the ACT counter moved.
+    ContextRouter router;
+    const RouteObservation first{
+        .assetActs = 1, .assetSelection = "materials/brick.aeromat", .materialTarget = "materials/brick.aeromat"};
+    router.observe(first);
+    CHECK((router.pending() == RouteSource::MaterialAsset));
+    CHECK(std::string_view(routedPanelId(router.pending())) == MATERIAL_ID);
+    router.clearPending();
+
+    RouteObservation again = first;
+    again.assetActs = 2;
+    router.observe(again);
+    CHECK((router.pending() == RouteSource::MaterialAsset));
+    CHECK(router.latchCount() == 2U);
+}
+
+TEST_CASE("editor: the material target changing with no act latches nothing (task F.2.3, RT32)") {
+    ContextRouter router;
+    router.observe(RouteObservation{.materialTarget = "materials/brick.aeromat"});
+    CHECK((router.pending() == RouteSource::None));
+    router.observe(RouteObservation{
+        .assetActs = 0, .assetSelection = "materials/stone.aeromat", .materialTarget = "materials/stone.aeromat"});
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.latchCount() == 0U);
+    // ANTI-VACUITY: the same observation with the act counter moved does latch.
+    router.observe(RouteObservation{
+        .assetActs = 1, .assetSelection = "materials/stone.aeromat", .materialTarget = "materials/stone.aeromat"});
+    CHECK((router.pending() == RouteSource::MaterialAsset));
+}
+
+TEST_CASE(
+    "editor: an act on a settled, claimed import target latches at once; unclaimed latches nothing "
+    "(task F.2.3, RT33)") {
+    ContextRouter router;
+    router.observe(RouteObservation{.assetActs = 1,
+                                    .assetSelection = "models/a.gltf",
+                                    .importTarget = "models/a.gltf",
+                                    .importSettled = true,
+                                    .importClaimed = true});
+    CHECK((router.pending() == RouteSource::ImportableAsset));
+    CHECK(std::string_view(routedPanelId(router.pending())) == IMPORT_DETAILS_ID);
+    CHECK_FALSE(router.awaitingVerdict());
+
+    ContextRouter unclaimed;
+    unclaimed.observe(RouteObservation{.assetActs = 1,
+                                       .assetSelection = "textures/a.png",
+                                       .importTarget = "textures/a.png",
+                                       .importSettled = true,
+                                       .importClaimed = false});
+    CHECK((unclaimed.pending() == RouteSource::None));
+    CHECK_FALSE(unclaimed.awaitingVerdict());
+    CHECK(unclaimed.latchCount() == 0U);
+}
+
+TEST_CASE("editor: an act on an unsettled import target waits, latches once on the verdict (task F.2.3, RT34)") {
+    ContextRouter router;
+    const RouteObservation idle{.assetActs = 1,
+                                .assetSelection = "models/a.blend",
+                                .importTarget = "models/a.blend",
+                                .importSettled = false,
+                                .importClaimed = true};
+    router.observe(idle);
+    CHECK((router.pending() == RouteSource::None));  // the wait is NOT a Hold
+    CHECK(router.awaitingVerdict());
+
+    RouteObservation settled = idle;
+    settled.importSettled = true;
+    router.observe(settled);
+    CHECK((router.pending() == RouteSource::ImportableAsset));
+    CHECK(router.latchCount() == 1U);
+    CHECK_FALSE(router.awaitingVerdict());
+    router.clearPending();
+
+    router.observe(settled);  // a further settled tick of the same path, no act
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.latchCount() == 1U);
+}
+
+TEST_CASE("editor: a waiting act that settles unclaimed latches nothing and stops waiting (task F.2.3, RT35)") {
+    ContextRouter router;
+    RouteObservation tick{.assetActs = 1,
+                          .assetSelection = "models/bad.gltf",
+                          .importTarget = "models/bad.gltf",
+                          .importSettled = false,
+                          .importClaimed = true};
+    router.observe(tick);
+    REQUIRE(router.awaitingVerdict());
+
+    tick.importSettled = true;
+    tick.importClaimed = false;
+    router.observe(tick);
+    CHECK((router.pending() == RouteSource::None));
+    CHECK_FALSE(router.awaitingVerdict());
+
+    // A later CLAIMED observation of the same path with no act does not resurrect the wait.
+    tick.importClaimed = true;
+    router.observe(tick);
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.latchCount() == 0U);
+}
+
+TEST_CASE("editor: an act that routes nowhere cancels a route held from an earlier tick (task F.2.3, RT36)") {
+    ContextRouter router;
+    router.observe(RouteObservation{.selectionRevision = 1, .selectionNonEmpty = true});
+    REQUIRE((router.pending() == RouteSource::EntitySelection));
+
+    // A texture click: settled, unclaimed, not the material target.
+    router.observe(RouteObservation{.selectionRevision = 1,
+                                    .selectionNonEmpty = true,
+                                    .assetActs = 1,
+                                    .assetSelection = "textures/a.png",
+                                    .importTarget = "textures/a.png",
+                                    .importSettled = true,
+                                    .importClaimed = false});
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.latchCount() == 1U);
+}
+
+TEST_CASE(
+    "editor: an entity act and an asset act in one observation route to the Inspector "
+    "(task F.2.3, RT37)") {
+    ContextRouter router;
+    router.observe(RouteObservation{.selectionRevision = 1,
+                                    .selectionNonEmpty = true,
+                                    .assetActs = 1,
+                                    .assetSelection = "models/a.gltf",
+                                    .importTarget = "models/a.gltf",
+                                    .importSettled = false,
+                                    .importClaimed = true});
+    CHECK((router.pending() == RouteSource::EntitySelection));
+    CHECK_FALSE(router.awaitingVerdict());
+    // The verdict that follows raises nothing more.
+    router.clearPending();
+    router.observe(RouteObservation{.selectionRevision = 1,
+                                    .selectionNonEmpty = true,
+                                    .assetActs = 1,
+                                    .assetSelection = "models/a.gltf",
+                                    .importTarget = "models/a.gltf",
+                                    .importSettled = true,
+                                    .importClaimed = true});
+    CHECK((router.pending() == RouteSource::None));
+}
+
+TEST_CASE("editor: a later asset act replaces an entity route pending from an earlier tick (task F.2.3, RT38)") {
+    ContextRouter router;
+    router.observe(RouteObservation{.selectionRevision = 1, .selectionNonEmpty = true});
+    REQUIRE((router.pending() == RouteSource::EntitySelection));
+    router.observe(RouteObservation{.selectionRevision = 1,
+                                    .selectionNonEmpty = true,
+                                    .assetActs = 1,
+                                    .assetSelection = "materials/brick.aeromat",
+                                    .materialTarget = "materials/brick.aeromat"});
+    CHECK((router.pending() == RouteSource::MaterialAsset));  // lower priority, but LATER
+    CHECK(router.latchCount() == 2U);
+}
+
+TEST_CASE("editor: a later entity act replaces a waiting asset act (task F.2.3, RT39)") {
+    ContextRouter router;
+    RouteObservation tick{.assetActs = 1,
+                          .assetSelection = "models/a.gltf",
+                          .importTarget = "models/a.gltf",
+                          .importSettled = false,
+                          .importClaimed = true};
+    router.observe(tick);
+    REQUIRE(router.awaitingVerdict());
+
+    // The entity act and the claimed verdict arrive in the same observation: the Inspector wins and the
+    // wait is gone, so the verdict raises nothing.
+    tick.selectionRevision = 1;
+    tick.selectionNonEmpty = true;
+    tick.importSettled = true;
+    router.observe(tick);
+    CHECK((router.pending() == RouteSource::EntitySelection));
+    CHECK_FALSE(router.awaitingVerdict());
+    router.clearPending();
+    router.observe(tick);
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.latchCount() == 1U);
+}
+
+TEST_CASE("editor: a waiting act ends when the selection leaves its path with no act (task F.2.3, RT40)") {
+    ContextRouter router;
+    RouteObservation tick{.assetActs = 1,
+                          .assetSelection = "models/a.gltf",
+                          .importTarget = "models/a.gltf",
+                          .importSettled = false,
+                          .importClaimed = true};
+    router.observe(tick);
+    REQUIRE(router.awaitingVerdict());
+
+    tick.assetSelection = "models/b.gltf";  // a rename carry, or a root change: no act
+    router.observe(tick);
+    CHECK_FALSE(router.awaitingVerdict());
+
+    tick.assetSelection = "models/a.gltf";
+    tick.importSettled = true;
+    router.observe(tick);
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.latchCount() == 0U);
+}
+
+TEST_CASE(
+    "editor: an asset act with an empty selection routes nowhere and clears a pending route "
+    "(task F.2.3, RT41)") {
+    ContextRouter router;
+    router.observe(RouteObservation{.selectionRevision = 1, .selectionNonEmpty = true});
+    REQUIRE((router.pending() == RouteSource::EntitySelection));
+    // "" equals an untargeted session's "": it must not read as a Material route.
+    router.observe(RouteObservation{.selectionRevision = 1, .selectionNonEmpty = true, .assetActs = 1});
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.latchCount() == 1U);
+    CHECK_FALSE(router.awaitingVerdict());
+}
+
+TEST_CASE("editor: an empty RouteObservation latches nothing; the types keep their shape (task F.2.3, RT42)") {
+    static_assert(std::is_aggregate_v<RouteObservation>);
+    static_assert(std::is_nothrow_move_constructible_v<ContextRouter>);
+    static_assert(std::is_nothrow_move_assignable_v<ContextRouter>);
+    ContextRouter router;
+    router.observe(RouteObservation{});
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.latchCount() == 0U);
+    CHECK_FALSE(router.awaitingVerdict());
+
+    // A router that is waiting moves with its wait.
+    router.observe(RouteObservation{.assetActs = 1,
+                                    .assetSelection = "models/a.gltf",
+                                    .importTarget = "models/a.gltf",
+                                    .importSettled = false,
+                                    .importClaimed = true});
+    REQUIRE(router.awaitingVerdict());
+    ContextRouter moved = std::move(router);
+    CHECK(moved.awaitingVerdict());
+    ContextRouter assigned;
+    assigned = std::move(moved);
+    CHECK(assigned.awaitingVerdict());
+}
+
+TEST_CASE("editor: an empty entity act does not cancel an asset act of the same tick (task F.2.3, RT43)") {
+    ContextRouter router;
+    router.observe(RouteObservation{.selectionRevision = 1,
+                                    .selectionNonEmpty = false,
+                                    .assetActs = 1,
+                                    .assetSelection = "models/a.gltf",
+                                    .importTarget = "models/a.gltf",
+                                    .importSettled = false,
+                                    .importClaimed = true});
+    CHECK((router.pending() == RouteSource::None));
+    CHECK(router.awaitingVerdict());
 }
 
 TEST_CASE("editor: the routing types' shape, priority values and noexcept contract (RT27)") {
@@ -511,7 +641,7 @@ TEST_CASE("editor: the routing types' shape, priority values and noexcept contra
     // A MOVED router carries its baselines and its count with it -- EditorApp is movable and
     // create() returns an optional, so this is the shape the app's own move relies on.
     ContextRouter source;
-    source.observeMaterialTarget("a.aeromat");
+    source.observe(RouteObservation{.assetActs = 1, .assetSelection = "a.aeromat", .materialTarget = "a.aeromat"});
     const ContextRouter moved = std::move(source);
     CHECK(moved.latchCount() == 1U);
     CHECK((moved.pending() == RouteSource::MaterialAsset));

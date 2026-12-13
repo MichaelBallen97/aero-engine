@@ -1439,20 +1439,23 @@ bool EditorApp::tick() {
         // 3.1.5's drop drain, and now the context router. EXTEND, NEVER TWIN: 3.1.4's seed S15
         // reddened TWELVE tier-0 cases by skipping ONE statement in here.
         //
-        // LAST, after every session it reads, so each observation sees THIS tick's settled answer --
-        // MaterialSession::reconcile above is synchronous, so targetPath() is current the moment it
-        // returns. The three calls are ORDER-INDEPENDENT by construction (RouteSource's numeric order
-        // is the priority, applied inside latch()); they are written in priority order for reading
-        // only, and RT22/RT23 drive both orders and assert the same winner.
-        //
-        // NOTHING HERE PREDICTS. The material arm asks MaterialSession's own sticky retarget; the
-        // import arm reads the SessionState the session itself wrote, and deliberately does nothing at
-        // all on the Idle tick that setTarget leaves behind (model_import_session.cpp:88) -- which is
-        // why a browser click takes two ticks to raise Import Details and zero duplicated predicates.
-        contextRouter.observeEntitySelection(sceneSelection.revision(), !sceneSelection.empty());
-        contextRouter.observeMaterialTarget(materialSession.targetPath());
-        contextRouter.observeImportTarget(importSession.target(), importSession.state() != SessionState::Idle,
-                                          importSession.state() != SessionState::NotImportable);
+        // task F.2.3: ONE observation, LAST, after every session it reads, so it sees THIS tick's settled
+        // answer -- MaterialSession::reconcile above is synchronous, so targetPath() is current. A route
+        // follows an ACT (the scene selection's revision, the Assets panel's SelectEntry counter), never a
+        // change of target: a click on what is already selected raises its panel again. The router reads
+        // the sessions' own verdicts and predicts nothing. A browser click on a model that retargets the
+        // import session waits one tick for the verdict (setTarget leaves Idle, service() classifies in
+        // the post-draw slot); a re-click finds the session already settled and routes in the act's tick.
+        contextRouter.observe({.selectionRevision = sceneSelection.revision(),
+                               .selectionNonEmpty = !sceneSelection.empty(),
+                               .assetActs = assetBrowserPanel != nullptr ? assetBrowserPanel->selectActCount() : 0U,
+                               .assetSelection = assetBrowserPanel != nullptr
+                                                     ? std::string_view(assetBrowserPanel->selection())
+                                                     : std::string_view(),
+                               .materialTarget = materialSession.targetPath(),
+                               .importTarget = importSession.target(),
+                               .importSettled = importSession.state() != SessionState::Idle,
+                               .importClaimed = importSession.state() != SessionState::NotImportable});
     }
     if (window != nullptr) {
         std::string title = session.windowTitle(!commandStack.isClean(), project.name());
@@ -2228,6 +2231,10 @@ void EditorApp::setFocusRoutingEnabled(bool on) noexcept {
 bool EditorApp::focusRoutingEnabled() const noexcept { return contextRouter.enabled(); }
 
 int EditorApp::pendingFocusRoute() const noexcept { return static_cast<int>(contextRouter.pending()); }
+
+std::uint64_t EditorApp::assetSelectActCount() const noexcept {
+    return assetBrowserPanel != nullptr ? assetBrowserPanel->selectActCount() : 0U;
+}
 
 std::string_view EditorApp::lastRoutedPanelId() const noexcept { return lastRoutedPanel; }
 

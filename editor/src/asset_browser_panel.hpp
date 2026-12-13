@@ -95,6 +95,13 @@ public:
     // member stays `selectedEntry`. onDraw, the five draw phases and every existing test are untouched.
     [[nodiscard]] const std::string& selection() const noexcept { return selectedEntry; }
 
+    // task F.2.3: how many SelectEntry actions this panel has applied -- a tile, a list row, a search hit,
+    // requestSelectEntry and the follow-up selection of a rename, a move, New Folder, New Material and Save
+    // as Prefab. The context router reads it as the browser's ACT counter: a click on what is already
+    // selected moves it with selection() unchanged. Bumped by the SelectEntry arm alone -- not by
+    // RevealPath, OpenContextMenu, a navigation or setRoot -- and never reset.
+    [[nodiscard]] std::uint64_t selectActCount() const noexcept { return selectActs; }
+
     // task 3.1.1 -- the reconcile block's other half (D12). A non-owning, NEVER-owning pointer: this
     // panel does not scan disk (D7 stays true), EditorApp does, in tick(), outside the draw walk.
     // NEVER a reference (D13): EditorApp is movable and create() returns std::optional<EditorApp>, so
@@ -475,8 +482,9 @@ private:
     [[nodiscard]] std::optional<ThumbnailKey> thumbnailKeyFor(const FileEntry& entry, const std::string& rel) const;
 
     std::string rootUtf8;
-    std::string currentDir;     // relative; "" == the root
-    std::string selectedEntry;  // relative; "" == nothing selected
+    std::string currentDir;        // relative; "" == the root
+    std::string selectedEntry;     // relative; "" == nothing selected
+    std::uint64_t selectActs = 0;  // task F.2.3: SelectEntry actions applied; the distinct name selectActCount() needs
     std::set<std::string> openDirs;
     std::unordered_map<std::string, DirectoryListing> cache;
     std::vector<TreeRow> visibleRows;  // rebuilt ONLY when treeDirty; capacity reused (D15)

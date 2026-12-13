@@ -1859,6 +1859,7 @@ void AssetBrowserPanel::applyPending() {
             break;
         case ActionKind::SelectEntry:
             selectedEntry = action.path;
+            ++selectActs;
             break;
         case ActionKind::Refresh:
             cache.clear();           // 3.1.4's watcher seam: `cache.clear(); treeDirty = true;` IS the whole

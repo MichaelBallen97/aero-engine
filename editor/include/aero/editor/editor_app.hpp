@@ -788,6 +788,8 @@ public:
     void setFocusRoutingEnabled(bool on) noexcept;  // also marks the preference file dirty
     [[nodiscard]] bool focusRoutingEnabled() const noexcept;
     [[nodiscard]] int pendingFocusRoute() const noexcept;  // static_cast<int>(RouteSource)
+    // task F.2.3: the Assets panel's SelectEntry count, the router's asset-act counter. 0 with no panel.
+    [[nodiscard]] std::uint64_t assetSelectActCount() const noexcept;
     // "" until the first Apply. The id of the panel the LAST applied route raised -- a string_view
     // into a member, so a caller holding it across a tick is holding a live reference to a value that
     // can be reassigned; compare it, do not store it.
