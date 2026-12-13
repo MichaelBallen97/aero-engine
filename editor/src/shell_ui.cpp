@@ -1024,7 +1024,8 @@ void drawShellUi(PanelRegistry& panels, PanelContext& context, ShellUiState& sta
                     break;
             }
             if (queueRaisedTab) {
-                ImGui::TabBarQueueFocus(node->TabBar, tab);  // `tab` non-null implies `node` and its TabBar are
+                // A non-null `tab` implies that `node` and its TabBar are non-null too.
+                ImGui::TabBarQueueFocus(node->TabBar, tab);
             }
         }
     }
