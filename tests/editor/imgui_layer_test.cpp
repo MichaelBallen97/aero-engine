@@ -40756,3 +40756,36 @@ TEST_CASE("editor: an item with nothing staged is not sent to the trash (task F.
         rig.app.reset();
     }
 }
+
+TEST_CASE("editor: a second drag over the panel while a copy runs is told so, and no outline promises it "
+          "(task F.3.1, I523)") {
+    // THE MISTAKE: the hover verdict ignoring a running copy, so the tooltip promises a copy the commit then refuses.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i523")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+
+    app.setFileDropHeldForTest(true);
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "models", paths);
+    REQUIRE(app.fileDropBusy());
+
+    const engine::Vec2 at = hoverFolder(rig, "");  // a second drag, over the folder shown
+    CHECK(chrome.fileDropTooltip == "Cannot drop here: a previous drop is still copying");
+    CHECK_FALSE(chrome.fileDropOutline.drawn);
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);  // the second drag leaves
+    REQUIRE(app.tick());
+
+    app.releaseFileDropForTest();
+    REQUIRE(settleDrop(app).idle);
+    CHECK(dropReadBytes(landAssets(rig, "models/a.png")) == "a-bytes");
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
