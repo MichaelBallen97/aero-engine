@@ -15,7 +15,16 @@
 namespace engine::editor {
 
 void FileDropSession::feed(const platform::Event& event, std::string_view droppedText, bool systemButtonHeld) {
-    // (1) A finished session ignores everything until the tick's post-draw step resets it.
+    // (1) A drop event proves the drag is live, so a session a mouse event ended resumes at one, with its items and
+    // pointer: a backend may report the button up just before a drop's events in one batch. An end by DropComplete
+    // stays final, and a drop is never resumed.
+    const bool provesDrag =
+        event.type == platform::EventType::DropPosition || event.type == platform::EventType::DropFile ||
+        event.type == platform::EventType::DropText || event.type == platform::EventType::DropComplete;
+    if (phaseValue == FileDropPhase::Abandoned && !completed && provesDrag) {
+        phaseValue = FileDropPhase::Dragging;
+    }
+    // (2) A finished session ignores everything until the tick's post-draw step resets it.
     if (phaseValue == FileDropPhase::Dropped || phaseValue == FileDropPhase::Abandoned) {
         return;
     }

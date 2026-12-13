@@ -28,6 +28,8 @@ public:
     // The pump's events, in order. `droppedText` is Context::droppedText() for the same event: the path of a
     // DropFile, the text of a DropText, and unused for every other type. `systemButtonHeld` is the system's answer
     // for a mouse event that meets a live drag (ask `needsSystemButton` first); it is read for no other event.
+    // A drop event after a mouse-event end, before `reset()`, resumes the session with its items and pointer; an end
+    // by DropComplete is final until `reset()`.
     void feed(const platform::Event& event, std::string_view droppedText, bool systemButtonHeld);
     // True when feeding an event of this type needs the system's button: a mouse motion or button while Dragging.
     [[nodiscard]] bool needsSystemButton(platform::EventType type) const noexcept;

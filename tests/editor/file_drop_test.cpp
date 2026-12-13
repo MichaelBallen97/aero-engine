@@ -1,6 +1,6 @@
 // Aero Engine — the file-drop session, its verdict and its words (task F.3.1, DF1-DF10) and the copy job's names, lock,
-// classification and worker (DF11-DF27, DF28 and DF31 for the button rule). Tier 0: aero_editor_shell_test, no ImGui,
-// no GPU, no window; the copy cases do bounded disk I/O under a scratch directory.
+// classification and worker (DF11-DF27; DF28 and DF31 for the button rule, DF29 and DF30 for the resume). Tier 0:
+// aero_editor_shell_test, no ImGui, no GPU, no window; the copy cases do bounded disk I/O under a scratch directory.
 #include <aero/editor/file_drop.hpp>
 #include <aero/editor/project_files.hpp>
 #include <aero/editor/text_file.hpp>
@@ -1044,4 +1044,82 @@ TEST_CASE(
     CHECK(feedLines == 1U);
     CHECK(askLines == 1U);
     CHECK(handleBegin < firstSwitch);
+}
+
+// ================================================================================================
+// A drop event resumes a drag that a mouse event ended (DF29, DF30)
+// ================================================================================================
+
+TEST_CASE("file drop: a drop event after a mouse end resumes the drag with its items and pointer (task F.3.1, DF29)") {
+    // THE MISTAKE: a resume that starts the session over (the file fed before the end is lost, or the pointer
+    // reset), or one set off by a mouse event or a BEGIN.
+    ed::FileDropSession first;
+    first.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
+    first.feed(mouseEvent(pf::EventType::MouseButtonUp), {}, false);
+    CHECK(first.phase() == ed::FileDropPhase::Abandoned);
+    first.feed(dropEvent(pf::EventType::DropPosition, 2.0F, 2.0F), {}, false);
+    CHECK(first.phase() == ed::FileDropPhase::Dragging);
+    CHECK(first.pointerX() == 2.0F);
+    CHECK(first.pointerY() == 2.0F);
+    feedFile(first, "/tmp/b.png", 2.0F, 2.0F);
+    first.feed(dropEvent(pf::EventType::DropComplete, 2.0F, 2.0F), {}, false);
+    CHECK(first.phase() == ed::FileDropPhase::Dropped);
+    CHECK(first.endedByComplete());
+    REQUIRE(first.files().size() == 1U);
+    CHECK(first.files()[0] == "/tmp/b.png");
+
+    ed::FileDropSession second;
+    second.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
+    feedFile(second, "/tmp/a.png", 1.0F, 1.0F);
+    second.feed(mouseEvent(pf::EventType::MouseMoved), {}, false);
+    CHECK(second.phase() == ed::FileDropPhase::Abandoned);
+    feedFile(second, "/tmp/b.png", 1.0F, 1.0F);
+    CHECK(second.phase() == ed::FileDropPhase::Dragging);
+    second.feed(dropEvent(pf::EventType::DropComplete, 1.0F, 1.0F), {}, false);
+    CHECK(second.phase() == ed::FileDropPhase::Dropped);
+    REQUIRE(second.files().size() == 2U);
+    CHECK(second.files()[0] == "/tmp/a.png");
+    CHECK(second.files()[1] == "/tmp/b.png");
+
+    ed::FileDropSession third;
+    third.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
+    third.feed(mouseEvent(pf::EventType::MouseMoved), {}, false);
+    REQUIRE(third.phase() == ed::FileDropPhase::Abandoned);
+    third.feed(mouseEvent(pf::EventType::MouseMoved), {}, true);
+    CHECK(third.phase() == ed::FileDropPhase::Abandoned);
+    third.feed(dropEvent(pf::EventType::DropBegin, 0.0F, 0.0F), {}, false);
+    CHECK(third.phase() == ed::FileDropPhase::Abandoned);
+    third.feed(dropEvent(pf::EventType::DropText, 1.0F, 1.0F), "some words", false);
+    CHECK(third.phase() == ed::FileDropPhase::Dragging);
+    CHECK(third.textItems() == 1U);
+}
+
+TEST_CASE("file drop: an end by COMPLETE is final until the reset, whatever follows (task F.3.1, DF30)") {
+    // THE MISTAKE: the resume keyed on the Abandoned phase alone, so a leave's COMPLETE is undone by a drop event
+    // later in the same tick and the leave's "mouse left" is never fed.
+    ed::FileDropSession session;
+    session.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
+    session.feed(dropEvent(pf::EventType::DropComplete, 1.0F, 1.0F), {}, false);
+    REQUIRE(session.phase() == ed::FileDropPhase::Abandoned);
+    REQUIRE(session.endedByComplete());
+
+    session.feed(dropEvent(pf::EventType::DropPosition, 5.0F, 5.0F), {}, false);
+    feedFile(session, "/tmp/a.png", 5.0F, 5.0F);
+    session.feed(dropEvent(pf::EventType::DropComplete, 5.0F, 5.0F), {}, false);
+    CHECK(session.phase() == ed::FileDropPhase::Abandoned);
+    CHECK(session.endedByComplete());
+    CHECK(session.files().empty());
+    CHECK(session.pointerX() == 1.0F);
+    CHECK(session.pointerY() == 1.0F);
+
+    ed::FileDropSession dropped;
+    dropped.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
+    feedFile(dropped, "/tmp/a.png", 1.0F, 1.0F);
+    dropped.feed(dropEvent(pf::EventType::DropComplete, 1.0F, 1.0F), {}, false);
+    REQUIRE(dropped.phase() == ed::FileDropPhase::Dropped);
+    dropped.feed(dropEvent(pf::EventType::DropPosition, 7.0F, 7.0F), {}, false);
+    feedFile(dropped, "/tmp/late.png", 7.0F, 7.0F);
+    CHECK(dropped.phase() == ed::FileDropPhase::Dropped);
+    CHECK(dropped.files().size() == 1U);
+    CHECK(dropped.pointerX() == 1.0F);
 }

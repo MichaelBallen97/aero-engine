@@ -40854,6 +40854,19 @@ void pushMouseMotion(SDL_WindowID windowId, float x, float y, float xrel) {
     REQUIRE(SDL_PushEvent(&e));
 }
 
+void pushMouseButton(SDL_WindowID windowId, bool down, float x, float y) {
+    SDL_Event e{};
+    e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    e.button.windowID = windowId;
+    e.button.which = 1;
+    e.button.button = SDL_BUTTON_LEFT;
+    e.button.down = down;
+    e.button.clicks = 1;
+    e.button.x = x;
+    e.button.y = y;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
 void pushWindowEvent(SDL_EventType type, SDL_WindowID windowId) {
     SDL_Event e{};
     e.type = type;
@@ -40966,6 +40979,40 @@ TEST_CASE("editor: a mouse event with no button held ends the drag and leaves no
     CHECK_FALSE(chrome.fileDropOutline.drawn);
     CHECK(chrome.fileDropTooltip.empty());
     CHECK(log.lines() == 0U);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a button-up that precedes the drop's events in one tick still lands the drop (task F.3.1, I527)") {
+    // THE MISTAKE: a session a mouse event ended ignoring the drop events behind it in the same tick: nothing is
+    // copied and nothing is logged. This is the Windows OLE order if a button-up precedes the drop, and X11's
+    // accepted drop if its ungrab shares the batch.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i527")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    app.setSystemMouseButtonForTest(false);
+    const LandLogCapture log;
+    const engine::Vec2 at = hoverFolder(rig, "models");
+
+    const std::string path = source + "/a.png";
+    pushMouseButton(rig.windowId, false, at.x, at.y);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    pushDropEvent(SDL_EVENT_DROP_FILE, rig.windowId, at.x, at.y, path.c_str());
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    REQUIRE(settleDrop(app).idle);
+
+    CHECK(dropReadBytes(landAssets(rig, "models/a.png")) == "a-bytes");
+    CHECK(log.at(engine::LogLevel::Info, "drop: ").size() == 1U);
+    CHECK(log.at(engine::LogLevel::Warn, "drop: ").empty());
+    CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
 
     app.requestQuit();
     CHECK(app.tick() == false);
