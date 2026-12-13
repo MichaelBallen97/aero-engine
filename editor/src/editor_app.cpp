@@ -793,10 +793,15 @@ void EditorApp::restoreAfterPlay() {
     }
 }
 
+bool EditorApp::systemMouseButtonHeld() const {
+    return systemMouseButtonForTest.has_value() ? *systemMouseButtonForTest : ctx->systemMouseButtonHeld();
+}
+
 void EditorApp::handleEvent(const platform::Event& ev) {
     // task F.3.1: the drag in from the file manager. Folded first, so the session already knows this event when the
-    // switch below reads it.
-    fileDropSession.feed(ev, ctx->droppedText());
+    // switch below reads it; the system's button is read only for a mouse event that meets a live drag.
+    const bool buttonHeld = fileDropSession.needsSystemButton(ev.type) && systemMouseButtonHeld();
+    fileDropSession.feed(ev, ctx->droppedText(), buttonHeld);
     if (windowTracker.has_value()) {
         // task F.2.1: polled and injected events both pass through here. Only windowPrefsWriteDue decides a write.
         windowTracker->observe(ev);
@@ -839,7 +844,7 @@ void EditorApp::handleEvent(const platform::Event& ev) {
     }
     if (fileDropSession.phase() == FileDropPhase::Abandoned) {
         // A leave or a cancel (COMPLETE with nothing) feeds ImGui "the mouse left" so no hover lingers; a mouse event
-        // ends it without one (the mouse is back and ImGui reads it itself).
+        // with no button held ends it without one (the mouse is back and ImGui reads it itself).
         layer.releaseDragPointer(fileDropSession.endedByComplete());
     }
     // task 4.7.1 (D5): the last statement. A focus change re-decides game focus first (a loss releases what the game

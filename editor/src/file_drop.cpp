@@ -14,7 +14,7 @@
 
 namespace engine::editor {
 
-void FileDropSession::feed(const platform::Event& event, std::string_view droppedText) {
+void FileDropSession::feed(const platform::Event& event, std::string_view droppedText, bool systemButtonHeld) {
     // (1) A finished session ignores everything until the tick's post-draw step resets it.
     if (phaseValue == FileDropPhase::Dropped || phaseValue == FileDropPhase::Abandoned) {
         return;
@@ -35,8 +35,9 @@ void FileDropSession::feed(const platform::Event& event, std::string_view droppe
         case platform::EventType::MouseMoved:
         case platform::EventType::MouseButtonDown:
         case platform::EventType::MouseButtonUp:
-            // X11's refused drop sends no COMPLETE; Cocoa sends no mouse event during a drag.
-            if (phaseValue == FileDropPhase::Dragging) {
+            // A drag in progress is a button held: Cocoa's activation motions arrive held and leave the drag live,
+            // X11's refused drop sends no COMPLETE and its first mouse event arrives with the button up.
+            if (phaseValue == FileDropPhase::Dragging && !systemButtonHeld) {
                 phaseValue = FileDropPhase::Abandoned;
                 completed = false;
             }
@@ -74,6 +75,14 @@ void FileDropSession::feed(const platform::Event& event, std::string_view droppe
         phaseValue = (!paths.empty() || textCount != 0U) ? FileDropPhase::Dropped : FileDropPhase::Abandoned;
         completed = true;
     }
+}
+
+bool FileDropSession::needsSystemButton(platform::EventType type) const noexcept {
+    if (phaseValue != FileDropPhase::Dragging) {
+        return false;
+    }
+    return type == platform::EventType::MouseMoved || type == platform::EventType::MouseButtonDown ||
+           type == platform::EventType::MouseButtonUp;
 }
 
 void FileDropSession::reset() noexcept {

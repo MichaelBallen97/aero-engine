@@ -1,6 +1,6 @@
 // Aero Engine — the file-drop session, its verdict and its words (task F.3.1, DF1-DF10) and the copy job's names, lock,
-// classification and worker (DF11-DF27). Tier 0: aero_editor_shell_test, no ImGui, no GPU, no window; the copy cases do
-// bounded disk I/O under a scratch directory.
+// classification and worker (DF11-DF27, DF28 and DF31 for the button rule). Tier 0: aero_editor_shell_test, no ImGui,
+// no GPU, no window; the copy cases do bounded disk I/O under a scratch directory.
 #include <aero/editor/file_drop.hpp>
 #include <aero/editor/project_files.hpp>
 #include <aero/editor/text_file.hpp>
@@ -49,7 +49,7 @@ namespace {
 }
 
 void feedFile(ed::FileDropSession& session, std::string_view path, float x = 1.0F, float y = 2.0F) {
-    session.feed(dropEvent(pf::EventType::DropFile, x, y), path);
+    session.feed(dropEvent(pf::EventType::DropFile, x, y), path, false);
 }
 
 // The comment-stripped lines of a source file under editor/src -- the editorSourceCodeLines rule
@@ -78,11 +78,11 @@ TEST_CASE("file drop: POSITION, two FILEs and COMPLETE with no BEGIN make a drop
     // THE MISTAKE: a session that waits for a BEGIN the Windows fallback never sends.
     ed::FileDropSession session;
     CHECK(session.phase() == ed::FileDropPhase::Idle);
-    session.feed(dropEvent(pf::EventType::DropPosition, 10.0F, 20.0F), {});
+    session.feed(dropEvent(pf::EventType::DropPosition, 10.0F, 20.0F), {}, false);
     CHECK(session.phase() == ed::FileDropPhase::Dragging);
     feedFile(session, "/tmp/a.glb");
     feedFile(session, "/tmp/b.png");
-    session.feed(dropEvent(pf::EventType::DropComplete, 30.0F, 40.0F), {});
+    session.feed(dropEvent(pf::EventType::DropComplete, 30.0F, 40.0F), {}, false);
     CHECK(session.phase() == ed::FileDropPhase::Dropped);
     CHECK(session.endedByComplete());
     REQUIRE(session.files().size() == 2U);
@@ -96,10 +96,10 @@ TEST_CASE("file drop: POSITION, two FILEs and COMPLETE with no BEGIN make a drop
 TEST_CASE("file drop: a BEGIN alone is no position, a POSITION is (task F.3.1, DF2)") {
     // THE MISTAKE: BEGIN's (0, 0) fed as a position -- a hover on the top-left panel.
     ed::FileDropSession session;
-    session.feed(dropEvent(pf::EventType::DropBegin, 0.0F, 0.0F), {});
+    session.feed(dropEvent(pf::EventType::DropBegin, 0.0F, 0.0F), {}, false);
     CHECK(session.phase() == ed::FileDropPhase::Dragging);
     CHECK_FALSE(session.hasPointer());
-    session.feed(dropEvent(pf::EventType::DropPosition, 5.0F, 6.0F), {});
+    session.feed(dropEvent(pf::EventType::DropPosition, 5.0F, 6.0F), {}, false);
     CHECK(session.hasPointer());
     CHECK(session.pointerX() == 5.0F);
     CHECK(session.pointerY() == 6.0F);
@@ -108,9 +108,9 @@ TEST_CASE("file drop: a BEGIN alone is no position, a POSITION is (task F.3.1, D
 TEST_CASE("file drop: a COMPLETE with nothing dropped is an abandoned drag (task F.3.1, DF3)") {
     // THE MISTAKE: a leave read as an empty drop, so it logs a refusal.
     ed::FileDropSession session;
-    session.feed(dropEvent(pf::EventType::DropBegin, 0.0F, 0.0F), {});
-    session.feed(dropEvent(pf::EventType::DropPosition, 5.0F, 6.0F), {});
-    session.feed(dropEvent(pf::EventType::DropComplete, 7.0F, 8.0F), {});
+    session.feed(dropEvent(pf::EventType::DropBegin, 0.0F, 0.0F), {}, false);
+    session.feed(dropEvent(pf::EventType::DropPosition, 5.0F, 6.0F), {}, false);
+    session.feed(dropEvent(pf::EventType::DropComplete, 7.0F, 8.0F), {}, false);
     CHECK(session.phase() == ed::FileDropPhase::Abandoned);
     CHECK(session.endedByComplete());
     CHECK(session.files().empty());
@@ -120,42 +120,42 @@ TEST_CASE("file drop: a COMPLETE with nothing dropped is an abandoned drag (task
 TEST_CASE("file drop: text is counted, never kept as a path (task F.3.1, DF4)") {
     // THE MISTAKE: a text-only drop dropped silently (rule 4 owes a WARN), or text kept as a path.
     ed::FileDropSession textOnly;
-    textOnly.feed(dropEvent(pf::EventType::DropText, 1.0F, 1.0F), "some words");
-    textOnly.feed(dropEvent(pf::EventType::DropComplete, 1.0F, 1.0F), {});
+    textOnly.feed(dropEvent(pf::EventType::DropText, 1.0F, 1.0F), "some words", false);
+    textOnly.feed(dropEvent(pf::EventType::DropComplete, 1.0F, 1.0F), {}, false);
     CHECK(textOnly.phase() == ed::FileDropPhase::Dropped);
     CHECK(textOnly.files().empty());
     CHECK(textOnly.textItems() == 1U);
 
     ed::FileDropSession both;
-    both.feed(dropEvent(pf::EventType::DropText, 1.0F, 1.0F), "some words");
+    both.feed(dropEvent(pf::EventType::DropText, 1.0F, 1.0F), "some words", false);
     feedFile(both, "/tmp/a.glb");
-    both.feed(dropEvent(pf::EventType::DropComplete, 1.0F, 1.0F), {});
+    both.feed(dropEvent(pf::EventType::DropComplete, 1.0F, 1.0F), {}, false);
     CHECK(both.phase() == ed::FileDropPhase::Dropped);
     CHECK(both.files().size() == 1U);
     CHECK(both.textItems() == 1U);
 }
 
-TEST_CASE("file drop: a mouse event ends a live drag as abandoned (task F.3.1, DF5)") {
+TEST_CASE("file drop: a mouse event with no button held ends a live drag as abandoned (task F.3.1, DF5)") {
     // THE MISTAKE: X11's refused drop leaving a session live forever.
     ed::FileDropSession moved;
-    moved.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {});
-    moved.feed(mouseEvent(pf::EventType::MouseMoved), {});
+    moved.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
+    moved.feed(mouseEvent(pf::EventType::MouseMoved), {}, false);
     CHECK(moved.phase() == ed::FileDropPhase::Abandoned);
     CHECK_FALSE(moved.endedByComplete());
 
     ed::FileDropSession pressed;
-    pressed.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {});
-    pressed.feed(mouseEvent(pf::EventType::MouseButtonDown), {});
+    pressed.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
+    pressed.feed(mouseEvent(pf::EventType::MouseButtonDown), {}, false);
     CHECK(pressed.phase() == ed::FileDropPhase::Abandoned);
 
     ed::FileDropSession released;
-    released.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {});
-    released.feed(mouseEvent(pf::EventType::MouseButtonUp), {});
+    released.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
+    released.feed(mouseEvent(pf::EventType::MouseButtonUp), {}, false);
     CHECK(released.phase() == ed::FileDropPhase::Abandoned);
 
     moved.reset();
     CHECK(moved.phase() == ed::FileDropPhase::Idle);
-    moved.feed(dropEvent(pf::EventType::DropPosition, 2.0F, 3.0F), {});
+    moved.feed(dropEvent(pf::EventType::DropPosition, 2.0F, 3.0F), {}, false);
     CHECK(moved.phase() == ed::FileDropPhase::Dragging);
     CHECK(moved.files().empty());
     CHECK(moved.pointerX() == 2.0F);
@@ -164,20 +164,20 @@ TEST_CASE("file drop: a mouse event ends a live drag as abandoned (task F.3.1, D
 TEST_CASE("file drop: an empty path adds nothing, a finished session ignores more, reset clears (task F.3.1, DF6)") {
     // THE MISTAKE: a second drag merged into an undrained one.
     ed::FileDropSession session;
-    session.feed(mouseEvent(pf::EventType::MouseMoved), {});  // Idle: nothing changes
+    session.feed(mouseEvent(pf::EventType::MouseMoved), {}, false);  // Idle: nothing changes
     CHECK(session.phase() == ed::FileDropPhase::Idle);
     CHECK_FALSE(session.hasPointer());
 
-    session.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {});
+    session.feed(dropEvent(pf::EventType::DropPosition, 1.0F, 1.0F), {}, false);
     feedFile(session, "");
     CHECK(session.files().empty());
     feedFile(session, "/tmp/a.glb", 4.0F, 5.0F);
-    session.feed(dropEvent(pf::EventType::DropComplete, 4.0F, 5.0F), {});
+    session.feed(dropEvent(pf::EventType::DropComplete, 4.0F, 5.0F), {}, false);
     REQUIRE(session.phase() == ed::FileDropPhase::Dropped);
 
     feedFile(session, "/tmp/late.glb", 9.0F, 9.0F);
-    session.feed(dropEvent(pf::EventType::DropPosition, 9.0F, 9.0F), {});
-    session.feed(mouseEvent(pf::EventType::MouseMoved), {});
+    session.feed(dropEvent(pf::EventType::DropPosition, 9.0F, 9.0F), {}, false);
+    session.feed(mouseEvent(pf::EventType::MouseMoved), {}, false);
     CHECK(session.phase() == ed::FileDropPhase::Dropped);
     CHECK(session.files().size() == 1U);
     CHECK(session.pointerX() == 4.0F);
@@ -972,4 +972,76 @@ TEST_CASE("file drop: a stop that arrives between a folder's entries ends the wa
         CHECK(stagedEntries < ENTRIES);  // the walk ended early; the main thread trashes what it left
     }
     CHECK(stoppedMidWalk);
+}
+
+// ================================================================================================
+// A mouse event ends a drag only while no button is held (DF28, DF31)
+// ================================================================================================
+
+TEST_CASE("file drop: a mouse event ends a live drag only when the system holds no button (task F.3.1, DF28)") {
+    // THE MISTAKE: the answer ignored (the old rule: macOS's activation motion, sent with the button held, ended the
+    // drag), or read for a motion only, so a button event still ends a held drag.
+    for (const pf::EventType type :
+         {pf::EventType::MouseMoved, pf::EventType::MouseButtonDown, pf::EventType::MouseButtonUp}) {
+        ed::FileDropSession session;
+        session.feed(dropEvent(pf::EventType::DropPosition, 3.0F, 4.0F), {}, false);
+        CHECK(session.needsSystemButton(type));
+        session.feed(mouseEvent(type), {}, true);
+        CHECK(session.phase() == ed::FileDropPhase::Dragging);
+        CHECK(session.pointerX() == 3.0F);
+        CHECK(session.pointerY() == 4.0F);
+        session.feed(mouseEvent(type), {}, false);
+        CHECK(session.phase() == ed::FileDropPhase::Abandoned);
+        CHECK_FALSE(session.endedByComplete());
+        CHECK_FALSE(session.needsSystemButton(type));
+    }
+    const ed::FileDropSession fresh;
+    CHECK_FALSE(fresh.needsSystemButton(pf::EventType::MouseMoved));
+    ed::FileDropSession dragging;
+    dragging.feed(dropEvent(pf::EventType::DropPosition, 3.0F, 4.0F), {}, false);
+    for (const pf::EventType type : {pf::EventType::DropPosition, pf::EventType::WindowFocusGained,
+                                     pf::EventType::KeyDown, pf::EventType::MouseWheel}) {
+        CHECK_FALSE(dragging.needsSystemButton(type));
+    }
+}
+
+TEST_CASE(
+    "file drop: the app asks the platform for the button once, for a mouse event that meets a drag (task F.3.1, "
+    "DF31)") {
+    // THE MISTAKE: handleEvent feeding a constant. `false` brings the activation failure back, `true` keeps X11's
+    // refused drop live; every GPU case that holds the button replaces the platform's answer, so only this text sees
+    // the call.
+    const std::vector<std::string> code = sourceCodeLines(AERO_EDITOR_SRC_DIR "/editor_app.cpp");
+    REQUIRE(code.size() > 100U);
+    std::size_t platformCalls = 0;
+    std::size_t feedLines = 0;
+    std::size_t askLines = 0;
+    std::size_t handleBegin = code.size();
+    std::size_t firstSwitch = code.size();
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        const std::string& line = code[i];
+        if (line.find("ctx->systemMouseButtonHeld()") != std::string::npos) {
+            ++platformCalls;
+            CHECK(line.find("systemMouseButtonForTest") != std::string::npos);
+        }
+        if (line.find("fileDropSession.feed(") != std::string::npos) {
+            ++feedLines;
+        }
+        if (line.find("void EditorApp::handleEvent(const platform::Event& ev) {") != std::string::npos) {
+            handleBegin = i;
+        }
+        if (handleBegin < code.size() && firstSwitch == code.size() && i > handleBegin &&
+            line.find("switch (ev.type) {") != std::string::npos) {
+            firstSwitch = i;
+        }
+        if (line.find("fileDropSession.needsSystemButton(") != std::string::npos) {
+            ++askLines;
+            CHECK(i > handleBegin);
+            CHECK(i < firstSwitch);
+        }
+    }
+    CHECK(platformCalls == 1U);
+    CHECK(feedLines == 1U);
+    CHECK(askLines == 1U);
+    CHECK(handleBegin < firstSwitch);
 }

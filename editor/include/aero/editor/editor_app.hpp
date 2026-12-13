@@ -833,6 +833,9 @@ public:
     // Test seams for the copy: while held, a copy that starts waits to begin; releasing lets the running one begin.
     void setFileDropHeldForTest(bool held) noexcept { fileDropHeldForTest = held; }
     void releaseFileDropForTest() noexcept;
+    // Test seam: a value replaces the platform's answer to systemMouseButtonHeld() for the drop session; nullopt (the
+    // default) asks the platform.
+    void setSystemMouseButtonForTest(std::optional<bool> held) noexcept { systemMouseButtonForTest = held; }
 
     // ---- task E.4.1: the per-project editor state's ONE observable ---------------------------------
     // SUCCESSFUL writes of <projectRoot>/Library/editor-state.json, lifetime, never reset. It is the
@@ -1021,6 +1024,7 @@ private:
     void applyCreate(CreateKind kind);
     // task 4.7.1: one polled (or injected) platform event -- the quit, the focus pair, then the game's feed.
     void handleEvent(const platform::Event& ev);
+    [[nodiscard]] bool systemMouseButtonHeld() const;
     // task 4.7.1: the ONE place a control reaches the session (PlaySession::apply), plus what a transition owes.
     void applyPlayControl(PlayControl control);
     // task 4.7.2: the ONE Stop path's body -- every Stop (the toolbar, a chord, a request, a Quit) reaches it through
@@ -1316,8 +1320,9 @@ private:
     // panel drew for it on the last tick (drained after every draw walk).
     FileDropSession fileDropSession;
     std::optional<std::string> lastFileDropTarget;
-    std::unique_ptr<FileDropCopy> fileDropJob;  // one drop at a time; joined on every path that drops it
-    bool fileDropHeldForTest = false;           // setFileDropHeldForTest(): later copies start held
+    std::unique_ptr<FileDropCopy> fileDropJob;     // one drop at a time; joined on every path that drops it
+    bool fileDropHeldForTest = false;              // setFileDropHeldForTest(): later copies start held
+    std::optional<bool> systemMouseButtonForTest;  // setSystemMouseButtonForTest(): replaces the platform's answer
 
     // ---- task E.4.1 ------------------------------------------------------------------------------
     // The (project root, recorded scene) pair last known to be on disk. A project CHANGE adopts them

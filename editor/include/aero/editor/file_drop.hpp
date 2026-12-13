@@ -3,9 +3,11 @@
 // no ImGui, no SDL, no <filesystem>, no logging. FileDropSession folds the five drop events into one value the
 // editor reads each tick; the verdict and the words are the one decision the tooltip and the commit share.
 //
-// What each backend sends (the spike's facts): Cocoa sends BEGIN, POSITION* and, only at the drop, FILE* and COMPLETE;
-// the Windows fallback may send no BEGIN and no position (its FILE and COMPLETE carry the drop point); X11's refused
-// drop sends no COMPLETE, and the next mouse event is the only sign the drag is over. BEGIN's (0, 0) is not a position.
+// What each backend sends (the spikes' facts): Cocoa sends BEGIN, POSITION* and, only at the drop, FILE* and COMPLETE;
+// when macOS brings the window forward during a held hover it also sends one or two mouse motions, with the button
+// held. The Windows fallback may send no BEGIN and no position (its FILE and COMPLETE carry the drop point). X11's
+// refused drop sends no COMPLETE; its first mouse event comes after the source's grab ends, with the button up.
+// Hence the rule: a mouse event ends a drag only when the system holds no button. BEGIN's (0, 0) is not a position.
 
 #include <aero/platform/event.hpp>
 
@@ -24,8 +26,11 @@ enum class FileDropPhase : std::uint8_t { Idle = 0, Dragging, Dropped, Abandoned
 class FileDropSession {
 public:
     // The pump's events, in order. `droppedText` is Context::droppedText() for the same event: the path of a
-    // DropFile, the text of a DropText, and unused for every other type.
-    void feed(const platform::Event& event, std::string_view droppedText);
+    // DropFile, the text of a DropText, and unused for every other type. `systemButtonHeld` is the system's answer
+    // for a mouse event that meets a live drag (ask `needsSystemButton` first); it is read for no other event.
+    void feed(const platform::Event& event, std::string_view droppedText, bool systemButtonHeld);
+    // True when feeding an event of this type needs the system's button: a mouse motion or button while Dragging.
+    [[nodiscard]] bool needsSystemButton(platform::EventType type) const noexcept;
     void reset() noexcept;  // back to Idle; the items and the pointer are cleared
 
     [[nodiscard]] FileDropPhase phase() const noexcept { return phaseValue; }

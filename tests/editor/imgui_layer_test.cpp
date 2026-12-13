@@ -40834,3 +40834,140 @@ TEST_CASE(
     CHECK(app.tick() == false);
     rig.app.reset();
 }
+
+// ---- task F.3.1, addendum 3: a drag survives the window's activation (I525-I528) ------------------------------------
+//
+// macOS brings a background window forward under a held drag and SDL reports it as WINDOW_MOUSE_ENTER and
+// MOUSE_MOTION events from SDL's global mouse (`which == 0`), with the button still held.
+
+namespace {
+
+void pushMouseMotion(SDL_WindowID windowId, float x, float y, float xrel) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = windowId;
+    e.motion.which = 0;
+    e.motion.state = 0;
+    e.motion.x = x;
+    e.motion.y = y;
+    e.motion.xrel = xrel;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+void pushWindowEvent(SDL_EventType type, SDL_WindowID windowId) {
+    SDL_Event e{};
+    e.type = type;
+    e.window.windowID = windowId;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+// The four reads that say a drag still hovers `folder`: the phase, the target, the outline and the tooltip.
+void checkDragStillHovers(DropRig& rig, std::string_view folder) {
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const std::string assetsLeaf{engine::editor::leafOf(rig.browser->root())};
+    CHECK(rig.app->fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Dragging));
+    REQUIRE(rig.app->fileDropTarget().has_value());
+    CHECK(*rig.app->fileDropTarget() == folder);
+    CHECK(chrome.fileDropOutline.drawn);
+    CHECK(chrome.fileDropTooltip == "Copy into " + assetsLeaf + "/" + std::string(folder));
+}
+
+}  // namespace
+
+TEST_CASE(
+    "editor: the measured activation batch, with the button held, leaves the drag hovering its folder "
+    "(task F.3.1, I525)") {
+    // THE MISTAKE: a mouse event ending the drag while the system holds the button. Today the outline is gone in the
+    // tick, and stays gone while the drag is held still. It also catches a drag pointer not fed again after the
+    // motion.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i525")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    app.setSystemMouseButtonForTest(true);
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(chrome.fileDropOutline.drawn);
+
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    pushWindowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED, rig.windowId);
+    pushMouseMotion(rig.windowId, at.x + 1.0F, at.y, 1.0F);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x + 1.0F, at.y);
+    REQUIRE(app.tick());
+    checkDragStillHovers(rig, "models");
+    REQUIRE(app.tick());  // a held drag repeats nothing: the tick with no events keeps it
+    checkDragStillHovers(rig, "models");
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x + 1.0F, at.y);
+    REQUIRE(app.tick());
+    CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
+    CHECK_FALSE(app.fileDropTarget().has_value());
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE(
+    "editor: the first activation motion alone, with the button held, leaves the drag hovering its folder "
+    "(task F.3.1, I526)") {
+    // THE MISTAKE: the fix made by the resume alone. It keeps I525 green but not this case: after activation Cocoa
+    // repeats nothing while the drag is held still, so no POSITION follows the motion to resume the session.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i526")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    app.setSystemMouseButtonForTest(true);
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(chrome.fileDropOutline.drawn);
+
+    pushWindowEvent(SDL_EVENT_WINDOW_MOUSE_ENTER, rig.windowId);
+    pushMouseMotion(rig.windowId, at.x, at.y, 0.0F);
+    REQUIRE(app.tick());
+    checkDragStillHovers(rig, "models");
+    routingTicks(app, 2);
+    checkDragStillHovers(rig, "models");
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a mouse event with no button held ends the drag and leaves nothing drawn (task F.3.1, I528)") {
+    // THE MISTAKE: a fix that ignores mouse events during a drag, or an inverted answer: X11's refused drop sends no
+    // COMPLETE, and it would stay live with its outline. No seam here: the platform's live answer reaches the session.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i528")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    REQUIRE_FALSE(rig.ctx.systemMouseButtonHeld());  // the precondition: no button is held on this machine
+    const DropLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(chrome.fileDropOutline.drawn);
+
+    pushMouseMotion(rig.windowId, at.x, at.y, 0.0F);
+    REQUIRE(app.tick());
+    CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK_FALSE(chrome.fileDropOutline.drawn);
+    CHECK(chrome.fileDropTooltip.empty());
+    CHECK_FALSE(app.fileDropBusy());
+    CHECK(log.lines() == 0U);
+    REQUIRE(app.tick());
+    CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK_FALSE(chrome.fileDropOutline.drawn);
+    CHECK(chrome.fileDropTooltip.empty());
+    CHECK(log.lines() == 0U);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
