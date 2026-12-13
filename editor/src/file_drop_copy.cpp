@@ -12,6 +12,8 @@
 #include <aero/editor/scene_containment.hpp>
 
 #include <filesystem>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -60,6 +62,13 @@ DirectoryStep copyDirectoryEntries(const std::filesystem::path& sourceDir, const
                                    std::vector<std::pair<std::filesystem::path, std::filesystem::path>>& pending,
                                    DropItemResult& item, const std::atomic<bool>& stop) {
     std::error_code ec;
+    // A folder found earlier is opened only while it is still a folder: one that has become a link since is never
+    // followed. The status of the entry itself, never is_directory(path), which reads through a link.
+    const std::filesystem::file_status own = std::filesystem::symlink_status(sourceDir, ec);
+    if (ec || !std::filesystem::is_directory(own)) {
+        item.error = failureText(ec, "a folder changed during the copy");
+        return {.failed = true, .stopped = false};
+    }
     std::filesystem::directory_iterator iterator(sourceDir, ec);
     if (ec) {
         item.error = failureText(ec, "the folder cannot be read");
@@ -111,10 +120,30 @@ DirectoryStep copyDirectoryEntries(const std::filesystem::path& sourceDir, const
     return {.failed = false, .stopped = false};
 }
 
-void copyOneItem(const FileDropItem& source, const std::filesystem::path& destinationDir, DropItemResult& item,
-                 const std::atomic<bool>& stop) {
+// The sentence for an item that was accepted at the drop and no longer passes: the refusal's own words when there is
+// one, else the kind it has become.
+std::string changedSourceText(const DropItemCheck& again) {
+    std::string text = "it changed after the drop, and ";
+    if (again.refusal != DropItemRefusal::None) {
+        text += dropItemRefusalReason(again.refusal);
+    } else {
+        text += again.isDirectory ? "it is now a folder" : "it is now a file";
+    }
+    return text;
+}
+
+void copyOneItem(const FileDropItem& source, std::string_view projectRootUtf8,
+                 const std::filesystem::path& destinationDir, DropItemResult& item, const std::atomic<bool>& stop) {
+    // The drop-time classification is stale by now: earlier items have copied, and a held job has waited. The item is
+    // judged again, by the same rules and against the same root, before anything is staged for it.
+    const DropItemCheck again = classifyDropItem(source.sourceAbsolute, projectRootUtf8);
+    if (again.refusal != DropItemRefusal::None || again.isDirectory != source.isDirectory) {
+        item.status = DropCopyStatus::Failed;
+        item.error = changedSourceText(again);
+        return;
+    }
     std::error_code ec;
-    const std::filesystem::path from = pathFromUtf8(source.sourceAbsolute);
+    const std::filesystem::path from = pathFromUtf8(trimTrailingSeparators(source.sourceAbsolute));
     const std::filesystem::path staged = destinationDir / pathFromUtf8(source.stagingLeaf);
     if (!source.isDirectory) {
         std::filesystem::copy_file(from, staged, std::filesystem::copy_options::none, ec);
@@ -210,6 +239,30 @@ DropItemCheck classifyDropItem(std::string_view sourceAbsoluteUtf8, std::string_
     return check;
 }
 
+// The words of a per-item refusal, after "drop: refused '<path>', " at the drop and after "it changed after the drop,
+// and " on the worker.
+std::string_view dropItemRefusalReason(DropItemRefusal refusal) noexcept {
+    switch (refusal) {
+        case DropItemRefusal::None:
+            return {};
+        case DropItemRefusal::Gone:
+            return "it no longer exists";
+        case DropItemRefusal::SymbolicLink:
+            return "it is a symbolic link";
+        case DropItemRefusal::Special:
+            return "it is neither a regular file nor a folder";
+        case DropItemRefusal::Sidecar:
+            return "a .meta file belongs to an asset and is never copied on its own";
+        case DropItemRefusal::BadName:
+            return "its name cannot be an asset's name";
+        case DropItemRefusal::InsideProject:
+            return "it is already inside the project; move it in the Assets panel instead";
+        case DropItemRefusal::ContainsProject:
+            return "it contains the project, so copying it would copy it into itself";
+    }
+    return {};
+}
+
 void runDropCopy(const FileDropJobSpec& spec, std::vector<DropItemResult>& results, const std::atomic<bool>& stop) {
     results.assign(spec.items.size(), DropItemResult{});
     std::filesystem::path destinationDir = pathFromUtf8(spec.assetsRoot);
@@ -220,7 +273,7 @@ void runDropCopy(const FileDropJobSpec& spec, std::vector<DropItemResult>& resul
         if (stop.load(std::memory_order_relaxed)) {
             continue;  // every remaining result stays Stopped
         }
-        copyOneItem(spec.items[index], destinationDir, results[index], stop);
+        copyOneItem(spec.items[index], spec.projectRoot, destinationDir, results[index], stop);
     }
 }
 

@@ -1,5 +1,5 @@
 // Aero Engine — the file-drop session, its verdict and its words (task F.3.1, DF1-DF10) and the copy job's names, lock,
-// classification and worker (DF11-DF22). Tier 0: aero_editor_shell_test, no ImGui, no GPU, no window; the copy cases do
+// classification and worker (DF11-DF25). Tier 0: aero_editor_shell_test, no ImGui, no GPU, no window; the copy cases do
 // bounded disk I/O under a scratch directory.
 #include <aero/editor/file_drop.hpp>
 #include <aero/editor/project_files.hpp>
@@ -756,4 +756,134 @@ TEST_CASE(
     CHECK(hidden.leaf == ".cache");
     CHECK(ed::classifyDropItem(base.join("Thumbs.db"), project).refusal == ed::DropItemRefusal::BadName);
     CHECK(ed::classifyDropItem(base.join("x.meta"), project).refusal == ed::DropItemRefusal::Sidecar);
+}
+
+// ================================================================================================
+// The worker judges each source again before it opens it (DF23-DF25)
+// ================================================================================================
+
+namespace {
+
+// A project `P` under `base` with project.json and assets/, and a spec over it: root P, assets root P/assets.
+[[nodiscard]] ed::FileDropJobSpec projectSpecOver(const DropTempDir& base) {
+    makeDirs(base.join("P/assets"));
+    writeBytes(base.join("P/project.json"), "{}");
+    ed::FileDropJobSpec spec;
+    spec.projectRoot = base.join("P");
+    spec.assetsRoot = base.join("P/assets");
+    return spec;
+}
+
+// Clears `leaf` under `base` so a link can take its place.
+void clearEntry(const DropTempDir& base, std::string_view leaf) {
+    std::error_code ec;
+    std::filesystem::remove_all(pathOf(base.join(leaf)), ec);
+    REQUIRE_FALSE(ec);
+}
+
+}  // namespace
+
+TEST_CASE("file drop: a folder that became a link after the drop is never followed (task F.3.1, DF23)") {
+    // THE MISTAKE: a worker that trusts the drop-time classification, or a re-check placed after the staging folder
+    // is made.
+    const DropTempDir base;
+    ed::FileDropJobSpec spec = projectSpecOver(base);
+    makeDirs(base.join("kit"));
+    writeBytes(base.join("kit/k.txt"), "kit");
+    makeDirs(base.join("elsewhere"));
+    writeBytes(base.join("elsewhere/e.txt"), "elsewhere");
+
+    const ed::DropItemCheck before = ed::classifyDropItem(base.join("kit"), spec.projectRoot);
+    REQUIRE(before.refusal == ed::DropItemRefusal::None);
+    REQUIRE(before.isDirectory);
+    spec.items.push_back(ed::FileDropItem{
+        .sourceAbsolute = base.join("kit"), .leaf = "kit", .isDirectory = true, .stagingLeaf = ".aero-drop"});
+
+    clearEntry(base, "kit");
+    if (!makeDirectoryLink(base.join("elsewhere"), base.join("kit"))) {
+        MESSAGE("directory link skipped: this platform refuses create_directory_symlink");
+        return;
+    }
+    std::vector<ed::DropItemResult> results;
+    const std::atomic<bool> stop{false};
+    ed::runDropCopy(spec, results, stop);
+
+    REQUIRE(results.size() == 1U);
+    CHECK(results[0].status == ed::DropCopyStatus::Failed);
+    CHECK(results[0].error.find("it is a symbolic link") != std::string::npos);
+    CHECK_FALSE(existsPath(base.join("P/assets/.aero-drop")));
+}
+
+TEST_CASE("file drop: a file whose folder became a link into the project is refused (task F.3.1, DF24)") {
+    // THE MISTAKE: a re-check that reads only the item's own link bit and kind, which a link in a parent passes.
+    const DropTempDir base;
+    ed::FileDropJobSpec spec = projectSpecOver(base);
+    writeBytes(base.join("P/assets/a.png"), "project bytes");
+    makeDirs(base.join("stuff"));
+    writeBytes(base.join("stuff/a.png"), "outside bytes");
+
+    const ed::DropItemCheck before = ed::classifyDropItem(base.join("stuff/a.png"), spec.projectRoot);
+    REQUIRE(before.refusal == ed::DropItemRefusal::None);
+    REQUIRE_FALSE(before.isDirectory);
+    spec.items.push_back(ed::FileDropItem{.sourceAbsolute = base.join("stuff/a.png"),
+                                          .leaf = "a.png",
+                                          .isDirectory = false,
+                                          .stagingLeaf = ".aero-drop"});
+
+    clearEntry(base, "stuff");
+    if (!makeDirectoryLink(base.join("P/assets"), base.join("stuff"))) {
+        MESSAGE("directory link skipped: this platform refuses create_directory_symlink");
+        return;
+    }
+    std::vector<ed::DropItemResult> results;
+    const std::atomic<bool> stop{false};
+    ed::runDropCopy(spec, results, stop);
+
+    REQUIRE(results.size() == 1U);
+    CHECK(results[0].status == ed::DropCopyStatus::Failed);
+    CHECK(results[0].error.find("already inside the project") != std::string::npos);
+    CHECK_FALSE(existsPath(base.join("P/assets/.aero-drop")));
+}
+
+TEST_CASE("file drop: an item that changed kind after the drop fails alone and stages nothing (task F.3.1, DF25)") {
+    // THE MISTAKE: the kind comparison left out of the re-check, so a folder item that became a file stages a folder
+    // and reports the iterator's own error.
+    const DropTempDir base;
+    ed::FileDropJobSpec spec = projectSpecOver(base);
+    makeDirs(base.join("kit"));
+    writeBytes(base.join("kit/k.txt"), "kit");
+    writeBytes(base.join("note.txt"), "note");
+
+    const ed::DropItemCheck folder = ed::classifyDropItem(base.join("kit"), spec.projectRoot);
+    const ed::DropItemCheck file = ed::classifyDropItem(base.join("note.txt"), spec.projectRoot);
+    REQUIRE(folder.refusal == ed::DropItemRefusal::None);
+    REQUIRE(folder.isDirectory);
+    REQUIRE(file.refusal == ed::DropItemRefusal::None);
+    REQUIRE_FALSE(file.isDirectory);
+    spec.items.push_back(ed::FileDropItem{
+        .sourceAbsolute = base.join("kit"), .leaf = "kit", .isDirectory = true, .stagingLeaf = ".aero-drop"});
+    spec.items.push_back(ed::FileDropItem{.sourceAbsolute = base.join("note.txt"),
+                                          .leaf = "note.txt",
+                                          .isDirectory = false,
+                                          .stagingLeaf = ".aero-drop-2"});
+
+    std::error_code ec;
+    std::filesystem::remove_all(pathOf(base.join("kit")), ec);
+    REQUIRE_FALSE(ec);
+    writeBytes(base.join("kit"), "now a file");
+    std::filesystem::remove(pathOf(base.join("note.txt")), ec);
+    REQUIRE_FALSE(ec);
+    makeDirs(base.join("note.txt"));
+
+    std::vector<ed::DropItemResult> results;
+    const std::atomic<bool> stop{false};
+    ed::runDropCopy(spec, results, stop);
+
+    REQUIRE(results.size() == 2U);
+    CHECK(results[0].status == ed::DropCopyStatus::Failed);
+    CHECK(results[0].error.find("it is now a file") != std::string::npos);
+    CHECK(results[1].status == ed::DropCopyStatus::Failed);
+    CHECK(results[1].error.find("it is now a folder") != std::string::npos);
+    CHECK_FALSE(existsPath(base.join("P/assets/.aero-drop")));
+    CHECK_FALSE(existsPath(base.join("P/assets/.aero-drop-2")));
 }

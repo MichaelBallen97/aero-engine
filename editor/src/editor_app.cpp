@@ -3546,29 +3546,6 @@ bool EditorApp::deleteAssetEntry(std::string_view rel) {
 
 namespace {
 
-// The words of a per-item refusal, after "drop: refused '<path>', ". Lower case, no trailing stop.
-[[nodiscard]] std::string_view dropItemRefusalReason(DropItemRefusal refusal) noexcept {
-    switch (refusal) {
-        case DropItemRefusal::None:
-            return {};
-        case DropItemRefusal::Gone:
-            return "it no longer exists";
-        case DropItemRefusal::SymbolicLink:
-            return "it is a symbolic link";
-        case DropItemRefusal::Special:
-            return "it is neither a regular file nor a folder";
-        case DropItemRefusal::Sidecar:
-            return "a .meta file belongs to an asset and is never copied on its own";
-        case DropItemRefusal::BadName:
-            return "its name cannot be an asset's name";
-        case DropItemRefusal::InsideProject:
-            return "it is already inside the project; move it in the Assets panel instead";
-        case DropItemRefusal::ContainsProject:
-            return "it contains the project, so copying it would copy it into itself";
-    }
-    return {};
-}
-
 // "assets" for the root, "assets/models/props" below it: the label the Console and the tooltip share.
 [[nodiscard]] std::string dropDestinationLabel(std::string_view assetsRoot, std::string_view destinationRelative) {
     std::string label(leafOf(assetsRoot));
@@ -3589,7 +3566,8 @@ namespace {
 [[nodiscard]] bool trashStagedEntry(const FileDropJobSpec& spec, const FileDropItem& item) {
     const std::string stagedRel = stagedRelativePath(spec, item);
     if (!entryExists(joinRelative(spec.assetsRoot, stagedRel))) {
-        return false;  // nothing was staged: a cancelled copy that never reached this item
+        return false;  // nothing was staged: a cancelled copy that never reached this item, or a source the worker
+                       // failed before staging it (gone or changed since the drop)
     }
     const std::optional<std::uint32_t> sequence = allocateTrashSequence(spec.projectRoot);
     if (!sequence.has_value()) {

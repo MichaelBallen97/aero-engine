@@ -33,10 +33,14 @@ struct DropItemCheck {
     std::string leaf;  // the source's last segment, a trailing separator ignored
 };
 
-// D15, in this order, on the MAIN thread before any copy: Gone (symlink_status fails or is not_found); SymbolicLink
-// (the dropped path itself is a link -- never followed); Special (neither a regular file nor a directory); Sidecar
-// (isMetaFileName(leaf)); BadName (validateAssetName(leaf) != None); InsideProject; ContainsProject.
+// D15, in this order, on the main thread at the drop, and again on the worker before the item's copy begins: Gone
+// (symlink_status fails or is not_found); SymbolicLink (the dropped path itself is a link -- never followed); Special
+// (neither a regular file nor a directory); Sidecar (isMetaFileName(leaf)); BadName (validateAssetName(leaf) != None);
+// InsideProject; ContainsProject.
 [[nodiscard]] DropItemCheck classifyDropItem(std::string_view sourceAbsoluteUtf8, std::string_view projectRootUtf8);
+
+// The words of a per-item refusal: lower case, no trailing stop; empty for None.
+[[nodiscard]] std::string_view dropItemRefusalReason(DropItemRefusal refusal) noexcept;
 
 struct FileDropItem {
     std::string sourceAbsolute;
