@@ -169,6 +169,7 @@ add_library(aero_editor_core STATIC
     src/editor_window.cpp        # task F.2.1 -- the window's start-up resolver, minimum and tracker; PURE
     src/viewport_options.cpp     # task F.2.2 -- the viewport's options as one value and its request; PURE
     src/context_router.cpp       # task E.3.2 -- the pure routing decision and the one-slot latch
+    src/file_drop.cpp            # task F.3.1 -- the drop session, the verdict and its words; PURE, no <filesystem>
     src/script_types.cpp         # task 4.2.2 -- the project's script declarations and tsconfig: the embedded texts and
                                  # the one writer; never logs
     src/cpp_project_template.cpp # task 4.5.2 -- the C++ project template's pure render; includes only its own header,

@@ -470,6 +470,13 @@ void beginAssetChromeRecordFrame(AssetChromeRecord& record) noexcept {
     record.folderDropTargetsAttached = 0;
     record.crumbDropTargets = 0;
     record.folderDropTargetItemIds.clear();
+    record.folderDropSites.clear();
+    record.windowHovered = false;
+    record.fileDropHovered = false;
+    record.fileDropTarget.clear();
+    record.fileDropOnSite = false;
+    record.fileDropOutline = {};
+    record.fileDropTooltip.clear();
     record.crumbDropTargetItemIds.clear();
     record.crumbItemIds.clear();
     record.itemsText.clear();

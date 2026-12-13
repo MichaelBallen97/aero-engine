@@ -966,6 +966,18 @@ void AssetBrowserPanel::attachFolderDropTarget(const std::string& folderRelative
     // item it binds to is recorded with it: BeginDragDropTarget reads g.LastItemData.ID, which GetItemID() returns.
     ++chrome.folderDropTargetsAttached;
     chrome.folderDropTargetItemIds.push_back(ImGui::GetItemID());
+    if (fileDrag.live) {
+        // task F.3.1: BEFORE BeginDragDropTarget's early return, so a drag with no ImGui payload in flight (a file
+        // from the file manager) still finds its site. IsItemHovered reads the item just submitted.
+        const ImVec2 itemMin = ImGui::GetItemRectMin();
+        const ImVec2 itemMax = ImGui::GetItemRectMax();
+        chrome.folderDropSites.push_back(AssetDropSite{
+            .folder = folderRelative, .min = Vec2{itemMin.x, itemMin.y}, .max = Vec2{itemMax.x, itemMax.y}});
+        if (ImGui::IsItemHovered()) {
+            hoveredSite = chrome.folderDropSites.back();
+            hoveredSiteValid = true;
+        }
+    }
     if (!ImGui::BeginDragDropTarget()) {
         return;  // EndDragDropTarget is owed ONLY when this returned true (F18)
     }
@@ -1066,6 +1078,30 @@ void AssetBrowserPanel::applyInjectedDropPeek() {
     }
     // The SAME tail the real target runs, with no ImGui payload in flight to Accept.
     finishFolderDrop(source, dropPeekDestination, nullptr);
+}
+
+// task F.3.1: a live file drag over this panel. The target is the hovered drop site's folder, else the folder shown
+// (search mode included); the outline is the site's rect, else the contents pane's -- drawn only for a drop the hover
+// verdict would accept (the peek rule: no promise the drop then breaks).
+void AssetBrowserPanel::drawFileDropTarget() {
+    chrome.windowHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+    if (!fileDrag.live || !chrome.windowHovered) {
+        return;
+    }
+    chrome.fileDropHovered = true;
+    chrome.fileDropOnSite = hoveredSiteValid;
+    chrome.fileDropTarget = hoveredSiteValid ? hoveredSite.folder : currentDir;
+    const Vec2 outlineMin = hoveredSiteValid ? hoveredSite.min : chrome.contentsChildMin;
+    const Vec2 outlineMax = hoveredSiteValid ? hoveredSite.max : chrome.contentsChildMax;
+    chrome.fileDropTooltip = fileDropTooltipText(leafOf(rootUtf8), chrome.fileDropTarget, fileDrag.hoverRefusal);
+    ImGui::SetTooltip("%s", chrome.fileDropTooltip.c_str());
+    if (fileDrag.hoverRefusal == FileDropRefusal::None) {
+        ImGui::GetForegroundDrawList()->AddRect(ImVec2(outlineMin.x, outlineMin.y), ImVec2(outlineMax.x, outlineMax.y),
+                                                ImGui::GetColorU32(ImGuiCol_DragDropTarget), 0.0F, 0,
+                                                2.0F * currentUiScale());
+        chrome.fileDropOutline = AssetDrawnRect{.drawn = true, .min = outlineMin, .max = outlineMax};
+    }
+    pendingFileDropTarget = chrome.fileDropTarget;
 }
 
 // ---- phase 4 (grid): task 3.1.3, Step 6 -----------------------------------------------------------
@@ -2143,6 +2179,8 @@ void AssetBrowserPanel::onDraw(PanelContext& context) {  // D18: the context is 
     kindFilteredEntriesCount = 0;
     issuesBodyDrawnHeight = 0.0F;
     beginAssetChromeRecordFrame(chrome);  // task E.6.3 (D14): one recorded frame per onDraw
+    hoveredSiteValid = false;             // task F.3.1: the site the pointer is over is found again every frame
+    pendingFileDropTarget.reset();
     // task E.6.3: requestNavigate's drain -- the crumbs' own enabled term and no modal, the gate a real click has
     // (a modal blocks every click, imgui.cpp:5620). Recorded for THIS frame's applyPending(). A refused request is
     // DROPPED, never deferred, as a swallowed click is: the reset runs whichever way the gate answered (I337, I338).
@@ -2180,6 +2218,7 @@ void AssetBrowserPanel::onDraw(PanelContext& context) {  // D18: the context is 
     drawTreePane(layout.paneHeight);  // 3
     ImGui::SameLine();
     drawContentsPane(layout.paneHeight, layout.crumbRowShown);  // 4 -- task E.6.3: crumbs over the contents (D8)
+    drawFileDropTarget();  // task F.3.1: the live drag's target, outline and tooltip
     // task E.4.3: the pane BACKGROUND is a legal context target ("" -- New Folder and New Asset
     // apply there). Recorded only when the click landed on no item at all, so it can never steal a
     // row's own right-click.

@@ -35,6 +35,7 @@
 #include <aero/editor/editor_theme.hpp>    // task E.6.1 -- EditorAppConfig's clear reads the theme; PURE
 #include <aero/editor/editor_window.hpp>   // task F.2.1 -- EditorAppConfig::managedWindow, a WindowStateTracker; PURE
 #include <aero/editor/entity_ops.hpp>      // a VALUE member (rootOrder) needs RootOrder's definition
+#include <aero/editor/file_drop.hpp>       // task F.3.1 -- a VALUE member (fileDropSession); PURE
 #include <aero/editor/gizmo.hpp>           // task E.6.2 -- a VALUE member (transformTools); PURE and ImGui-free
 #include <aero/editor/imgui_layer.hpp>
 #include <aero/editor/material_session.hpp>      // task 3.4.2 -- a VALUE member (materialSession) needs
@@ -819,6 +820,10 @@ public:
     // raised tab is in the bar" and "the raised tab is clipped out of it" read the same at every other seam.
     void probeDockTab(std::string_view panelId);
     [[nodiscard]] int dockTabProbeView() const noexcept;
+    // task F.3.1: the folder the last tick's live file drag was over (the Assets panel's drawn target), or nullopt; and
+    // the drop session's phase as static_cast<int>(FileDropPhase) -- the pendingFocusRoute() posture.
+    [[nodiscard]] const std::optional<std::string>& fileDropTarget() const noexcept { return lastFileDropTarget; }
+    [[nodiscard]] int fileDropPhase() const noexcept { return static_cast<int>(fileDropSession.phase()); }
 
     // ---- task E.4.1: the per-project editor state's ONE observable ---------------------------------
     // SUCCESSFUL writes of <projectRoot>/Library/editor-state.json, lifetime, never reset. It is the
@@ -1287,6 +1292,10 @@ private:
     // task F.2.3: probeDockTab()'s panel id and the span its last measurement gave (found == false until one).
     std::string tabProbePanel;
     DockTabSpan tabProbeSpan{};
+    // task F.3.1: the drag in from the file manager, folded from the pump's drop events, and the target the Assets
+    // panel drew for it on the last tick (drained after every draw walk).
+    FileDropSession fileDropSession;
+    std::optional<std::string> lastFileDropTarget;
 
     // ---- task E.4.1 ------------------------------------------------------------------------------
     // The (project root, recorded scene) pair last known to be on disk. A project CHANGE adopts them

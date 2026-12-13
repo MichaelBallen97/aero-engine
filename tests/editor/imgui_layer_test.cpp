@@ -31706,7 +31706,9 @@ TEST_CASE("editor: the pads, the chords and the feed are wired once, as source t
     CHECK(countLinesContaining(shell, "ImGui::SetWindowFocus(") == 3U);  // I159(a)'s count still holds
 
     const std::vector<std::string> app = editorSourceCodeLines(AERO_EDITOR_SRC_DIR "/editor_app.cpp");
-    CHECK(countLinesContaining(app, ".feed(") == 1U);
+    // task F.3.1: the drop session has a feed of its own, so the count names the play session's.
+    CHECK(countLinesContaining(app, "playSessionValue.feed(") == 1U);
+    CHECK(countLinesContaining(app, "fileDropSession.feed(") == 1U);
     const std::size_t handlerAt = soleLineContaining(app, "void EditorApp::handleEvent(const platform::Event& ev) {");
     const std::size_t feedAt = soleLineContaining(app, "playSessionValue.feed(ev,");
     CHECK(handlerAt < feedAt);
@@ -39389,4 +39391,352 @@ TEST_CASE("editor: Import Details names a material and a folder as needing no im
     app->requestQuit();
     CHECK(app->tick() == false);
     app.reset();
+}
+
+// ---- task F.3.1: the drag reaches ImGui and the Assets panel (I501-I505) ------------------------------------------
+//
+// A drag from the file manager moves no SDL mouse, so these cases push the five SDL drop events on the editor's only
+// window (I409's SDL_GetWindows pattern) and read what the Assets panel drew for them. Do not move the mouse while
+// they run: a real motion over the window ends a live drop session as abandoned (G6).
+
+namespace {
+
+[[nodiscard]] SDL_WindowID soleWindowId() {
+    int windowCount = 0;
+    SDL_Window** const windows = SDL_GetWindows(&windowCount);
+    REQUIRE(windows != nullptr);
+    CAPTURE(windowCount);
+    const SDL_WindowID windowId = windowCount == 1 ? SDL_GetWindowID(windows[0]) : 0U;
+    SDL_free(std::bit_cast<void*>(windows));  // SDL owns the list; the bit_cast spells the pointer-to-pointer step
+    REQUIRE(windowId != 0U);
+    return windowId;
+}
+
+void pushDropEvent(SDL_EventType type, SDL_WindowID windowId, float x, float y, const char* data = nullptr) {
+    SDL_Event e{};
+    e.type = type;
+    e.drop.windowID = windowId;
+    e.drop.x = x;
+    e.drop.y = y;
+    e.drop.data = data;
+    REQUIRE(SDL_PushEvent(&e));
+}
+
+[[nodiscard]] engine::Vec2 rectCentre(engine::Vec2 min, engine::Vec2 max) {
+    return engine::Vec2{(min.x + max.x) * 0.5F, (min.y + max.y) * 0.5F};
+}
+
+// A site belongs to a pane when its rect overlaps it: the Assets panel is short, so a tile's rect runs past the pane's
+// clip (and its half-spacing margin past the pane's edge), and only the part inside the pane can be pointed at.
+[[nodiscard]] bool overlaps(engine::Vec2 min, engine::Vec2 max, engine::Vec2 outerMin, engine::Vec2 outerMax) {
+    return min.x < outerMax.x && max.x > outerMin.x && min.y < outerMax.y && max.y > outerMin.y;
+}
+
+// The centre of the part of [min, max] that lies inside [outerMin, outerMax].
+[[nodiscard]] engine::Vec2 clippedCentre(engine::Vec2 min, engine::Vec2 max, engine::Vec2 outerMin,
+                                         engine::Vec2 outerMax) {
+    return rectCentre(engine::Vec2{std::max(min.x, outerMin.x), std::max(min.y, outerMin.y)},
+                      engine::Vec2{std::min(max.x, outerMax.x), std::min(max.y, outerMax.y)});
+}
+
+// The drop site naming `folder` whose rect overlaps [outerMin, outerMax]; null when none.
+[[nodiscard]] const engine::editor::AssetDropSite* siteIn(const engine::editor::AssetChromeRecord& chrome,
+                                                          std::string_view folder, engine::Vec2 outerMin,
+                                                          engine::Vec2 outerMax) {
+    for (const engine::editor::AssetDropSite& site : chrome.folderDropSites) {
+        if (site.folder == folder && overlaps(site.min, site.max, outerMin, outerMax)) {
+            return &site;
+        }
+    }
+    return nullptr;
+}
+
+// Every "drop: " log line, from any thread. Installed AFTER the app is created: the Console's own sink is installed
+// by create(), and this one replaces it for the case's duration.
+class DropLogCapture {
+public:
+    DropLogCapture() {
+        engine::setLogCallback([this](const engine::LogRecord& record) {
+            if (record.message.starts_with("drop: ")) {
+                const std::lock_guard<std::mutex> lock{mutex};
+                ++count;
+            }
+        });
+    }
+    DropLogCapture(const DropLogCapture&) = delete;
+    DropLogCapture& operator=(const DropLogCapture&) = delete;
+    DropLogCapture(DropLogCapture&&) = delete;
+    DropLogCapture& operator=(DropLogCapture&&) = delete;
+    ~DropLogCapture() { engine::setLogCallback({}); }
+
+    [[nodiscard]] std::size_t lines() const {
+        const std::lock_guard<std::mutex> lock{mutex};
+        return count;
+    }
+
+private:
+    mutable std::mutex mutex;
+    std::size_t count = 0;
+};
+
+// The app on a project with `models/props/` and `notes.txt`, a 1280 x 720 window, and the drop's window id.
+struct DropRig {
+    engine::platform::Context ctx;
+    std::optional<engine::platform::Window> window;
+    std::optional<engine::rhi::Device> device;
+    std::optional<engine::editor::EditorApp> app;
+    engine::editor::AssetBrowserPanel* browser = nullptr;
+    SDL_WindowID windowId = 0;
+    std::string root;
+};
+
+// False when the platform or the GPU is absent (the caller skips); the rig is otherwise ready, settled and measured.
+[[nodiscard]] bool openDropRig(DropRig& rig, const char* title) {
+    if (!rig.ctx.valid()) {
+        return false;
+    }
+    rig.window = rig.ctx.createWindow({.title = title, .width = 1280, .height = 720});
+    REQUIRE(rig.window.has_value());
+    rig.device = engine::rhi::Device::create();
+    if (!rig.device) {
+        return false;
+    }
+    rig.root = makeRoutingProject({{"models/props/", ""}, {"notes.txt", "notes\n"}});
+    rig.app = makeRoutingApp(*rig.device, *rig.window, rig.ctx, rig.root);
+    REQUIRE(rig.app.has_value());
+    rig.browser = dynamic_cast<engine::editor::AssetBrowserPanel*>(rig.app->panels().find("Assets"));
+    REQUIRE(rig.browser != nullptr);
+    rig.windowId = soleWindowId();
+    routingTicks(*rig.app, 2);
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("editor: a drag over a folder tile, a tree row and a crumb makes that folder the target (task F.3.1, I501)") {
+    // THE MISTAKE: IsItemHovered read before the item it belongs to.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i501")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    REQUIRE(chrome.contentsChildMax.x > chrome.contentsChildMin.x);
+
+    const engine::Vec2 contents = rectCentre(chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    REQUIRE(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Dragging));
+
+    const engine::editor::AssetDropSite* const tile =
+        siteIn(chrome, "models", chrome.contentsChildMin, chrome.contentsChildMax);
+    const engine::editor::AssetDropSite* const row = siteIn(chrome, "models", chrome.treeChildMin, chrome.treeChildMax);
+    REQUIRE(tile != nullptr);
+    REQUIRE(row != nullptr);
+    const engine::Vec2 treeMin = chrome.treeChildMin;
+    const engine::Vec2 treeMax = chrome.treeChildMax;
+    const engine::Vec2 contentsMin = chrome.contentsChildMin;
+    const engine::Vec2 contentsMax = chrome.contentsChildMax;
+    for (const engine::editor::AssetDropSite* const site : {tile, row}) {
+        const engine::editor::AssetDropSite found = *site;  // the record is rewritten by the next tick
+        const bool inTree = site == row;
+        const engine::Vec2 at =
+            clippedCentre(found.min, found.max, inTree ? treeMin : contentsMin, inTree ? treeMax : contentsMax);
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+        REQUIRE(app.tick());
+        REQUIRE(app.fileDropTarget().has_value());
+        CHECK(*app.fileDropTarget() == "models");
+        CHECK(chrome.fileDropOnSite);
+        CHECK(chrome.fileDropOutline.drawn);
+        CHECK(chrome.fileDropOutline.min == found.min);
+        CHECK(chrome.fileDropOutline.max == found.max);
+    }
+
+    // A crumb: inside models/, the root crumb names "".
+    app.requestAssetBrowserNavigate("models");
+    routingTicks(app, 3);  // the drag stays live: its pointer is fed every frame
+    const engine::editor::AssetDropSite* const crumb = [&]() -> const engine::editor::AssetDropSite* {
+        for (const engine::editor::AssetDropSite& site : chrome.folderDropSites) {
+            if (site.folder.empty() && site.min.x >= chrome.treeChildMax.x) {
+                return &site;
+            }
+        }
+        return nullptr;
+    }();
+    REQUIRE(crumb != nullptr);
+    const engine::editor::AssetDropSite crumbSite = *crumb;
+    const engine::Vec2 crumbAt = rectCentre(crumbSite.min, crumbSite.max);  // the row is above the pane: unclipped
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, crumbAt.x, crumbAt.y);
+    REQUIRE(app.tick());
+    REQUIRE(app.fileDropTarget().has_value());
+    CHECK(app.fileDropTarget()->empty());
+    CHECK(chrome.fileDropOnSite);
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, crumbAt.x, crumbAt.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a drag over a file tile or empty contents targets the folder shown (task F.3.1, I502)") {
+    // THE MISTAKE: a file tile treated as a site; a folder shown that is not the target.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i502")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 contentsMin = chrome.contentsChildMin;
+    const engine::Vec2 contentsMax = chrome.contentsChildMax;
+    const engine::Vec2 contents = rectCentre(contentsMin, contentsMax);
+
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    const engine::editor::AssetDropSite* const tile = siteIn(chrome, "models", contentsMin, contentsMax);
+    REQUIRE(tile != nullptr);
+    // Folders sort first, so notes.txt is the tile after models: one tile width and a gap to its right.
+    const engine::Vec2 tileCentre = clippedCentre(tile->min, tile->max, contentsMin, contentsMax);
+    const float tileWidth = tile->max.x - tile->min.x;
+    const engine::Vec2 fileAt{tile->min.x + tileWidth * 1.5F + 6.0F, tileCentre.y};
+    REQUIRE(fileAt.x < contentsMax.x);
+
+    for (const engine::Vec2 at : {fileAt, contents}) {
+        pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+        REQUIRE(app.tick());
+        REQUIRE(app.fileDropTarget().has_value());
+        CHECK(app.fileDropTarget()->empty());  // the root is the folder shown
+        CHECK_FALSE(chrome.fileDropOnSite);
+        CHECK(chrome.fileDropOutline.drawn);
+        CHECK(chrome.fileDropOutline.min == contentsMin);
+        CHECK(chrome.fileDropOutline.max == contentsMax);
+    }
+
+    // Inside models/, the folder shown is "models" and empty contents target it.
+    app.requestAssetBrowserNavigate("models");
+    routingTicks(app, 3);
+    const engine::Vec2 inside = rectCentre(chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, inside.x, inside.y + 40.0F);
+    REQUIRE(app.tick());
+    REQUIRE(app.fileDropTarget().has_value());
+    CHECK(*app.fileDropTarget() == "models");
+    CHECK_FALSE(chrome.fileDropOnSite);
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, inside.x, inside.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a drag outside the panel, or over a hidden tab, has no target (task F.3.1, I503)") {
+    // THE MISTAKE: a target from a panel that did not draw this frame.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i503")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const engine::Vec2 panelAt = rectCentre(chrome.contentsChildMin, chrome.contentsChildMax);
+
+    // Over the Viewport, above the panel: the drag is live but the panel is not under it.
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, 640.0F, 60.0F);
+    REQUIRE(app.tick());
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK(chrome.fileDropTooltip.empty());
+    CHECK_FALSE(chrome.fileDropHovered);
+
+    // The Console in front of the Assets tab: the panel does not draw, so nothing in it can be the target.
+    app.panels().setVisible("Console", true);
+    app.requestPanelFocus("Console");
+    routingTicks(app, 3);
+    const std::uint64_t assetsBefore = app.panelDrawnCount("Assets");
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, panelAt.x, panelAt.y);
+    routingTicks(app, 2);
+    CHECK(app.panelDrawnCount("Assets") == assetsBefore);
+    CHECK_FALSE(app.fileDropTarget().has_value());
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, panelAt.x, panelAt.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: the tooltip names the copy and the outline is drawn only for an accepted drag (task F.3.1, I504)") {
+    // THE MISTAKE: the peek rule broken -- an outline promised for a drop that is refused.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i504")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+    const std::string assetsLeaf{engine::editor::leafOf(rig.browser->root())};
+    REQUIRE_FALSE(assetsLeaf.empty());
+
+    const engine::Vec2 contents = rectCentre(chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    const engine::editor::AssetDropSite* const tile =
+        siteIn(chrome, "models", chrome.contentsChildMin, chrome.contentsChildMax);
+    REQUIRE(tile != nullptr);
+    const engine::Vec2 at = clippedCentre(tile->min, tile->max, chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    CHECK(chrome.fileDropTooltip == "Copy into " + assetsLeaf + "/models");
+    CHECK(chrome.fileDropOutline.drawn);
+
+    // The game running refuses the drop, so the panel promises nothing: the sentence, and no outline.
+    app.requestPlayControl(engine::editor::PlayControl::Play);
+    for (int i = 0; i < 8 && !app.playSession().active(); ++i) {
+        REQUIRE(app.tick());
+    }
+    REQUIRE(app.playSession().active());
+    routingTicks(app, 2);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    CHECK(chrome.fileDropTooltip == "Cannot drop here: the game is running; stop it to add files");
+    CHECK_FALSE(chrome.fileDropOutline.drawn);
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
+
+TEST_CASE("editor: a drag that leaves leaves no target and no hover behind (task F.3.1, I505)") {
+    // THE MISTAKE: the leave fed only on a later frame, or ImGui keeping the last drag position as a hover.
+    DropRig rig;
+    if (!openDropRig(rig, "drop i505")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const DropLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+
+    const engine::Vec2 contents = rectCentre(chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, contents.x, contents.y);
+    REQUIRE(app.tick());
+    const engine::editor::AssetDropSite* const tile =
+        siteIn(chrome, "models", chrome.contentsChildMin, chrome.contentsChildMax);
+    REQUIRE(tile != nullptr);
+    const engine::Vec2 at = clippedCentre(tile->min, tile->max, chrome.contentsChildMin, chrome.contentsChildMax);
+    pushDropEvent(SDL_EVENT_DROP_POSITION, rig.windowId, at.x, at.y);
+    REQUIRE(app.tick());
+    REQUIRE(app.fileDropTarget().has_value());
+
+    pushDropEvent(SDL_EVENT_DROP_COMPLETE, rig.windowId, at.x, at.y);  // nothing was dropped: the drag left
+    REQUIRE(app.tick());
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK_FALSE(chrome.windowHovered);
+    CHECK(app.fileDropPhase() == static_cast<int>(engine::editor::FileDropPhase::Idle));
+    CHECK(log.lines() == 0U);
+    REQUIRE(app.tick());
+    CHECK_FALSE(app.fileDropTarget().has_value());
+    CHECK_FALSE(chrome.windowHovered);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
 }

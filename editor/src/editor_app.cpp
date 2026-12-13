@@ -790,6 +790,9 @@ void EditorApp::restoreAfterPlay() {
 }
 
 void EditorApp::handleEvent(const platform::Event& ev) {
+    // task F.3.1: the drag in from the file manager. Folded first, so the session already knows this event when the
+    // switch below reads it.
+    fileDropSession.feed(ev, ctx->droppedText());
     if (windowTracker.has_value()) {
         // task F.2.1: polled and injected events both pass through here. Only windowPrefsWriteDue decides a write.
         windowTracker->observe(ev);
@@ -815,8 +818,26 @@ void EditorApp::handleEvent(const platform::Event& ev) {
         case platform::EventType::WindowFocusLost:
             windowFocused = false;
             break;
+        case platform::EventType::DropPosition:
+        case platform::EventType::DropFile:
+        case platform::EventType::DropText:
+        case platform::EventType::DropComplete:
+            // task F.3.1 (D11): ImGui sees no mouse during a drag, so the drag's own position is fed to it, on every
+            // frame until the drag ends. A finished session ignores the event, and a pointer already released stays so.
+            if (fileDropSession.phase() == FileDropPhase::Dragging ||
+                fileDropSession.phase() == FileDropPhase::Dropped) {
+                layer.setDragPointer(ev.drop.x, ev.drop.y);
+            }
+            break;
+        case platform::EventType::DropBegin:
+            break;  // (0, 0) is not a position
         default:
             break;  // resize is the swapchain's business
+    }
+    if (fileDropSession.phase() == FileDropPhase::Abandoned) {
+        // A leave or a cancel (COMPLETE with nothing) feeds ImGui "the mouse left" so no hover lingers; a mouse event
+        // ends it without one (the mouse is back and ImGui reads it itself).
+        layer.releaseDragPointer(fileDropSession.endedByComplete());
     }
     // task 4.7.1 (D5): the last statement. A focus change re-decides game focus first (a loss releases what the game
     // holds), then the event reaches the game's state iff the game has focus.
@@ -1511,6 +1532,19 @@ bool EditorApp::tick() {
         ++playLockRefusals;
         pendingEditAction.reset();
     }
+    if (assetBrowserPanel != nullptr) {
+        // task F.3.1: the drag's view for the panel, reconciled before the draw and never owned. The hover asks the
+        // rules the pointer alone can decide (the files are unknown until the drop, on Cocoa).
+        const bool dragLive =
+            fileDropSession.phase() == FileDropPhase::Dragging || fileDropSession.phase() == FileDropPhase::Dropped;
+        assetBrowserPanel->setFileDrag({.live = dragLive,
+                                        .hoverRefusal = fileDropVerdict({.projectOpen = project.isOpen(),
+                                                                         .gameRunning = playSessionValue.active(),
+                                                                         .hasTarget = true,
+                                                                         .hasFile = true,
+                                                                         .copyBusy = false},
+                                                                        FileDropStage::Hover)});
+    }
     layer.beginFrame();
     if (windowTracker.has_value() && layer.uiScale() != windowMinimumScale) {
         applyWindowMinimum();  // the scale is re-resolved every frame; both sides come out of the same quantiser
@@ -1710,6 +1744,15 @@ bool EditorApp::tick() {
     // string copied out of the shell state, so this file still names no ImGui symbol (I159(c)).
     keyboardFocusPanel = std::move(ui.keyboardFocusWindow);
     tabProbeSpan = ui.tabProbe;  // task F.2.3: measured after the draw walk, copied out as plain floats
+    // task F.3.1: the target the Assets panel drew for the live drag, drained EVERY tick (a stale one must not
+    // outlive the drag). A finished drop ends the drag: ImGui is told the pointer left, and the session starts over.
+    lastFileDropTarget = assetBrowserPanel != nullptr ? assetBrowserPanel->takeFileDropTarget() : std::nullopt;
+    if (fileDropSession.phase() == FileDropPhase::Dropped) {
+        layer.releaseDragPointer(true);
+    }
+    if (fileDropSession.phase() == FileDropPhase::Dropped || fileDropSession.phase() == FileDropPhase::Abandoned) {
+        fileDropSession.reset();
+    }
     // task 4.7.1: the control the toolbar accepted (a click, a request or a chord), applied once; then game focus is
     // decided from the keyboard's new holder (the Viewport two ticks after Play, D5).
     if (ui.playControlPressed.has_value()) {

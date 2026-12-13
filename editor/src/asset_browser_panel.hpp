@@ -22,6 +22,7 @@
 #include <aero/editor/asset_actions.hpp>         // task E.4.3 -- AssetOpRefusal, AssetNameRefusal (pure)
 #include <aero/editor/asset_browser_chrome.hpp>  // task E.6.3 -- the chrome's layouts, counts and record (pure)
 #include <aero/editor/asset_view.hpp>            // task 3.1.3 -- AssetViewMode, TileSize (pure enums, ImGui-free)
+#include <aero/editor/file_drop.hpp>             // task F.3.1 -- FileDropRefusal (pure)
 #include <aero/editor/panel.hpp>
 #include <aero/editor/project.hpp>  // task 4.6.1: ProjectLanguage (pure)
 #include <aero/editor/project_files.hpp>
@@ -339,6 +340,23 @@ public:
     [[nodiscard]] std::size_t dropTargetsAccepted() const noexcept { return dropTargetsAcceptedCount; }
     [[nodiscard]] const std::string& contextMenuTarget() const noexcept { return contextTarget; }
 
+    // ---- task F.3.1: a file dragged in from the file manager ------------------------------------------------------
+    // What EditorApp knows about the drag, reconciled every tick before the draw and never owned: `live` is a drag
+    // over the window (the session is Dragging or Dropped); `hoverRefusal` is the verdict the hover asks (rules 1, 2
+    // and 5 -- the files are unknown until the drop).
+    struct FileDragView {
+        bool live = false;
+        FileDropRefusal hoverRefusal = FileDropRefusal::None;
+    };
+    void setFileDrag(const FileDragView& view) noexcept { fileDrag = view; }
+    // The folder the last onDraw's live drag was over (a drop site's, else the folder shown), or nullopt. Taking it
+    // empties it -- the takeRenameRequest shape.
+    [[nodiscard]] std::optional<std::string> takeFileDropTarget() noexcept {
+        std::optional<std::string> target = std::move(pendingFileDropTarget);
+        pendingFileDropTarget.reset();
+        return target;
+    }
+
     // ---- task E.6.3: the chrome (D8, D14) ---------------------------------------------------------------------
     // What the last onDraw DREW -- the header's rects, the crumbs, the tree, the tiles, the footer -- every member
     // written from ImGui's answers at the draw, never copied from a layout's input.
@@ -446,6 +464,8 @@ private:
     // BeginDragDropTarget returned true -- F18's asymmetry, the opposite of EndChild's rule, and
     // getting it backwards is an IM_ASSERT abort rather than a wrong picture.
     void attachFolderDropTarget(const std::string& folderRelative);
+    // task F.3.1: after both panes, while this panel's window is the current one.
+    void drawFileDropTarget();
     // task E.4.3: the move arm of the drag source, as its OWN function rather than a second branch,
     // so each stays 1:1 Begin/End with no return between the pair.
     void beginAssetMoveBranch(const std::string& relativePath, const char* previewText, AssetKind kind,
@@ -534,6 +554,12 @@ private:
     float scrollMaxYAtDraw = 0.0F;                  // written at the END of every onDraw
     // ---- task E.6.3 ------------------------------------------------------------------------------------------
     AssetChromeRecord chrome;  // opened at the TOP of every onDraw
+    // task F.3.1: setFileDrag's value, the folder site the pointer is over this frame (empty while none), and the
+    // target this frame drew.
+    FileDragView fileDrag;
+    bool hoveredSiteValid = false;
+    AssetDropSite hoveredSite;
+    std::optional<std::string> pendingFileDropTarget;
     // task 4.6.1: the open project's language, latched from the context on the first statement of every onDraw, so
     // every kind question the panel asks (the filter, the search, a tile's kind) reads one value per frame.
     ProjectLanguage languageValue = ProjectLanguage::Ts;
