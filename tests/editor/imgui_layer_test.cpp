@@ -40682,3 +40682,32 @@ TEST_CASE("editor: the INFO line counts skipped links, sidecars and special file
     CHECK(app.tick() == false);
     rig.app.reset();
 }
+
+TEST_CASE("editor: a staging name is chosen over the hidden names too, so a leftover one is never touched "
+          "(task F.3.1, I521)") {
+    // THE MISTAKE: the staging name picked over a listing without hidden entries, so a leftover `.aero-drop` collides
+    // with it: the copy fails, and the cleanup then trashes the leftover.
+    DropRig rig;
+    rig.root = makeRoutingProject({{".aero-drop", "leftover"}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i521")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    REQUIRE(dropReadBytes(landAssets(rig, ".aero-drop")) == "leftover");
+
+    const std::vector<std::string> paths{source + "/a.png"};
+    dropOnFolder(rig, "", paths);
+    REQUIRE(settleDrop(app).idle);
+
+    CHECK(dropReadBytes(landAssets(rig, "a.png")) == "a-bytes");
+    CHECK(dropReadBytes(landAssets(rig, ".aero-drop")) == "leftover");
+    CHECK(log.at(engine::LogLevel::Warn, "drop: ").empty());
+    CHECK(log.at(engine::LogLevel::Info, "drop: ").size() == 1U);
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
