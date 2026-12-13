@@ -39408,6 +39408,45 @@ TEST_CASE("editor: Import Details names a material and a folder as needing no im
     app.reset();
 }
 
+TEST_CASE("editor: Import Details tells a .ts by the project's language, text in a C++ project (task F.2.3, I516)") {
+    engine::platform::Context ctx;
+    if (!ctx.valid()) {
+        AERO_SKIP_OR_FAIL("no platform context");
+    }
+    std::optional<engine::platform::Window> window =
+        ctx.createWindow({.title = "route i516", .width = 640, .height = 360});
+    REQUIRE(window.has_value());
+    std::optional<engine::rhi::Device> device = engine::rhi::Device::create();
+    if (!device) {
+        AERO_SKIP_OR_FAIL("no GPU device");
+    }
+    // The manifest of a C++ project is rewritten after createProject, exactly as I363 does.
+    const engine::editor::ProjectCreateOutcome created =
+        engine::editor::createProject(uniqueProjectLocation(), "MyGame", "0.1.0", TS);
+    REQUIRE(created.problem == engine::editor::CreateProblem::Ok);
+    engine::editor::ProjectManifest manifest = created.manifest;
+    manifest.language = engine::editor::ProjectLanguage::Cpp;
+    REQUIRE(
+        engine::editor::writeTextFileAtomic(created.root + "/project.json", engine::editor::writeProjectText(manifest))
+            .empty());
+    REQUIRE(engine::editor::ensureDirectory(created.root + "/assets/scripts").empty());
+    REQUIRE(
+        engine::editor::writeTextFileAtomic(created.root + "/assets/scripts/a.ts", "export const x = 1;\n").empty());
+
+    std::optional<engine::editor::EditorApp> app = makeRoutingApp(*device, *window, ctx, created.root);
+    REQUIRE(app.has_value());
+    app->setFocusRoutingEnabled(false);  // a routed raise would put another panel over Import Details
+
+    app->requestAssetBrowserSelectEntry("scripts/a.ts");
+    app->requestPanelFocus("Import Details");
+    routingTicks(*app, 3);
+    CHECK(app->importDetailsStatusText() == "'scripts/a.ts' is a text file: it needs no import.");
+
+    app->requestQuit();
+    CHECK(app->tick() == false);
+    app.reset();
+}
+
 // ---- task F.3.1: the drag reaches ImGui and the Assets panel (I501-I505) ------------------------------------------
 //
 // A drag from the file manager moves no SDL mouse, so these cases push the five SDL drop events on the editor's only

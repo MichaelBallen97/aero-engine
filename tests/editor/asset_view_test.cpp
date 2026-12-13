@@ -1974,3 +1974,12 @@ TEST_CASE("asset view: importNotNeededText keeps the old sentence for a file no 
     // A Model-kind name reaching here is one no importer claimed: it is never told it "needs no import".
     CHECK(importNotNeededText("boat.glb", false, TS) == "'boat.glb': no importer claims this file type.");
 }
+
+TEST_CASE("asset view: a folder named like a scene is told it is a folder, not a scene (task F.2.3, AV80)") {
+    CHECK(importNotNeededText("levels/x.scene.json", true, TS) ==
+          "'levels/x.scene.json' is a folder: it needs no import.");
+    CHECK(importNotNeededText("x.scene.json", true, CPP) == "'x.scene.json' is a folder: it needs no import.");
+    // The control: the same name as a file is a scene.
+    CHECK(importNotNeededText("levels/x.scene.json", false, TS) ==
+          "'levels/x.scene.json' is a scene: it needs no import.");
+}
