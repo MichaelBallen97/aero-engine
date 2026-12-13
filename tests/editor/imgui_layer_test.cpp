@@ -40404,3 +40404,79 @@ TEST_CASE("editor: a copy that finishes while the game plays lands, and Stop lea
     CHECK(app.tick() == false);
     rig.app.reset();
 }
+
+TEST_CASE("editor: a file drag still hovers and lands while the search field holds the keyboard (task F.3.1, I515)") {
+    // THE MISTAKE: a hover verdict an active text field blocks. A file drag sends no click to end the field's edit, so
+    // a blocked verdict would leave the drag with no target. ImGui's InputText sets ActiveIdAllowOverlap while the
+    // button is up (imgui_widgets.cpp:5004), so IsWindowHovered and IsItemHovered stay true with no flag; this pins it.
+    // Seeded red by adding `&& ImGui::GetActiveID() == 0` to drawFileDropTarget's windowHovered.
+    DropRig rig;
+    rig.root = makeRoutingProject({{"models/", ""}, {"notes.txt", "notes\n"}});
+    const std::string source = uniqueProjectLocation();
+    dropWriteBytes(source + "/a.png", "a-bytes");
+    if (!openLandApp(rig, "drop i515")) {
+        AERO_SKIP_OR_FAIL("no platform context or GPU device");
+    }
+    const LandLogCapture log;
+    engine::editor::EditorApp& app = *rig.app;
+    const engine::editor::AssetChromeRecord& chrome = rig.browser->chromeRecord();
+
+    // A click in the Assets panel's search field: the field is active and stays so (no later click ends it). The
+    // motion and the press go in one tick, as ImGui's input trickling wants them.
+    const engine::editor::AssetDrawnRect search =
+        chrome.headerRects[static_cast<std::size_t>(engine::editor::AssetHeaderControl::Search)];
+    REQUIRE(search.drawn);
+    const engine::Vec2 fieldAt = rectCentre(search.min, search.max);
+    const auto mouse = [&](SDL_EventType type) {
+        SDL_Event e{};
+        e.type = type;
+        if (type == SDL_EVENT_MOUSE_MOTION) {
+            e.motion.windowID = rig.windowId;
+            e.motion.which = 1;
+            e.motion.x = fieldAt.x;
+            e.motion.y = fieldAt.y;
+        } else {
+            e.button.windowID = rig.windowId;
+            e.button.which = 1;
+            e.button.button = SDL_BUTTON_LEFT;
+            e.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            e.button.clicks = 1;
+            e.button.x = fieldAt.x;
+            e.button.y = fieldAt.y;
+        }
+        REQUIRE(SDL_PushEvent(&e));
+    };
+    mouse(SDL_EVENT_MOUSE_MOTION);
+    mouse(SDL_EVENT_MOUSE_BUTTON_DOWN);
+    REQUIRE(app.tick());
+    mouse(SDL_EVENT_MOUSE_BUTTON_UP);
+    routingTicks(app, 2);
+
+    // ANTI-VACUITY: text reaches the field, so it is the active item; one Backspace empties it again.
+    SDL_Event text{};
+    text.type = SDL_EVENT_TEXT_INPUT;
+    text.text.windowID = rig.windowId;
+    text.text.text = "n";
+    REQUIRE(SDL_PushEvent(&text));
+    routingTicks(app, 3);
+    REQUIRE(app.assetBrowserSearchHitCount() > 0U);
+    f13Press(app, rig.windowId, F13_BACKSPACE, 0);
+    routingTicks(app, 3);
+    REQUIRE(app.assetBrowserSearchHitCount() == 0U);
+
+    const std::vector<std::string> paths{source + "/a.png"};
+    const engine::Vec2 at = hoverFolder(rig, "models");
+    REQUIRE(app.fileDropTarget().has_value());
+    CHECK(*app.fileDropTarget() == "models");
+    CHECK(chrome.fileDropOnSite);
+    CHECK(chrome.fileDropOutline.drawn);
+
+    dropPaths(rig, at, paths);
+    REQUIRE(settleDrop(app).idle);
+    CHECK(log.at(engine::LogLevel::Warn, "drop: ").empty());
+    CHECK(dropReadBytes(landAssets(rig, "models/a.png")) == "a-bytes");
+
+    app.requestQuit();
+    CHECK(app.tick() == false);
+    rig.app.reset();
+}
