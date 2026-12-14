@@ -75,6 +75,7 @@ and Phase 5, and its Notion `Phase #` is `4.75`.
 | `editor.md`, `editor-invariants.md`, `editor-projects.md` | `editor/**`, `tests/editor/**` | conventions, panels, focus, scenes and projects |
 | `editor-assets.md` | the editor's asset, material and thumbnail sources | the AssetDatabase, browser, watcher, materials, thumbnails |
 | `editor-importers.md` | the editor's importer sources | glTF, FBX, OBJ, Blender and Assimp import |
+| `session-end.md` | every session (it has no `paths`) | the closing line of a session, and no process left running |
 
 ### The phase table
 
