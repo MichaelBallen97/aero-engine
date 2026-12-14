@@ -20,9 +20,9 @@ Camera's frustum and inset, judged with Play by one check, `checkCamera` (`.clau
 (#146, `bcee313`): a full-screen start, transparent on Cocoa until full screen (`.claude/rules/boundary-guards.md`,
 R42), the window kept as it was left and never under 1024 × 640 points, and View ▸ Viewport's options kept in
 `editor_prefs.json` (`docs/09` §8.5). F.2.3 + F.3.1 (#147, `5858176`, macOS 12 / 12): a selection ACT brings its panel
-to the front, never a target change, and files dragged in from the file manager are copied into the Assets panel's
-folder on a worker thread and import; a mouse event ends the drag only when the system reports no button held
-(`Context::systemMouseButtonHeld()`, R43; both in `.claude/rules/editor.md`).
+to the front, never a target change, and files dragged in from the file manager are copied, without their sidecars
+(R43), into the Assets panel's folder on a worker thread and import; a mouse event ends the drag only when the system
+reports no button held (`Context::systemMouseButtonHeld()`; both in `.claude/rules/editor.md`).
 Since #141 (`56b4f75`), vcpkg builds kubazip from an overlay port,
 `cmake/vcpkg-ports/kubazip/`, because upstream rewrote its history and moved its tags (R41). The overlay goes only with
 a baseline bump to vcpkg `504152f3f` or later. **Phase 4 (Scripting) is COMPLETE**, gate met 2026-11-15 on macOS
