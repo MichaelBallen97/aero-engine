@@ -447,6 +447,30 @@ a **human mouse/keyboard pass** recorded per OS in `editor/VALIDATION.md`.
   `cameraPreview.nativeColorTexture()`, then `AddImage(`, all inside `drawHud`. A further texture the viewport hands
   ImGui gets the same prepare → read → draw order inside the draw walk, and a clause of its own.
 
+## File drops from the file manager (task F.3.1)
+
+- **ImGui sees a file drag only through the fed mouse position, never through an ImGui drag-drop source.**
+  `ImGuiLayer::beginFrame` feeds the position `setDragPointer` recorded with `AddMousePosEvent` on every frame of a
+  drag, AFTER `ImGui_ImplSDL3_NewFrame` and before `ImGui::NewFrame`: the backend queues the host cursor on every
+  `NewFrame` of a focused window (`imgui_impl_sdl3.cpp:755-791`) and the last position queued in a frame wins
+  (`imgui.cpp:11139-11148`), so a feed placed before it is lost (I524). A drag that leaves or is cancelled feeds
+  `-FLT_MAX` once. With no payload, the router's live-payload Hold, the Viewport, the Hierarchy and ImGuizmo see
+  nothing of a file drag.
+- **A drag session never ends on an input event that arrives while the system holds a mouse button.** Only
+  `DropComplete` ends a drag, or a mouse event that arrives with no button held (X11's refused drop). A drop event that
+  follows a mouse-event end in the same tick resumes the drag with its items. The button is the system's answer
+  (`Context::systemMouseButtonHeld()`), never `InputState`, which never sees a press made in another app. macOS brings
+  the window forward under a held drag and SDL sends a motion then (task F.3.1, Addendum 3; DF28–DF32, I525–I528).
+- **The copy worker touches only the filesystem and its own job.** No log, no rename, no remove, no AssetDatabase,
+  World or ImGui (DF21 reads `file_drop_copy.cpp` for each); it publishes once with a release store that `finished()`
+  acquires. Everything that names, moves or trashes an entry in the project runs on the main thread, through
+  `asset_actions.cpp` (`planAssetOp`, `executeAssetOpPlan`), followed by one rescan. **`file_drop_copy.cpp` is the only
+  `editor/src/*.cpp` file that names `std::thread`** (DF21; its private header declares the member): a second thread
+  site fails that case, and widening it is a decision with rules of its own, never a test edit.
+- **A dropped `.meta` is never copied**, at the top level (DF14) or inside a folder (DF16). The duplicate-GUID repair
+  keeps a GUID for the first path in byte order (`docs/08`, R43), so a copied sidecar could take an asset's identity
+  and every scene reference with it.
+
 ## Viewport picking (tasks F.1.1, F.1.2)
 
 - **Every viewport pick reads `ViewportPanel::pickAt`'s one `PickRequest`**, the click and both drop paths alike, and

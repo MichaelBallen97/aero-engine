@@ -134,7 +134,9 @@ window under the mouse and no button down (pinned `imgui_impl_sdl3.cpp:778`). A 
 `SDL_EVENT_MOUSE_MOTION` and `SDL_EVENT_MOUSE_BUTTON_DOWN` to the editor's window in the same tick, so a button is down
 when the next `NewFrame` runs, then moves and releases with more pushed events (`I409`, `I410`). The window is found
 through `SDL_GetWindows`: the editor renames it, so a title lookup finds nothing. A real cursor moved during a local run
-mixes its own motion in. **A HOVER needs a held button too (F.1.3)**: with the window focused and no button down, the
+mixes its own motion in. Do not move the mouse or press a mouse button while the drop cases run: I528 reads the live
+system button, and a real motion ends a live drag when no button is held.
+**A HOVER needs a held button too (F.1.3)**: with the window focused and no button down, the
 backend overwrites a pushed position with the host cursor on every `NewFrame`, so a hover case pushes its move with
 `SDL_BUTTON_X1` held in the same batch, a button that starts no camera gesture and clicks no widget (`I448`, `I458`).
 **A key is pressed the same way since F.1.3**: `f13KeyDown` / `f13KeyUp` push `SDL_EVENT_KEY_DOWN` /

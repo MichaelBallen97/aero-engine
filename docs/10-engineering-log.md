@@ -87,6 +87,8 @@ validation pass exists for any task in any phase.** N-E = not executable, N-R = 
 | F.1.5 Camera frustum and preview | #145 | `28e745f` | **9 / 9** executable rows; row 10 (a 2× display) NOT EXECUTABLE (macOS, Release at `ac5df79` with profiling on, row 8 in Debug, on two 1× displays: Main Camera's twelve frustum lines and the inset's one-dp outline, a field-of-view drag, a gizmo move and three Undos followed at once, Gizmos off and on, Play showing the inset's framing, the inset hiding, returning and taking the widget's corner, a click on the inset, a light and two cameras, the near plane through 0 in Edit, and Debug Play at a near plane of 0 with no abort; row 9 recorded the inset's cost, 124.9 µs per frame; row 10 is the only witness of seed V1) |
 | F.2.1 Full-screen start and remembered window state | #146 | `bcee313` | **14 / 14** executable rows with F.2.2, one page for both; row 15 (a display of another UI scale) NOT EXECUTABLE (macOS, Release at `613d557`, rows 7 and 10 carried from `fa83813`, on two 1× displays: a first run with 0 title-bar frames in 559 recorded, leaving full screen to 1920 × 1080 at (760, 180), the green button and a full-screen relaunch with 0 in 459, a windowed rect kept exactly on both displays, a zoomed window kept through a minimize and a Dock quit, off-display, oversize and corrupt saved rects, the 1024 × 640 minimum, and Ctrl+Cmd+F toggling once with the top band kept). The first pass, at `fa83813`, scored 12 / 14: row 1 saw the windowed window for about 83 ms before the full-screen Space, which `1562f9f`'s transparent start fixed, and row 6's own input was wrong (a 4000 × 3000 rect whose centre lies on no display). Story 1's demo waits on F.3.1 |
 | F.2.2 Viewport options in the View menu | #146 | `bcee313` | **14 / 14**: the same page, PR and merge as F.2.1 (rows 1–8 and 15 are F.2.1's, rows 9–14 and row 7's HUD at the minimum this task's: each View ▸ Viewport control changing the view and no ID-conflict box on the two "Viewport" items, no chip, six options kept over a restart, the submenu live in Play and Pause, the gizmo inert under a dismissing click and a slider drag, and a held slider writing the file once, 33 ms after its release). The first pass found the two "Viewport" items sharing one ImGui ID, fixed in `6af7301`. Story 2's demo: 5 / 5 executable rows PASS on a build of `main` (2026-12-09) |
+| F.2.3 Selection routing that always lands | #147 | `5858176` | **12 / 12** executable rows with F.3.1, one page for both; none NOT EXECUTABLE (macOS, Release, steps 2–5 at `9bee535` and steps 1 and 6–12 re-run at `8c2eecf`, on two 1× displays: a second click on the same material and on the same model raising the Material and Import Details panels, the fallback raise scrolling its tab into view, a gizmo press raising nothing, and Import Details naming an unclaimed file's kind) |
+| F.3.1 Drag files in from the file manager | #147 | `5858176` | **12 / 12**: the same page, PR and merge as F.2.3 (steps 6–11 this task's: a Finder drag landing in the folder shown and importing, the outline and the tooltip kept through the editor's activation and refused in Play, a leave and an Esc leaving nothing behind, a large copy with the editor live, a Viewport drop refused, and a folder with a link and a sidecar). The first pass, at `9bee535`, scored 11 / 12: step 7's outline and tooltip vanished when macOS brought the editor forward under a held drag, fixed in `ce6627a`, `d3dc1f0` and `a8fb955`. Story 1's demo: 6 / 6 executable rows PASS on a build of `main` (2026-12-14) |
 
 **E.3.2 landed before E.3.1** — legal, disjointly id-reserved; the reservation is discharged and the
 numbering is contiguous.
@@ -23753,3 +23755,246 @@ the math guard 693 → 700 and, with the two in `editor/src`, project-no-delete'
 figure 182 → 183; platform and scene stay at 100. `ctest -N` unchanged at 234 (221 shader-tools-OFF, 107
 reflect-tools-OFF). doctest 2101 / 2763 / 492 / 52 / 77 / 14 / 28 (`aero_tests` +15, shell +37, ImGui +13);
 reflect-tools-OFF `aero_tests` 2069, shader-tools-OFF 1961.
+
+### F.2.3 + F.3.1 — Selection routing that always lands, and Drag files in from the file manager — every selection act brings its panel to the front, a second click on the same thing included, and files dragged in from the file manager are copied into the Assets panel's folder and import as if placed there on disk; Story 3's first task and Story 1's last
+
+**What shipped** (PR #147, merge `5858176`, 27 commits `2b59621..8cd6aeb`): the plan's seven steps, one
+commit each (`2b59621`, `ae162e5`, `3816c77`, `218eebb`, `b94eb9b`, `ad9da37`, `e620b83`); round 1's three fixes
+(`c8dfc0d`, `ff91909`, `aa92339`) and its test commit (`28e657c`); eleven test-only commits that closed the first
+sabotage run's holes (`90561ee..9bee535`); the manual pass's fix, Addendum 3's three steps (`ce6627a`, `d3dc1f0`,
+`a8fb955`); one test-only commit that closed the second run's holes (`8c2eecf`); and one that declared two of its cases'
+Contexts const for clang-tidy (`8cd6aeb`).
+- **Routes come from selection acts** (`context_router.{hpp,cpp}`, Step 1). `ContextRouter::observe(const
+  RouteObservation&)`, once per tick, replaces `observeEntitySelection`, `observeMaterialTarget` and
+  `observeImportTarget`. An entity act is a change of `Selection::revision()`, a click on the entity already selected
+  included. An asset act is a change of `AssetBrowserPanel::selectActCount()`, which counts every `SelectEntry` the
+  panel applies (a tile, a list row, a search hit, `requestSelectEntry`), and the five follow-ups that select their
+  result: a rename, a move, New Folder, New Material and Save as Prefab. `RevealPath` and the context menu's right-click
+  are not acts. An asset act routes to Material when its path is the Material session's target after the tick's
+  reconcile, and to Import Details once the import session has settled on its path and claims it (any state but
+  `NotImportable`); until then it waits, and the wait is not a Hold. Every other act routes nowhere and cancels the
+  route pending before it. Within one tick E.3.2's priority decides; across ticks the later act replaces a pending
+  route, held or waiting. A held route is delivered when its Hold ends unless superseded. The router still derives
+  nothing, Focus Follows Selection still gates the latch and never the observation, and a gizmo press routes nothing.
+- **The fallback raise shows its tab** (`shell_ui.cpp`, Step 2). The `SetWindowFocus` arm, used while the keyboard is
+  in a sibling tab of the target's node, also queues the target's dock tab with `TabBarQueueFocus`, so an overflowing
+  tab row scrolls it into view. The queue is still one line in `shell_ui.cpp`, below `switch (routeRaise(facts))`
+  (I159). Shrinking the tabs (`FittingPolicyShrink`) was rejected: it clips every label.
+- **Import Details names what needs no import** (`asset_view.cpp`, `import_details_panel.cpp`, Step 3).
+  `importNotNeededText(relativePath, isFolder, language)` gives `'<path>' is a material: it needs no import.` for a
+  texture, an audio file, a script, a scene, a material, a prefab, a text file or a folder; only an unknown kind, or a
+  model no importer claims, keeps `no importer claims this file type`. The panel reads the project's language. The
+  route table, one row per selection with the case that proves it, went into `.claude/rules/editor.md` (`### The route
+  table (task F.2.3)`), and the rules' mentions of the old `observe*` calls were reworded.
+- **Platform drop events** (`engine/platform`, Step 4). `EventType` gains `DropBegin`, `DropPosition`, `DropFile`,
+  `DropText` and `DropComplete`, each carrying `Event::drop` (`DropData{x, y}`, window points from the content area's
+  top-left; `DropBegin`'s (0, 0) is no position). The path or text is copied while the event is translated, because SDL
+  frees its temporary string at the next poll, and `Context::droppedText()` returns the copy until the next
+  `pollEvent`. SDL's drop names appear only in `platform.cpp`; `PlaySession::feed`'s exhaustive switch takes the five
+  arms, and a drop never reaches a game (GI16).
+- **The drag reaches ImGui and the Assets panel** (`file_drop.{hpp,cpp}`, `imgui_layer.cpp`, `asset_browser_panel.cpp`,
+  Step 5). `FileDropSession` (pure: Idle, Dragging, Dropped, Abandoned) folds each event in `EditorApp::handleEvent`.
+  `ImGuiLayer::setDragPointer` feeds the drag's position with `AddMousePosEvent` on every frame of a drag, after
+  `ImGui_ImplSDL3_NewFrame` and before `ImGui::NewFrame`; a drag that leaves or is cancelled feeds `-FLT_MAX`. No ImGui
+  drag-drop source is made, so the router's live-payload Hold, the Viewport, the Hierarchy and ImGuizmo see nothing.
+  The panel records its target from ImGui hover under the fed position: a folder site `attachFolderDropTarget` serves
+  (a tree row, a folder tile or list row, a crumb), else the folder shown, and none outside the panel or while it is
+  not drawn. It outlines the target in `ImGuiCol_DragDropTarget`, 2 points, and a tooltip says `Copy into
+  assets/<folder>` or `Cannot drop here: <reason>`, from `fileDropVerdict(facts, FileDropStage::Hover)` (rules 1, 2
+  and 5; rule 3 is the hover itself and rule 4 is unknowable before the drop on Cocoa).
+- **The copy job** (`file_drop_copy.{hpp,cpp}`, Step 6). `FileDropCopy::start(FileDropJobSpec, held)` owns one
+  `std::thread` with an atomic stop flag; the worker touches only the filesystem and its job, publishes once with a
+  release store (`finished()` acquires), never logs, never renames or removes (the TU holds neither word). Each accepted
+  item is copied into a hidden `.aero-drop-<n>` staging entry in the destination (`dropStagingLeaves`), a file by
+  `copy_file`, a folder by an explicit-stack walk that skips and counts links, `.meta` sidecars and special files.
+  `aero_editor_core` links `Threads::Threads` PRIVATE.
+- **The drop lands** (`editor_app.cpp`, Step 7). `startFileDrop` asks `fileDropVerdict(facts, Commit)` in the tick
+  that polled the drop's `DropComplete` (no project; Play; no target; no file; a copy running: one WARN each) and then
+  refuses items one by one (inside the project or containing it, a symlink, a `.meta`, a name `validateAssetName`
+  refuses, gone or another kind). `commitFinishedFileDrop`, on the main thread, names each item its own leaf or the next
+  free `<stem>-<n><suffix>` by `uniqueAssetFileName` over the destination's complete listing, ASCII-case-folded, with a
+  name whose `.meta` exists counted as taken; it re-checks the name and renames through `planAssetOp(Rename)` and
+  `executeAssetOpPlan`, trashes what cannot be committed through `planAssetOp(Delete)`, logs one INFO line per item,
+  and requests one rescan. While a copy runs a second drop is refused, and Move, Rename and Delete of the destination
+  or any folder above it are refused (`dropDestinationLocked`); a project change or quit stops, joins and trashes into
+  the project the copy started in. A finished copy of another project's job is not committed (the swap lands at the
+  tick's end).
+- **Round 1's fixes.** The copy worker judges each source again before opening it (`ff91909`, Addendum 2):
+  `copyOneItem` re-runs `classifyDropItem` with trailing separators trimmed, and `copyDirectoryEntries` requires
+  `is_directory(symlink_status(dir))` first (DF23–DF25). I515 (`c8dfc0d`) pins that an active search field leaves a
+  file drag's hover and landing intact.
+- **The manual pass's fix** (Addendum 3, `ce6627a`, `d3dc1f0`, `a8fb955`). `Context::systemMouseButtonHeld()` reads
+  `SDL_GetGlobalMouseState` (only in `platform.cpp`). A mouse event ends a `Dragging` session only when the system
+  reports no button held: `needsSystemButton(type)` is asked before `feed`, so the platform is read only for a mouse
+  event that meets a live drag, and `EditorApp::setSystemMouseButtonForTest` replaces the answer in tests. A drop event
+  that follows a mouse-event end in the same tick resumes the session with its items and pointer; an end by
+  `DropComplete` stays final and `DropBegin` never resumes.
+
+**Code-review rounds.** Round 1 (`efb47f3..e620b83`, the seven steps): five gaps, none blocking.
+- Should-fix 1, an active `InputText` (the Assets search) would block every file-drop hover: **refuted**.
+  `InputTextEx` sets `g.ActiveIdAllowOverlap = !io.MouseDown[0]` on each frame it draws while active
+  (`imgui_widgets.cpp:5004`), and a file drag holds no button SDL saw; I515 pins it, red under a seeded
+  `&& GetActiveID() == 0`.
+- Should-fix 2, the worker never re-checks a source, a window of minutes on a multi-item drop: Addendum 2, `ff91909`.
+- Should-fix 3, I498 pinned New Material's follow-up act, not the plan's rename: `28e657c`.
+- Minors: a comment that stopped mid-sentence (`aa92339`), and DF15, DF19 and DF20 missing `task F.3.1, ` (`28e657c`).
+Round 2 (`e620b83..28e657c`) approved with no finding. Round 3 (`9bee535..a8fb955`, Addendum 3) approved with no
+finding; it traced each new case red under the mistake it exists for.
+
+**The sabotage matrix.** Every row on `macos-debug`.
+- The first run, 167 seeds at `28e657c` (98 shell, 54 ImGui GPU, 9 `aero_tests`, 4 validation witnesses, 2 rows the
+  design expected green): 146 RED, 4 VALIDATION (`S97` step 8, `S98` and `S99` step 7, `S100` step 9) and 17 HOLEs.
+  `S137` and `S138` (the copy worker's queued-folder check deleted or switched to the path overload) were expected
+  green: no deterministic case can swap a folder between the queue and the open (Addendum 2's G15). Fifteen were real:
+  shell `S3`, `S21`, `S25` (router), `S42`, `S47` (the asset view and Import Details), `S121`, `S124` (the worker), and
+  GPU `S86`, `S87`, `S89`, `S93`, `S143`, `S145`, `S157`, `S166` (the drop path). RT45–RT47, AV80, I516, DF26, DF27 and
+  I517–I524 closed them in eleven test commits, and each re-ran red. I524 reproduces the ImGui backend's host-cursor
+  overwrite with `SDL_RaiseWindow`, which gives the window the keyboard without mouse focus; a lane that cannot focus
+  the window ends it with a MESSAGE, and steps 6–7 witness it.
+- After Addendum 3, at `a8fb955`: the 73 rows whose seeded files had changed were re-run. Three no longer applied,
+  because the fix rewrote their text (`S66`, `S94` and `S139`, retired); `S168`–`S170` re-designed their mistakes
+  against the new code, and `S171`–`S207` seeded the addendum's lines. The 110 rows read 103 RED, 2 VALIDATION
+  (`S97`, step 8; `S177`, the query reading only the right button, step 7) and five HOLEs, the five predicted at seed
+  design. `S191` swaps the operands of `needsSystemButton(...) && systemMouseButtonHeld()`, which only changes how
+  often X11 is asked: a non-finding (drift prevention). WN22 (`S176`, the query's `noexcept`), DF31's extension
+  (`S188`, `feed`'s third argument), DF32 (`S204`, a `DROP_COMPLETE` straight after a mouse end) and WN23 (`S175`, an
+  inert Context, built by pointing `SDL_VIDEO_DRIVER` at a driver SDL does not have) closed the other four in
+  `8c2eecf`, and each re-ran red; `S175` and `S176` re-ran red again at `8cd6aeb`, which edited WN22 and WN23.
+
+Final: 204 live rows (S66, S94 and S139 retired), the latest verdicts 196 RED, 5 VALIDATION (`S97`, `S98`, `S99`,
+`S100`, `S177`) and 3 HOLE: `S137` and `S138`, expected green (G15), and `S191`, the non-finding. 0 INVALID.
+
+**Traps found, each measured.**
+- **macOS brings a background window forward under a held drag, and SDL then sends mouse motion** (spike 2). 0.2–0.7
+  s into any held hover, windowed or full screen. In the editor it comes in two steps: `WINDOW_MOUSE_ENTER` and a
+  zero-movement `MOUSE_MOTION` (~0.3 s; setting mouse focus clears SDL's stored position, `SDL_mouse.c:599`, so the
+  no-change rule at `:775` does not drop it), then `WINDOW_FOCUS_GAINED` ~0.4 s later, with a second `MOUSE_MOTION`
+  from `windowDidBecomeKey` (`SDL_cocoawindow.m:1316-1335`) when the cursor moved in between, followed in the same
+  batch by that move's `DROP_POSITION`. The session ended on the motion and ignored the position after it; nothing
+  restarted it while the drag was held still. After activation a move gives `DROP_POSITION` alone; the release gives
+  `DROP_POSITION`, `DROP_FILE`, `DROP_COMPLETE` with no button-up; a leave gives `DROP_COMPLETE` alone. Spike 1's B1
+  ("no mouse event during a drag") never held a hover long enough to see it. Which Cocoa call sends the first step,
+  and why a probe outside the editor sees a single batch, is OPEN (G22); both motions arrive with the button held, so
+  the rule does not depend on their origin.
+- **The system's button is the discriminator, SDL's is not.** `SDL_GetGlobalMouseState` (Cocoa: `[NSEvent
+  pressedMouseButtons]`) read the left button held on every frame of every drag, and up on the drop frame or one
+  earlier; a `DROP_COMPLETE` after a leave or an early Esc arrives with it still held. The motion's own `state` was 0
+  in all 18 motions: SDL never saw the press made in Finder. Per backend (source-read, Cocoa measured): Cocoa reads
+  `[NSEvent pressedMouseButtons]`; Windows `GetAsyncKeyState`, the physical button; X11 `XQueryPointer`, which SDL
+  caches until a raw mouse event or a grab (`SDL_x11mouse.c:495-545`); Wayland counts only presses on SDL's own
+  surfaces, so it reads up during every drag (`SDL_waylandmouse.c:1403-1427`), which is harmless there: no mouse event
+  reaches the target during a Wayland drag, and every drag that begins ends with `DROP_COMPLETE` (G20). On the dummy
+  driver the call falls back to `SDL_GetMouseState`, and a pushed event never changes SDL's tracked buttons, so only a
+  text pin (WN21) can tell the two calls apart headless. The query is read only for a mouse event that meets a live
+  drag, because each X11 read after a raw motion is a round trip: Cocoa sends at most two such motions per drag, X11
+  none until the ungrab.
+- **Why a `DropBegin` never resumes.** A `DropBegin` after a mouse-event end is a new drag, never the old one's
+  continuation; resuming it would hand the new drag the old drag's items. The resume covers the backends whose
+  button-up precedes the drop's own events in one tick (X11's accepted drop, A3-10, and the Windows case of G17).
+- **SDL frees a drop's string at the next poll** (spike 1, ASan use-after-free on a kept `drop.data`): the platform
+  copies it at translate.
+- **The ImGui SDL3 backend overwrites a pushed mouse position** on every `NewFrame` of a window that has the keyboard
+  and no mouse focus (`imgui_impl_sdl3.cpp:755-791`): the feed comes after `ImGui_ImplSDL3_NewFrame`.
+- **SDL3's poll sentinel** (Step 4): `SDL_PollEvent` queues a sentinel behind the events it pumped, so an event pushed
+  right after a poll that returned true sits behind it, and the next poll returns false. WN18 drains first.
+- **A tab narrower than its node cannot scroll into view** (Step 2): at 480 × 360 the Right node's tab span is 46 px
+  against an 80 px Inspector tab, and `SetWindowFocus` never scrolls a tab bar (`imgui.cpp:19611-19613`). I499 runs at
+  640 × 360 (Addendum 1).
+- **`lstat("link/")` follows the link on macOS:** the worker trims trailing separators before it re-checks a source.
+- **The test window's Assets pane is about 42 points tall** at 1280 × 720, and a tile runs past it: the GPU cases aim at
+  the clipped part's centre, and `hoverFolder` re-aims up to 8 times while the first frames settle.
+- **A 1 GiB file lands in about 0.5 s** (`copy_file` copies bytes, 0.2–0.8 s; no APFS clone): validation drove the
+  destination lock with an 8 GiB file.
+- **After a held hover the editor stays the frontmost app after the drop;** "Finder stays the active app" holds only
+  for a hover shorter than about 0.5 s. **A scripted release can leave Finder's drag stuck** for minutes: each release
+  in a GUI pass is checked to have completed. Cocoa repeats `DROP_POSITION` while a drag is held still only before
+  activation, and an Esc before activation ends the drag about 250 ms before the release.
+- **A test-only commit checked with clang-format alone reached the final gate with two clang-tidy errors**
+  (`misc-const-correctness` on WN22's and WN23's `Context`): clang-tidy runs only in the full lint and on CI's Linux
+  lane, so a hole round's `lint.sh --no-tidy` cannot see it. `8cd6aeb` declared both const.
+- **This Mac's `editor_prefs.json` held `"focusFollowsSelection": false`** (written 2026-12-06): with it off nothing
+  routes, which alone explained "tabs raised by hand". Validation turns it on through View and restores the file.
+
+**Where the implementation departed from the plan.**
+- Step 1: RT27 was re-spelled too, and RT26 gained a `setEnabled` leg; I495 takes two ticks so the entity act lands
+  before the verdict tick (the first spelling stayed green under the wait-clear seed); I496 is a `CAPTURE` loop.
+- Step 2: I499's recipe moved to 640 × 360 with a fit precondition (Addendum 1); its HAZARD fired as planned.
+- Step 3: I500 turns Focus Follows Selection off first and takes three ticks per selection; a test accessor
+  `EditorApp::importDetailsStatusText()` was added.
+- Step 5: I392's `.feed(` count was re-spelled to `playSessionValue.feed(` plus `fileDropSession.feed(`; the GPU cases
+  aim at the clipped tile's centre; I502 reaches `notes.txt` by position (file tiles record no rect).
+- Step 6: no `#if` in `file_drop_test.cpp` (the FIFO through `mkfifo`, the unreadable file probed, each a MESSAGE skip
+  where it cannot run); `std::filesystem` spelled in full (Check B's alias rule); a private `Key` tag on the job's
+  constructor.
+- Step 7: `commitFinishedFileDrop` refuses a finished job whose assets root is not the open project's (a project swap
+  lands at the tick's end); an extra WARN, `drop: could not place '<leaf>': <why>`, precedes a trash; I513 releases its
+  held copy and waits for the staged entry.
+- Steps 5–7 and Addendum 3's steps 2–3: the cases were written with the code and shown red by seeded sabotage.
+
+**Errata: what the plan, the spec and the page had wrong.**
+- The spec's D12 said Cocoa sends no mouse event during a drag (A3-1); D12's End now reads: a mouse event ends a drag
+  only when the system reports no button held, and a drop event after a mouse-event end resumes it.
+- The validation page first blamed I524's territory or the host cursor (A3-3): the backend's fallback needs
+  `SDL_GetMouseFocus() == nullptr`, and SDL's mouse focus was on the window on every frame after activation.
+- Addendum 3's brief named I505 and I520 as pins of the mouse-event end (A3-7): the pins were DF5, DF6 and I392, and
+  no editor-level case covered X11's refused drop until I528.
+- X11's accepted drop also sends an ungrab motion with the button up before its `FILE` and `COMPLETE` (A3-10,
+  source-read): the resume covers it, unverified on hardware.
+- The plan adopted three additions to the spec (G1–G3): the five follow-up selections are acts; a top-level leaf
+  `validateAssetName` refuses is refused before the copy; a name whose `.meta` exists counts as taken.
+
+**What was deliberately left out, and which task holds each.**
+- The spec's non-goals, none owned by a task: a drop on the Viewport or the Hierarchy that imports and instantiates
+  (refused with one WARN); a drag out of the editor; a progress bar or a cancel button; merging a dropped folder into
+  one of the same name (the copy keeps both, `-2`); following symlinks; file-promise drags (Photos, Mail); routing
+  scripts, scenes, textures or audio to a panel; re-opening a closed panel; the gizmo-Hold residual.
+- `.meta` files are never copied, so a dropped asset gets a new identity: a GUID-preserving cross-project import is an
+  unowned handoff in `docs/08`, beside a risk on 3.1.1's duplicate-GUID repair.
+- Residuals in `docs/08`, each to be checked on its platform's first pass: X11's refused drop ends at the next mouse
+  event with no button held; Windows' `WM_DROPFILES` fallback sends no positions; an interrupted run can leave a hidden
+  `.aero-drop-…` entry; with Show Hidden on, a staged entry is visible and renaming it fails that item's commit;
+  Windows mouse messages during an OLE drag (G17); X11's cached button state and its ungrab tick (G18); a drag point up
+  to a point stale after a move made during activation (G19); a just-written file held by a Windows scanner can fail
+  the final rename; a path swapped between the worker's check and its open (G14); whether MSVC reports an NTFS
+  junction as a folder (G16).
+- Windows and Linux were read, not run: `docs/08`'s validation debt.
+
+**The sentences that govern new work** (in `.claude/rules/editor.md`'s route table and drag rules,
+`.claude/rules/editor-invariants.md`'s routing clauses, and `.claude/rules/tests.md`'s GPU-tier notes).
+- A route is caused by a selection act, never by a target change; the router derives nothing, and a new act joins
+  `RouteObservation`.
+- A drag session never ends on an input event that arrives while the system holds a mouse button. Only
+  `DropComplete` ends a drag, or a mouse event with no button held (X11's refused drop); a drop event that follows a
+  mouse-event end in the same tick resumes it. The button is the system's answer (`Context::systemMouseButtonHeld()`),
+  never `InputState`.
+- ImGui sees a file drag through the fed mouse position only, never an ImGui drag-drop source.
+- The copy worker touches only the filesystem and its job: no log, no rename, no remove, no AssetDatabase, World or
+  ImGui. Everything that names or moves an entry in the project runs on the main thread, through `asset_actions.cpp`.
+- A dropped `.meta` is never copied.
+- Do not move the mouse or press a mouse button while the drop cases run: I528 reads the live system button.
+
+**Validation and sabotage status.** macOS 12 / 12 executable rows, none NOT EXECUTABLE, 2026-12-14: the first pass at
+`9bee535` scored 11 / 12 (step 7), and steps 6–11 were re-run at `8c2eecf` after the fix
+(`editor/validation/F.2.3-F.3.1-selection-routing-and-file-drop.md`, gitignored). Windows and Linux unrun.
+
+Story 1's demo ran on a build of `main` at `5858176` on 2026-12-14: 6 / 6 executable rows PASS, none NOT EXECUTABLE
+(`editor/validation/phase-F-story-1-demo.md`, gitignored). A first run with no preferences came on screen full screen
+1.04 s after the launch, never windowed, and leaving full screen gave 1920 × 1080; a windowed quit came back at its rect
+exactly; a model dragged in from Finder onto `assets / models` was copied byte for byte with a `.meta` and imported, its
+Import Details pixel-identical to the same file placed on disk; a click on the cube inside the oar's drawn extent
+selected the cube alone, the oar the whole boat and a second click the paddles; Delete, Backspace and Edit ▸ Delete each
+left the scene the Hierarchy's Delete leaves, and one Undo brought each back; the timed demo took 42 s against its two
+minutes. Story 1 is done.
+Sabotage: as above.
+
+**Case ids claimed:** RT31–RT47, AV78–AV80, AH21, GI16, WN16–WN23, DF1–DF32, I491–I528: 100 new doctest cases, 91 net of
+the nine retired. RT15–RT23 retired (they pinned the target-change latch); RT12–RT14 and RT24–RT27 re-spelled in place,
+I392 re-spelled, DF1–DF6 given the button argument. Next free: RT48, AV81, AH22, GI17, WN24, DF33, I529.
+
+**Build & dependency impact:** no new target or dependency. `aero_editor_core` links `Threads::Threads` PRIVATE (the
+editor's first worker thread). The five new C-family files (the public `file_drop.hpp`, `file_drop.cpp`, the private
+`src/file_drop_copy.hpp`, `file_drop_copy.cpp` and `file_drop_test.cpp`) move the math guard 700 → 705 and, with the two
+in `editor/src`, project-no-delete's Check B 124 → 126. No engine file is added, so platform, rhi, scene, golden-rule
+and script stay. `ctest -N` unchanged at 234 (221 shader-tools-OFF, 107 reflect-tools-OFF; `cooker.*` 81 / 81 / 81).
+doctest 2109 / 2808 / 530 / 52 / 77 / 14 / 28 on both presets (`aero_tests` +8, shell +45, ImGui +38, no component);
+reflect-tools-OFF `aero_tests` 2077, shader-tools-OFF 1969.

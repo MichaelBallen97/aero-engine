@@ -319,6 +319,20 @@ Subtasks:
 - The route table, including what selecting a script, a scene, a texture or an audio file does — and Import Details no longer reporting "no importer claims this file type" for a kind that is not an import
 - The raised tab is visible when the dock's tab row overflows
 - The preference still turns all of it off
+**Outcome:** selecting something brings the panel that edits it to the front, a second click on what is already
+selected included. A route is caused by a selection act, never by a panel's target changing, which is what lost the
+routes measured on the real editor: a material or a model selected again after an entity changed no target, so nothing
+routed, and a lower act made while a higher route was held was dropped. An entity selected anywhere routes to the
+Inspector. An asset selected in the Assets panel (a tile, a list row, a search hit, or the result of a rename, a move,
+New Folder, New Material or Save as Prefab) routes to the Material panel when it is a `.aeromat`, and to Import Details
+when it is a model an importer claims, once its import state has settled. Any other selection routes nowhere and
+cancels a route still pending. A route held while a text field, a drag, a gizmo drag or a popup is active is delivered
+when the hold ends, unless a later act replaced it. When the keyboard is in a sibling tab of the target's dock node,
+the raise also scrolls the target's tab into view in an overflowing tab row. Import Details names the kind of a file
+that needs no import (`'<path>' is a material: it needs no import.`, and likewise a texture, an audio file, a script, a
+scene, a prefab, a text file or a folder), and keeps "no importer claims this file type" for an unknown kind or a model
+no importer claims. View ▸ Focus Follows Selection still turns all of it off, and a click on a gizmo routes nothing.
+The route table, one row per selection with the case that proves it, is in `.claude/rules/editor.md`.
 
 ---
 
@@ -347,6 +361,21 @@ Subtasks:
 - The copy: files and folders, recursive, off the main thread for large files, a name collision resolved by a stated rule, a source already inside the project refused or moved by a stated rule
 - After the copy, one rescan; sidecars and the import pipeline run as for any new file, and E.4.4's ignore roster applies
 - Refusals: outside the Assets panel, during Play, with no project open — each with its Console line
+**Outcome:** files and folders dragged from the file manager onto the Assets panel are copied into the folder under the
+cursor (a tree row, a folder tile or list row, a breadcrumb crumb), else into the folder shown, then found by one
+rescan and imported as if placed there on disk. While the drag is over the panel its target is outlined in the
+drop-target colour, 2 points wide, and a tooltip reads `Copy into assets/<folder>` or `Cannot drop here: <reason>`;
+the drag stays live when macOS brings the editor forward under it. Each item keeps its name, or takes the next free
+`<stem>-<n><suffix>` when that is taken, compared case-folded, with a name whose `.meta` exists counted as taken. The
+copy runs off the main thread into a hidden staging entry beside its destination, so a large file never stalls the
+editor, and each item is renamed into place on the main thread. While a copy runs, a second drop is refused, and so
+are a Move, Rename or Delete of the destination or of any folder above it. A drop with no project open, during Play,
+outside the Assets panel (on the Viewport or the Hierarchy included) or carrying no file is refused with one Console
+WARN. An item inside the project or containing it, a symlink, a `.meta` sidecar, a name the asset rules refuse, or one
+gone by the drop is refused alone, with a WARN of its own. A dropped folder is copied with its subfolders, without its
+links, sidecars and special files. No `.meta` is copied, so every dropped asset gets a new identity. The platform layer
+carries five drop events as engine types (begin, position, file, text, complete); the dropped path or text is copied
+out of SDL as the event is translated and read through the Context until the next poll.
 
 ### F.3.2 New Script and New Scene from the browser · P0 · M · depends: E.4.3, 4.4.1, 4.6.1
 _(Measured: the browser's header has one button, "New Material", and its context menu offers New Folder and New Asset ▸

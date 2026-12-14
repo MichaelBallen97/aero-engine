@@ -50,6 +50,7 @@
 | **R40** | **A game component's storage leans on two private EnTT virtuals** (raised by Epic 4.5, 2026-11-08) — `World::registerComponent<T>` gives a game's own type a `RuntimeStorage` (`world.cpp`), a storage sized at run time that overrides two of EnTT's private virtuals so it can live in the registry beside the typed pools. A version `static_assert` fences the pinned EnTT 3.16, so a bump fails to compile rather than misbehaving. A run-time pool id can also collide with a later typed pool, at about 2^-32 per pair. That is reachable only through a typed registration made after the World is built, which only tests do. MSVC and GCC first compiled and ran it on PR #136's CI, green | Low | Med | An EnTT bump re-reads the two virtuals, re-runs RG1–RG18 and re-measures the pool-id walk before the `static_assert` moves. Never widen the fence to a version range |
 | **R41** | **kubazip's upstream can move under the pin again** (raised by #141, 2026-11-29) — upstream rewrote `kuba--/zip`'s history and re-pointed both `v0.3.14` and `v0.3.15`, so the baseline's port named a hash GitHub no longer serves and every cold configure failed at kubazip, an assimp dependency. `cmake/vcpkg-ports/kubazip/` pins `9aa49a35` by commit id, a commit `master` reaches today, whose tree (`104cbe5f`) is the one `0230fd90` held. A second rewrite, or a commit archive whose bytes change (GitHub does not promise them stable), fails every lane the same way, and GitHub removes an Actions cache unused for seven days, so a quiet week makes the next run cold | Low | High | **Mitigated by the overlay; nothing watches upstream.** A configure that fails on kubazip's hash is this risk: re-hash the archive, compare its tree with `104cbe5f`, and re-pin. The overlay goes only with a baseline bump to vcpkg `504152f3f` (2026-11-21) or later, which moves kubazip to 0.3.15, a different source (`.claude/rules/build-and-guards.md`) |
 | **R42** | **A full-screen start can be revealed by its fallback rather than its enter event** (raised by F.2.1, 2026-12-09) — on macOS a full-screen start stays transparent until its window's enter or leave event, or until the first event pump 3000 ms or more after the first, which logs `platform: window <id> did not enter full screen within 3000 ms of the first event pump` (`engine/platform/src/full_screen_reveal.hpp`). A refused transition sends no event (`SDL_cocoawindow.m:1437-1440`) and has never been provoked, and no test tier can make a window transparent: WN11, WN12, WN14 and WN15 pin the fallback's gate and its wiring, not its effect. The 3000 ms is about twice the longest gap measured from the first pump to the enter event, 1486 ms under two permission prompts (spike 2). Story 2's demo ran past it once on 2026-12-09: a first launch under the same two prompts logged the WARN, and the window then entered full screen. What showed between the reveal and the enter event was not recorded | Med | Low | **Accepted (F.2.1's G13 and G14).** The fallback never leaves a window invisible, and a reveal before the transition shows at worst the windowed window the transparent start exists to hide, until the transition runs. The WARN on a start with no permission prompt pending is this risk: measure that start, with Tracy or a recording like row 1's, before changing the 3000 ms, and never time the fallback from the show |
+| **R43** | **The duplicate-GUID repair can hand an asset's identity to a copy of it** (raised by F.3.1, 2026-12-14) — 3.1.1's D9 repairs a GUID claimed by two sidecars by path order: the first claimant in byte order keeps it, and the other gets a new GUID at the scan. A folder copied with its sidecars outside the editor (in the file manager, or by a script) therefore leaves the identity with whichever path sorts first, which can be the copy. Every scene reference to the original then resolves to the copy. It predates F.3.1 and has been measured nowhere. | Low | Med | **Open; no task owns it.** F.3.1's drop cannot cause it: a dropped `.meta` is never copied, at the top level (DF14) or inside a folder (DF16), so each dropped asset gets a new identity (its spec's D20). A copy made outside the editor still can. A repair that keeps the original's identity needs a way to tell which claimant is the original, which nothing records today; it belongs with the GUID-preserving import handoff below. |
 
 ---
 
@@ -76,7 +77,7 @@ Decisions deliberately deferred until there is data or the relevant phase arrive
 Work a task found, measured or declined that no task in `docs/tasks/` owns yet. The list moved here from
 `CLAUDE.md`'s state block on 2026-10-26, where a pointer to this section remains.
 
-**ONE HUNDRED AND EIGHT UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
+**ONE HUNDRED AND EIGHTEEN UNOWNED HANDOFFS — one per bullet below; re-count the bullets, never the headline.** It read
 "NINE" over a list that already held thirteen, because two "smaller" items, the exposure clause and
 `FillMode::Line` were never counted. Handoffs recorded in their own paragraphs in `CLAUDE.md`'s state block (fact
 4's four permitted cases, the inspector-row gap, the closed `File` section, E.1.1's fired thick-line handoff) are
@@ -378,6 +379,45 @@ not repeated here.
 - **The editor camera's pose is not remembered** (F.2.2, its spec's non-goals) — View ▸ Viewport's options are kept
   per user in `editor_prefs.json`, but the camera's pivot, distance and angles start from their defaults at every
   launch, and nothing keeps them per project or per scene. No task owns it.
+- **A GUID-preserving cross-project import** (F.3.1, its spec's D20) — a file or folder dropped from another project
+  arrives without its `.meta`, so it gets a new identity at the scan and loses its import settings, and a scene brought
+  over with it no longer resolves its references. Bringing assets over with their identities needs a GUID check against
+  the target project and a rule for a collision (R43). No task owns it.
+- **X11's refused drop ends only at a mouse event that arrives with no button held** (F.3.1, its plan's G7 and G18) —
+  X11 sends no `DropComplete` for a drag it refuses, so the session stays live, and its outline shows, until the next
+  mouse event the system reports with no button held, normally the ungrab motion. SDL caches `XQueryPointer` until a
+  raw mouse event or a grab (`SDL_x11mouse.c:495-545`); if the cache still reads the button held at the ungrab motion,
+  the session lasts until the next motion. An accepted drop's ungrab motion can share a tick with its `DropFile` and
+  `DropComplete`, which the resume covers (source-read, not run). The first Linux pass holds a drag over the editor,
+  refuses one (a drag offering neither a file nor a text) and moves the mouse after it. No task owns it.
+- **Windows' mouse messages during an OLE drag are unread** (F.3.1, its plan's G17) — SDL's source does not settle
+  whether mouse messages reach the target window during `DoDragDrop`, or whether Windows brings it forward under a held
+  hover. The rule holds either way: `GetAsyncKeyState` reads the physical button, held through the drag, and a button-up
+  in the drop's own tick is resumed (I527); one in an earlier tick ends the session, and the drop's events then start a
+  new one. The first Windows pass runs validation step 7. No task owns it.
+- **Windows' `WM_DROPFILES` fallback sends no positions** (F.3.1, its plan's G8) — the target then comes from the
+  `DropComplete` tick alone, and no hover outline or tooltip shows before the release. No task owns it.
+- **A drag point up to a point stale** (F.3.1, its plan's G19) — a move made while macOS brings the editor forward can
+  produce no `DropPosition` until the release, so the outline can sit one point behind the cursor until the next move.
+  The motion's own point is not taken: the pointer comes from drop events only. No task owns it.
+- **An interrupted run can leave a hidden `.aero-drop-<n>` entry** (F.3.1, its plan's G9) — a crash or a kill during a
+  copy leaves the staging entry in the destination folder. The scan, the watcher and the browser skip it, and a later
+  drop takes the next free staging name, but nothing removes it. No task owns it.
+- **With Show Hidden on, a staging entry is visible during a copy** (F.3.1, its plan's G5) — the destination lock
+  covers the destination and the folders above it, not the entry itself, so renaming or deleting it fails that item's
+  commit with one WARN. Nothing is overwritten. No task owns it.
+- **A path can change between the copy worker's check and its open** (F.3.1, its plan's G14 and G15) — each check and
+  the open after it are separate calls on a path, and `std::filesystem` has no `O_NOFOLLOW`, `openat` or `fdopendir`,
+  so a process of the same account that swaps an entry in those microseconds is followed. A project folder moved into a
+  dropped folder while it copies is walked until a path-length error fails the item. Closing it needs a per-OS open
+  path in the editor. The per-folder check has no deterministic case. No task owns it.
+- **On Windows a just-written file held by a scanner can fail the final rename** (F.3.1, its plan's G10) — unmeasured;
+  the item is then trashed and reported with one WARN. No task owns it.
+- **A backend that reports the left button down during an external drag would hide the drop target behind an active
+  text field** (F.3.1, its review's round 2) — ImGui lets a hover overlap an active `InputText` only while
+  `io.MouseDown[0]` is false (`imgui_widgets.cpp:5004`). On Cocoa no button event reaches the editor during a Finder
+  drag (I515 pins the overlap); on Windows (OLE) and X11 or Wayland (XDND) only a real drag with the Assets search field
+  active can show it. No task owns it.
 
 ---
 
@@ -617,6 +657,22 @@ toplevel's position, so row 4's position cannot be kept there (G3), and the 1920
 Windows and X11, a smaller window on a 150 % desktop (G5). PR #146's CI run (`48252351835`, 6 / 6 green on its first
 attempt) is the first run on MSVC, libstdc++, D3D12 and Vulkan of WN1–WN15, GI14–GI15, WS1–WS19, EP19–EP28, HK7–HK8,
 VW1–VW4, VO23 and I474–I490.
+
+**F.2.3 + F.3.1 OWE A WINDOWS PAGE AND A LINUX PAGE.** No manual pass has run off macOS, and all twelve of the page's
+rows are owed by hand on both: Focus Follows Selection on through View; each route of the route table, a second
+selection of the same material and model after an entity included; a held route delivered after the hold; the raised tab
+scrolled into an overflowing tab row; Import Details naming each kind that needs no import; a model dragged in from the
+file manager landing and importing; the outline, the tooltip and the refusal in Play through a held hover; a leave and
+an Esc leaving nothing behind; a large copy with the editor live and the destination locked; a drop on the Viewport
+refused; a folder with a link and a sidecar. On Windows step 7 settles G17 (whether OLE sends mouse messages during a
+drag, or brings the window forward), and a drop through the `WM_DROPFILES` fallback shows no hover. On X11 the pass also
+refuses a drag and moves the mouse after it (G7, G18). Wayland reads the button up during every drag, which is harmless
+there (`docs/10`). PR #147's CI run (`49159401401`, 6 / 6 green on its first attempt; ctest 229 / 229 on Windows and 234
+/ 234 on Linux and macOS, Debug and Release) is the first run on MSVC, libstdc++, D3D12 and Vulkan of RT31–RT47,
+AV78–AV80, AH21, GI16, WN16–WN23, DF1–DF32 and I491–I528. DF23 and DF24 skip their link halves where
+`create_directory_symlink` fails, which leaves DF25 as the re-check's only witness, and the run's log cannot say which
+half ran on Windows, since ctest prints a passing case's output nowhere; whether MSVC's `symlink_status` reports an NTFS
+junction as a folder is unverified too (G16).
 
 **METHOD TRAPS FOR DRIVING THE EDITOR, ALL MEASURED.** A pending TCC prompt stalls the editor to ~0.2% CPU
 with a window that **NEVER RENDERS** (a black capture); the prompts **CASCADE**, one per bundle identity, and
